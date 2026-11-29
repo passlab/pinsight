@@ -51,7 +51,7 @@ config file); a SIGUSR1 file reload supersedes them.
 export PINSIGHT_WINDOW=10:100:50
 
 # Trace first 100 calls per function, then switch Python to MONITORING
-export PINSIGHT_WINDOW=0:100:1:Python:MONITORING
+export PINSIGHT_WINDOW=0:100:1:0:Python:MONITORING
 ```
 
 ### 1.2 Domain-Wide Mode and Punit Scope
