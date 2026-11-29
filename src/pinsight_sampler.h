@@ -87,7 +87,7 @@ int pinsight_probe_register(pinsight_probe_t *p);
 void pinsight_probe_unregister(pinsight_probe_t *p);
 
 /* Conductor entry point (control thread after reload/mode/window changes;
- * also callable from domain glue such as set_trace_mode): re-evaluate all
+ * also callable from domain glue): re-evaluate all
  * probes — lazily spawn threads for newly-enabled probes, wake parked
  * threads, pick up hot-reloaded intervals. Safe from any thread. */
 void pinsight_sampler_kick(void);

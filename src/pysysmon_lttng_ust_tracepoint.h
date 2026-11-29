@@ -56,7 +56,8 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_begin,
         const char *, callee_name,
         const char *, caller_filename,
         int, caller_lineno,
-        unsigned long, code_id
+        unsigned long, code_id,
+        int, python_thread_id
     ),
     LTTNG_UST_TP_FIELDS(
         lttng_ust_field_string(caller_qualname, caller_qualname)
@@ -64,6 +65,7 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_begin,
         lttng_ust_field_string(caller_filename, caller_filename)
         lttng_ust_field_integer(int, caller_lineno, caller_lineno)
         lttng_ust_field_integer_hex(unsigned long, code_id, code_id)
+        lttng_ust_field_integer(int, python_thread_id, python_thread_id)
     )
 )
 
@@ -74,7 +76,8 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_end,
         const char *, callee_name,
         const char *, caller_filename,
         int, caller_lineno,
-        unsigned long, code_id
+        unsigned long, code_id,
+        int, python_thread_id
     ),
     LTTNG_UST_TP_FIELDS(
         lttng_ust_field_string(caller_qualname, caller_qualname)
@@ -82,6 +85,7 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_end,
         lttng_ust_field_string(caller_filename, caller_filename)
         lttng_ust_field_integer(int, caller_lineno, caller_lineno)
         lttng_ust_field_integer_hex(unsigned long, code_id, code_id)
+        lttng_ust_field_integer(int, python_thread_id, python_thread_id)
     )
 )
 

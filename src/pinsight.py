@@ -95,13 +95,11 @@ def activate(events=("function", "c_call")):
         # registered. They must NOT be set explicitly in the event mask
         # (doing so raises ValueError on Python 3.14+).
 
+    # Enabling the events opens the tracing window. The domain's trace mode is
+    # not touched here: it is whatever the config file / env resolved.
+    # Note: imports made from here on (runpy, the script's own imports) are
+    # traced like any other code. This import noise is not solved yet.
     sys.monitoring.set_events(TOOL_ID, event_mask)
-
-    # Open the tracing window: restore the Python domain to the mode specified
-    # by config file or env (saved in last_mode during library init).  The
-    # domain was held in STANDBY until now so stdlib imports did not consume
-    # per-thread lexgion cache slots.
-    _pinsight_python.set_trace_mode()
 
 def deactivate():
     """
@@ -114,14 +112,17 @@ def deactivate():
     if not _callbacks_registered:
         return
 
-    # Return the domain to STANDBY before tearing down callbacks.
-    _pinsight_python.reset_trace_mode()
-    # Unregister dependent-event callbacks before clearing the event mask.
-    # Python 3.14+ raises ValueError if C_RETURN/C_RAISE are still registered
-    # when set_events(TOOL_ID, 0) is called.
-    sys.monitoring.register_callback(TOOL_ID, sys.monitoring.events.C_RETURN, None)
-    sys.monitoring.register_callback(TOOL_ID, sys.monitoring.events.C_RAISE,  None)
+    # Clear the event mask: this is what stops the callbacks from firing.
     sys.monitoring.set_events(TOOL_ID, 0)
+    # Unregister every callback activate() may have registered. Python 3.14+
+    # does this in free_tool_id(), but 3.12/3.13 leave the callbacks registered
+    # under the freed tool id, so do it explicitly on all versions.
+    # Unregistering an event that was never registered is a no-op.
+    for event in (sys.monitoring.events.PY_START,
+                  sys.monitoring.events.PY_RETURN,
+                  sys.monitoring.events.CALL,
+                  sys.monitoring.events.C_RETURN):
+        sys.monitoring.register_callback(TOOL_ID, event, None)
     sys.monitoring.free_tool_id(TOOL_ID)
 
 if __name__ == "__main__":

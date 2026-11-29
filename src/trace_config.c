@@ -424,17 +424,18 @@ void initial_setup_config() {
     }
   }
 
-#ifdef PINSIGHT_PYTHON
-  /* After config file and env vars have been applied, save the intended Python
-   * domain mode into last_mode, then force the domain back to STANDBY.
-   * The launcher calls _pinsight_python.set_trace_mode() after all callbacks
-   * are registered (imports complete) to restore the intended mode.
-   * This prevents stdlib imports from consuming per-thread lexgion cache slots. */
-  domain_trace_config[Python_domain_index].last_mode =
-      domain_trace_config[Python_domain_index].mode;
-  domain_trace_config[Python_domain_index].mode =
-      PINSIGHT_TRACE_MODE_STANDBY;
-#endif
+  /* NOTE (Python import noise, 2026-11-27): the Python domain used to be
+   * forced to STANDBY here and restored later by the launcher, to keep stdlib
+   * imports out of the trace and the lexgion table. That hold (and the
+   * launcher's set_trace_mode()/reset_trace_mode() pair) was removed
+   * because it protected nothing: no sys.monitoring callback is
+   * registered until the launcher's activate(), so nothing can be recorded
+   * before then in any mode (traces with and without the hold were
+   * identical). The import noise itself is NOT solved: runpy and the user
+   * script's own imports run after activate() and are traced like any other
+   * code (about 97% of the events for test/python_simple/python_simple.py).
+   * TODO: fix the import noise separately (e.g. filter importlib frames, or
+   * open the tracing window at the script's <module> entry). */
 
   /* Signal handler is now installed by pinsight_control_thread_start()
    * in enter_exit.c — no need to call pinsight_install_signal_handler() here. */

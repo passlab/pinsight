@@ -42,39 +42,39 @@ extern __thread int pysysmon_thread_id;
 #define LTTNG_UST_TRACEPOINT_DEFINE
 #include "pysysmon_lttng_ust_tracepoint.h"
 
-/* ================================================================
- * Event IDs — must match dense order in trace_domain_Python.h DSL
- * ================================================================ */
-#define PYSYSMON_EVENT_PY_START   0
-#define PYSYSMON_EVENT_PY_RETURN  1
-#define PYSYSMON_EVENT_C_START    2
-#define PYSYSMON_EVENT_C_RETURN   3
+/* Event IDs (PYSYSMON_EVENT_*) are defined once, in trace_domain_Python.h. */
 
 /* ================================================================
  * Per-thread Python state
  *
- * pysysmon_thread_id: domain-specific sequential ID (0, 1, 2...)
- *   used by the punit system for config filtering.
+ * A thread gets two IDs on its first Python callback, both derived from
+ * ONE atomic counter (pysysmon_thread_counter in pysysmon_globals.c):
+ *
+ * pysysmon_thread_id: domain-specific sequential ID (0, 1, 2...).
+ *   This is the python_thread_id field of every Python trace record and
+ *   the value the punit system filters on (Python.thread = (...)).
  *   Analogous to omp_get_thread_num() / cudaGetDevice().
  *
- * global_thread_num (via init_thread_data): PInsight-internal
- *   thread ID (3000+) for trace record identification.
- *   Starts at 3000 to avoid colliding with OpenMP (0+) and
- *   CUDA (2000+) thread IDs.
+ * global_thread_num (via init_thread_data): PInsight-internal thread
+ *   number = PYSYSMON_GLOBAL_THREAD_NUM_BASE + pysysmon_thread_id.
+ *   The base keeps Python threads out of the OpenMP (0+), CUDA (2000+)
+ *   and HIP (4000+) ranges. It is NOT a field of any Python trace record;
+ *   it is used by PInsight-internal diagnostics and passed to the sampler's
+ *   thread table.
  * ================================================================ */
-static _Atomic int pysysmon_global_thread_counter = 3000;
+#define PYSYSMON_GLOBAL_THREAD_NUM_BASE 3000
 static __thread int pysysmon_tls_inited = 0;
 
 static inline void pysysmon_ensure_thread_init(void) {
   if (__builtin_expect(!pysysmon_tls_inited, 0)) {
-    int tid = __atomic_fetch_add(&pysysmon_global_thread_counter, 1,
-                                 __ATOMIC_RELAXED);
+    /* The only atomic step: take the next domain-specific ID (idempotent
+     * per thread; stores it in the thread-local pysysmon_thread_id). */
+    int py_tid = pysysmon_get_thread_id();
+    int tid = PYSYSMON_GLOBAL_THREAD_NUM_BASE + py_tid;
     init_thread_data(tid);
-    pysysmon_get_thread_id(); /* also assign domain-specific ID */
     /* D3: register (tstate -> ids) so the sampler probe can label this
      * thread's stack samples (callback context: GIL held). */
-    pysysmon_sampler_register_thread(PyThreadState_Get(), pysysmon_thread_id,
-                                     tid);
+    pysysmon_sampler_register_thread(PyThreadState_Get(), py_tid, tid);
     pysysmon_tls_inited = 1;
   }
 }
@@ -143,9 +143,7 @@ static PyObject *on_py_start(PyObject *self, PyObject *const *args,
   pinsight_check_pause();
 
   /* 2. Fast-path domain mode check (~2ns volatile read) */
-  if (!DOMAIN_TRACE_ACTIVE(
-          domain_trace_config[Python_domain_index].mode))
-    Py_RETURN_NONE;
+  if (!DOMAIN_TRACE_ACTIVE(Python_trace_config->mode)) Py_RETURN_NONE;
 
   /* 3. Thread init (once per thread) */
   pysysmon_ensure_thread_init();
@@ -277,7 +275,7 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
 
       lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_begin,
                            info.qualname, callee_name, info.filename,
-                           info.lineno, code_id);
+                           info.lineno, code_id, pysysmon_thread_id);
 
       free_code_info(&info);
       Py_XDECREF(nameobj);
@@ -320,7 +318,7 @@ static PyObject *on_c_return(PyObject *self, PyObject *const *args,
 
       lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_end,
                            info.qualname, callee_name, info.filename,
-                           info.lineno, code_id);
+                           info.lineno, code_id, pysysmon_thread_id);
 
       free_code_info(&info);
       Py_XDECREF(nameobj);
@@ -331,42 +329,19 @@ static PyObject *on_c_return(PyObject *self, PyObject *const *args,
 }
 
 /* ================================================================
- * Domain mode control: set_trace_mode / reset_trace_mode
+ * Domain mode: no launcher-side control
  *
- * set_trace_mode() — called by the launcher after all sys.monitoring
- *   callbacks are registered (imports complete).  Restores the Python
- *   domain to whatever mode the user configured via config file or env
- *   (saved in last_mode by initial_setup_config()).  If no
- *   explicit config was given (last_mode == NONE or STANDBY), defaults
- *   to TRACING.  This is the correct place to open the tracing window
- *   because no lexgion cache slots are wasted on stdlib imports.
+ * The Python domain's mode is whatever the config file, env vars, a SIGUSR1
+ * reload or a window-end action last set (default TRACING). The launcher does
+ * not change it at activate()/deactivate(): outside that window no
+ * sys.monitoring callback is registered, so nothing can be recorded in any
+ * mode. (The former set_trace_mode()/reset_trace_mode() pair and the startup
+ * STANDBY hold were removed 2026-11-27 for this reason.)
  *
- * reset_trace_mode() — called by deactivate() to return the domain to
- *   STANDBY so the teardown path (callback unregistration, runpy exit
- *   path) also produces no lexgion churn.
+ * NOTE: this does not address import noise. runpy and the user script's own
+ * imports run after activate() and are traced; see the note in
+ * initial_setup_config() (trace_config.c). To be fixed separately.
  * ================================================================ */
-static PyObject *set_trace_mode(PyObject *self, PyObject *args) {
-  /* last_mode holds the config/env-resolved mode saved by
-   * initial_setup_config().  Because starting_mode is TRACING,
-   * the default (no config, no env) is TRACING; any user-set value
-   * (OFF, STANDBY, MONITORING, TRACING) is reflected directly. */
-  domain_trace_mode_t target =
-      domain_trace_config[Python_domain_index].last_mode;
-  __atomic_store_n(&domain_trace_config[Python_domain_index].mode,
-                   target, __ATOMIC_SEQ_CST);
-  pinsight_sampler_kick(); /* infra_min_trace_mode probes may (un)park */
-  return PyLong_FromLong((long)target);
-}
-
-static PyObject *reset_trace_mode(PyObject *self, PyObject *args) {
-  /* Save current mode so set_trace_mode() can restore it if called again. */
-  domain_trace_config[Python_domain_index].last_mode =
-      domain_trace_config[Python_domain_index].mode;
-  __atomic_store_n(&domain_trace_config[Python_domain_index].mode,
-                   PINSIGHT_TRACE_MODE_STANDBY, __ATOMIC_SEQ_CST);
-  pinsight_sampler_kick();
-  Py_RETURN_NONE;
-}
 
 /* ================================================================
  * Sampler lifecycle + config introspection (S1)
@@ -394,16 +369,11 @@ static PyObject *stop_sampler(PyObject *self, PyObject *args) {
 }
 
 static PyObject *get_config(PyObject *self, PyObject *args) {
-  /* (intended_trace_mode, sampling_interval_us) for the launcher to drive
-   * the two instruments independently (decoupling, REV 10): callbacks are
-   * worth registering only when the intended mode is above OFF; the
-   * sampler is worth starting always (lazy + hot-reloadable). During
-   * startup the intended mode sits in last_mode (initial_setup saved it
-   * and held the domain in STANDBY). */
-  domain_trace_mode_t intended =
-      domain_trace_config[Python_domain_index].last_mode;
-  if (intended == PINSIGHT_TRACE_MODE_NONE)
-    intended = domain_trace_config[Python_domain_index].mode;
+  /* (trace_mode, sampling_interval_us) for the launcher to drive the two
+   * instruments independently (decoupling, REV 10): callbacks are worth
+   * registering only when the domain's mode is above OFF; the sampler is
+   * worth starting always (lazy + hot-reloadable). */
+  domain_trace_mode_t intended = domain_trace_config[Python_domain_index].mode;
   unsigned int interval =
       domain_sampling_config[Python_domain_index].interval_us;
   return Py_BuildValue("(iI)", (int)intended, interval);
@@ -421,11 +391,6 @@ static PyMethodDef pysysmon_methods[] = {
      "sys.monitoring CALL callback (C extension begin)"},
     {"on_c_return", (PyCFunction)on_c_return, METH_FASTCALL,
      "sys.monitoring C_RETURN callback (C extension end)"},
-    {"set_trace_mode", (PyCFunction)set_trace_mode, METH_NOARGS,
-     "Restore Python domain to configured mode (TRACING/MONITORING/OFF); "
-     "returns the mode applied as an integer"},
-    {"reset_trace_mode", (PyCFunction)reset_trace_mode, METH_NOARGS,
-     "Switch Python domain back to STANDBY"},
     {"start_sampler", (PyCFunction)start_sampler, METH_NOARGS,
      "Register the Python stack probe with the sampler framework "
      "(lazy: thread spawns only when [Python.sampling] interval_us > 0)"},
@@ -433,7 +398,7 @@ static PyMethodDef pysysmon_methods[] = {
      "Unregister the Python stack probe and join its sampler thread; "
      "call before interpreter teardown"},
     {"get_config", (PyCFunction)get_config, METH_NOARGS,
-     "Return (intended_trace_mode, sampling_interval_us) for the launcher"},
+     "Return (trace_mode, sampling_interval_us) for the launcher"},
     {NULL, NULL, 0, NULL}};
 
 static struct PyModuleDef pysysmon_module = {
