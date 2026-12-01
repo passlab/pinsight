@@ -32,13 +32,22 @@ Examples:
       \$HOME/tools/pinsight/build_hip/libpinsight.so /opt/rocm-7.2.1/lib \\
       ./test/rocm/vecadd_pinsight
 
-    # Python app (lib built with PINSIGHT_PYTHON): launch via "python3 -m pinsight"
-    # and export PYTHONPATH to the PInsight build dir (pinsight.py + _pinsight_python*.so)
-    # before calling this script.
-    #   export PYTHONPATH=\$HOME/tools/pinsight/build_omp
-    trace.sh ./traces/pyapp pyapp \\
-      \$HOME/tools/pinsight/build_omp/libpinsight.so : \\
-      python3 -m pinsight ./app.py
+    # Python app (lib built with -DPINSIGHT_PYTHON=TRUE): launch via
+    # "python3 -m pinsight". PYTHONPATH is set automatically to the directory of
+    # PINSIGHT_LIB when that directory holds the Python extension
+    # (_pinsight_python*.so) and the pinsight/ launcher package.
+    # Python traces are large: a bigger sub-buffer avoids discarded events.
+    TRACE_SUBBUF_SIZE=4M TRACE_DUMP_TXT=1 trace.sh ./traces/pyapp pyapp \\
+      \$HOME/tools/pinsight/build-py/libpinsight.so : \\
+      python3 -m pinsight ./test/python_simple/python_simple.py
+
+Optional environment variables:
+  TRACE_SUBBUF_SIZE  LTTng sub-buffer size for the userspace channel (e.g. 4M).
+                     Default: LTTng's default channel settings.
+  TRACE_DUMP_TXT     If set to 1, also write a babeltrace2 text dump to
+                     TRACEFILE_DEST.txt after the run.
+  PInsight's own variables (PINSIGHT_CONFIG_FILE, PINSIGHT_TRACE_<DOMAIN>,
+  PINSIGHT_SAMPLING_<DOMAIN>, PINSIGHT_WINDOW) are passed through unchanged.
 
 Note: energy tracing needs no special launch — energy_enter/energy_exit are
 emitted automatically when the library is built with PINSIGHT_ENERGY[_AMD_GPU].
@@ -69,6 +78,15 @@ export LD_LIBRARY_PATH=${LD_LIBRARY_PATH_PREPEND}:$LD_LIBRARY_PATH
 
 echo LD_LIBRARY_PATH=$LD_LIBRARY_PATH
 
+# Python support: if the directory of PINSIGHT_LIB holds the Python extension,
+# put it on PYTHONPATH so "python3 -m pinsight" finds the launcher package and
+# the _pinsight_python extension. Harmless for non-Python applications.
+PINSIGHT_LIB_DIR=$(cd "$(dirname "${PINSIGHT_LIB}")" && pwd)
+if ls "${PINSIGHT_LIB_DIR}"/_pinsight_python*.so >/dev/null 2>&1; then
+    export PYTHONPATH=${PINSIGHT_LIB_DIR}${PYTHONPATH:+:${PYTHONPATH}}
+    echo PYTHONPATH=$PYTHONPATH
+fi
+
 # Clean the trace folder first (disabled: let caller manage trace dirs)
 # rm -rf ${TRACING_OUTPUT_DEST}
 
@@ -77,18 +95,27 @@ echo LD_LIBRARY_PATH=$LD_LIBRARY_PATH
 
 # Create a userspace session.
 #lttng create ${TRACE_NAME}-tracing-session --snapshot --output="${TRACING_OUTPUT_DEST}"
-lttng create ${TRACE_NAME}-tracing-session --output="${TRACING_OUTPUT_DEST}"
+lttng create ${TRACE_NAME}-tracing-session --output="${TRACING_OUTPUT_DEST}" || exit 1
+
+# Optional larger sub-buffers (TRACE_SUBBUF_SIZE). All event rules and contexts
+# below then go to this channel; otherwise LTTng's default channel is used.
+CHANNEL_OPT=""
+if [ -n "${TRACE_SUBBUF_SIZE}" ]; then
+    lttng enable-channel --userspace pinsight-channel --subbuf-size=${TRACE_SUBBUF_SIZE} || exit 1
+    CHANNEL_OPT="--channel=pinsight-channel"
+fi
 
 # Create and enable event rules — one per PInsight tracepoint provider.
 # (The catch-all "enable-event -u -a" below also captures these; this explicit
 # list keeps every PInsight domain traced even if that catch-all is disabled.)
-lttng enable-event --userspace pinsight_enter_exit_lttng_ust:'*'
-lttng enable-event --userspace ompt_pinsight_lttng_ust:'*'
-lttng enable-event --userspace pmpi_pinsight_lttng_ust:'*'
-lttng enable-event --userspace cupti_pinsight_lttng_ust:'*'
-lttng enable-event --userspace roctracer_pinsight_lttng_ust:'*'   # AMD HIP/ROCm
-lttng enable-event --userspace pysysmon_pinsight_lttng_ust:'*'    # Python sys.monitoring
-lttng enable-event --userspace energy_pinsight_lttng_ust:'*'      # Energy/power
+lttng enable-event --userspace ${CHANNEL_OPT} pinsight_enter_exit_lttng_ust:'*'
+lttng enable-event --userspace ${CHANNEL_OPT} pinsight_manifest_lttng_ust:'*'       # Manifest
+lttng enable-event --userspace ${CHANNEL_OPT} ompt_pinsight_lttng_ust:'*'
+lttng enable-event --userspace ${CHANNEL_OPT} pmpi_pinsight_lttng_ust:'*'
+lttng enable-event --userspace ${CHANNEL_OPT} cupti_pinsight_lttng_ust:'*'
+lttng enable-event --userspace ${CHANNEL_OPT} roctracer_pinsight_lttng_ust:'*'   # AMD HIP/ROCm
+lttng enable-event --userspace ${CHANNEL_OPT} pysysmon_pinsight_lttng_ust:'*'    # Python sys.monitoring
+lttng enable-event --userspace ${CHANNEL_OPT} energy_pinsight_lttng_ust:'*'      # Energy/power
 
 # Experimental kernel trace events
 #lttng enable-event --kernel --syscall open,write,read,close
@@ -113,8 +140,8 @@ lttng enable-event --userspace energy_pinsight_lttng_ust:'*'      # Energy/power
 #lttng add-context -u -t vpid -t ip
 
 # For enabling callstack analysis
-lttng enable-event -u -a
-lttng add-context -u -t procname -t vpid -t vtid -t ip
+lttng enable-event -u ${CHANNEL_OPT} -a
+lttng add-context -u ${CHANNEL_OPT} -t procname -t vpid -t vtid -t ip
 
 # Experimental kernel events
 #lttng add-context --kernel --type=callstack-user --type=callstack-kernel
@@ -130,6 +157,8 @@ lttng start
 #LD_PRELOAD=/usr/lib/x86_64-linux-gnu/liblttng-ust-cyg-profile.so:/usr/lib/x86_64-linux-gnu/liblttng-ust-dl.so OMP_TOOL_LIBRARIES=${PINSIGHT_LIB} "$@"
 #LD_PRELOAD=/usr/lib/x86_64-linux-gnu/liblttng-ust-cyg-profile-fast.so
 LD_PRELOAD="${PINSIGHT_LIB} ${LD_PRELOAD}" OMP_TOOL_LIBRARIES=${PINSIGHT_LIB} "$@"
+APP_RC=$?
+echo "Traced program exit code: ${APP_RC}"
 
 # LD_PRELOAD=/usr/lib/x86_64-linux-gnu/liblttng-ust-cyg-profile.so:${PINSIGHT_LIB} LTTNG_UST_ALLOW_BLOCKING=1 "$@"
 # LD_PRELOAD=${PINSIGHT_LIB} LTTNG_UST_ALLOW_BLOCKING=1 "$@"
@@ -140,6 +169,12 @@ lttng destroy
 
 # change the folder name manually from 64-bit to something meaningful for tracecompass to display
 mv ${TRACING_OUTPUT_DEST}/ust/uid/${UID}/64-bit ${TRACING_OUTPUT_DEST}/ust/uid/${UID}/${TRACE_NAME} 
+
+# Optional text dump (TRACE_DUMP_TXT=1) for quick inspection with grep.
+if [ "${TRACE_DUMP_TXT}" = "1" ]; then
+    babeltrace2 "${TRACING_OUTPUT_DEST}" > "${TRACING_OUTPUT_DEST%/}.txt" \
+        && echo "Text dump: ${TRACING_OUTPUT_DEST%/}.txt"
+fi
 
 # Simply dump using babletrace and grep of all the traces of each thread to the terminal
 #for (( i=0; i < $OMP_NUM_THREADS; i++ ));
