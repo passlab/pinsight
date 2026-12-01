@@ -97,11 +97,6 @@ Two independent switches choose which record types are traced:
 Each switch covers both records of its pair, so begin and end stay paired;
 there is no separate switch for the end record.
 
-> The earlier per-callback keys `pysysmon_py_start`, `pysysmon_py_return`,
-> `pysysmon_c_start` and `pysysmon_c_return` have been removed. A config file
-> that still uses one gets a warning naming the replacement, and the line is
-> ignored.
-
 **Python functions only** — no C bridge noise:
 
 ```ini

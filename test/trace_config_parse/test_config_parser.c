@@ -2245,27 +2245,6 @@ void test_python_config() {
   }
 
   /* ------------------------------------------------------------------ */
-  /* PY3b: removed per-callback keys are warned about and ignored       */
-  /* ------------------------------------------------------------------ */
-  printf("\n  -- PY3b: removed keys (pysysmon_py_start/_c_return) ignored --\n");
-  {
-    unsigned long saved_ev = domain_trace_config[py_idx].events;
-    FILE *fp = fopen("test_py.txt", "w");
-    fprintf(fp, "[Python.tracing]\n    pysysmon_py_start = off\n"
-                "    pysysmon_c_return = off\n");
-    fclose(fp);
-    parse_config_file("test_py.txt");
-
-    unsigned long new_ev = domain_trace_config[py_idx].events;
-    if (new_ev == saved_ev)
-      printf("[PASS] PY3b: removed keys leave Python events unchanged\n");
-    else
-      printf("[FAIL] PY3b: events 0x%lx -> 0x%lx\n", saved_ev, new_ev);
-    domain_trace_config[py_idx].events = saved_ev;
-    remove("test_py.txt");
-  }
-
-  /* ------------------------------------------------------------------ */
   /* PY4: [Python.punit.thread(0-3)] punit config                       */
   /* ------------------------------------------------------------------ */
   printf("\n  -- PY4: [Python.punit.thread(0-3)] punit config --\n");

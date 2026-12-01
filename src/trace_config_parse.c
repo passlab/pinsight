@@ -303,34 +303,6 @@ static int find_event_index(int d_idx, const char *name) {
   return -1;
 }
 
-/* Event keys that were removed from a domain definition. A config file that
- * still uses one gets a warning naming the replacement; the line is ignored.
- * `key` may be bare or Domain-qualified ("Python.pysysmon_py_start").
- * @return 1 if `key` is a removed key (warning printed), 0 otherwise. */
-static int warn_removed_event_key(const char *key) {
-  static const struct {
-    const char *old_key, *new_key;
-  } removed[] = {
-      /* Python: one switch per begin/end pair since 2026-11-30 */
-      {"pysysmon_py_start", "pysysmon_py_func"},
-      {"pysysmon_py_return", "pysysmon_py_func"},
-      {"pysysmon_c_start", "pysysmon_c_func"},
-      {"pysysmon_c_return", "pysysmon_c_func"},
-  };
-  const char *dot = strrchr(key, '.');
-  const char *name = dot ? dot + 1 : key;
-  for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++) {
-    if (strcmp(name, removed[i].old_key) == 0) {
-      fprintf(stderr,
-              "PInsight Warning: config key '%s' was removed; use '%s' "
-              "(one switch for both the begin and the end record). "
-              "Ignoring.\n",
-              key, removed[i].new_key);
-      return 1;
-    }
-  }
-  return 0;
-}
 static int parse_punit_set_string(char *spec_str,
                                   domain_punit_set_t *set_array);
 static void reset_domain_trace_config(int domain_idx);
@@ -960,8 +932,6 @@ static void parse_key_value(char *line) {
       }
 
       if (d_idx < 0 || eid < 0) {
-        if (warn_removed_event_key(key))
-          return;
         fprintf(stderr,
                 "PInsight Warning: unrecognized key '%s' in a Lexgion "
                 "section (not a rate/window key and not a known event). "
@@ -1178,10 +1148,6 @@ static void parse_key_value(char *line) {
         *events_ptr |= (1UL << eid);
       else
         *events_ptr &= ~(1UL << eid);
-    } else if (d) {
-      /* Not an event of this domain: say so if it is a removed key. Other
-       * unknown keys stay silently ignored here, as before. */
-      warn_removed_event_key(key);
     }
   } else if (current_section_type == SECTION_KNOB) {
     // --- Knob key-value parsing ---

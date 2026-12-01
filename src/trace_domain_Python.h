@@ -62,8 +62,7 @@ extern domain_trace_config_t *Python_trace_config;
  *   pysysmon_import  — reserved for future use          (off by default)
  *
  * One switch covers both records of a pair, so begin/end cannot be switched
- * separately. The former per-callback keys (pysysmon_py_start/_py_return/
- * _c_start/_c_return) were removed 2026-11-30; the config parser warns on them.
+ * separately.
  *
  * Punits:
  *   thread(0-255)  — sequential Python thread ID via pysysmon_get_thread_id()
