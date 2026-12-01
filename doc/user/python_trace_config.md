@@ -78,38 +78,61 @@ Control the Python domain globally and restrict which Python threads are traced:
 
 ### 1.3 Domain Default Event Selection
 
-Choose which event categories to trace:
+Two independent switches choose which record types are traced:
 
 ```ini
 [Python.tracing]
-    pysysmon_py_start  = on    # Python function entry (default: on)
-    pysysmon_py_return = on    # Python function exit  (default: on)
-    pysysmon_c_start   = off   # C extension call begin (turn off to reduce volume)
-    pysysmon_c_return  = off   # C extension call end
-    pysysmon_import    = off   # module import (reserved, default: off)
+    pysysmon_py_func = on    # Python function records: function_begin + function_end (default: on)
+    pysysmon_c_func  = on    # C extension call records: c_call_begin + c_call_end (default: on)
+    pysysmon_import  = off   # module import (reserved, default: off)
 ```
 
-**Common pattern** — Python functions only, no C bridge noise:
+| `pysysmon_py_func` | `pysysmon_c_func` | Records traced |
+|---|---|---|
+| on | on | Function and C-call records (default) |
+| on | off | Function records only |
+| off | on | C-call records only |
+| off | off | None |
+
+Each switch covers both records of its pair, so begin and end stay paired;
+there is no separate switch for the end record.
+
+> The earlier per-callback keys `pysysmon_py_start`, `pysysmon_py_return`,
+> `pysysmon_c_start` and `pysysmon_c_return` have been removed. A config file
+> that still uses one gets a warning naming the replacement, and the line is
+> ignored.
+
+**Python functions only** — no C bridge noise:
 
 ```ini
 [Python.tracing]
-    pysysmon_c_start  = off
-    pysysmon_c_return = off
+    pysysmon_c_func = off
 ```
 
-**C extension calls only** — useful for tracing numpy/scipy overhead without Python call stack noise:
+**C extension calls only** — useful for tracing numpy/scipy overhead without
+Python call stack noise:
 
 ```ini
 [Python.tracing]
-    pysysmon_py_start  = off
-    pysysmon_py_return = off
-    pysysmon_c_start   = on
-    pysysmon_c_return  = on
+    pysysmon_py_func = off
 ```
+
+In C-calls-only mode, thread filters, rate control and `max_num_traces` still
+apply per enclosing Python function: a C call is traced when the Python
+function that makes it is selected.
 
 ### 1.4 Per-Thread Configuration
 
-Trace only specific Python threads (thread IDs are assigned 0-N by
+> **Not yet effective.** The standalone per-thread sections shown in this
+> subsection are parsed and printed in the config dump, but the runtime does
+> not consult them yet, so they do not change what is traced. The planned
+> runtime support is described in the design note
+> `docs/design/punit_section_runtime_impl_plan.md` in the `pinsight-eval`
+> repository. To restrict tracing to specific threads today, put the thread
+> set on a named function section — see
+> [Part 3 — Thread/Punit Filtering](#part-3--threadpunit-filtering).
+
+Intended form: trace only specific Python threads (thread IDs are assigned 0-N by
 `pysysmon_get_thread_id()`, matching the order threads first call into Python):
 
 ```ini
@@ -137,10 +160,8 @@ Apply rate-limited sampling to all Python function calls (all lexgions):
     trace_starts_at = 0
     max_num_traces  = 200
     tracing_rate    = 10
-    pysysmon_py_start  = on
-    pysysmon_py_return = on
-    pysysmon_c_start   = off
-    pysysmon_c_return  = off
+    pysysmon_py_func  = on
+    pysysmon_c_func   = off
 ```
 
 ```ini
@@ -159,7 +180,7 @@ Automatically drop to MONITORING (near-zero overhead) after collecting enough da
 [Lexgion(Python).default]
     max_num_traces  = 100
     tracing_rate    = 1
-    trace_mode_after = MONITORING
+    window_end_action = MONITORING
 ```
 
 Switch Python to MONITORING but keep OpenMP in TRACING:
@@ -167,7 +188,7 @@ Switch Python to MONITORING but keep OpenMP in TRACING:
 ```ini
 [Lexgion(Python).default]
     max_num_traces   = 200
-    trace_mode_after = Python:MONITORING, OpenMP:TRACING
+    window_end_action = Python:MONITORING, OpenMP:TRACING
 ```
 
 ### 1.7 INTROSPECT Workflow
@@ -179,7 +200,7 @@ analysis script (e.g., detect hotspots), then resume in TRACING mode:
 [Lexgion(Python).default]
     max_num_traces   = 50
     tracing_rate     = 1
-    trace_mode_after = INTROSPECT:60:analyze_python_traces.sh:TRACING
+    window_end_action = INTROSPECT:60:analyze_python_traces.sh:TRACING
 ```
 
 The script receives `<chunk_path> <app_pid> <config_file>` as arguments and
@@ -224,16 +245,14 @@ limiting; keep OpenMP at full tracing:
     OpenMP.thread    = (0-15)
 
 [Python.tracing]
-    pysysmon_py_start  = on
-    pysysmon_py_return = on
-    pysysmon_c_start   = off    # skip C bridges to reduce volume
-    pysysmon_c_return  = off
+    pysysmon_py_func  = on
+    pysysmon_c_func   = off    # skip C bridges to reduce volume
 
 [Lexgion(Python).default]: Python.tracing
     trace_starts_at = 0
     max_num_traces  = 100
     tracing_rate    = 5
-    trace_mode_after = Python:MONITORING
+    window_end_action = Python:MONITORING
 
 [Lexgion(OpenMP).default]: OpenMP.tracing
     max_num_traces  = 200
@@ -277,7 +296,11 @@ config lets you identify Python functions by their qualified name (`co_qualname`
     max_num_traces = 50
 ```
 
-Inheritance and rate control work the same as address-based lexgions:
+A named section starts from the `[Python.tracing]` event switches (written
+earlier in the file) and overrides only what it sets, so `: Python.tracing` is
+optional. Event switches can be written bare (`pysysmon_c_func = on`) or as
+`Python.pysysmon_c_func = on`. Rate control works the same as for
+address-based lexgions:
 
 ```ini
 # Rate limit the hot solver function
@@ -285,7 +308,7 @@ Inheritance and rate control work the same as address-based lexgions:
     trace_starts_at  = 0
     max_num_traces   = 50
     tracing_rate     = 1
-    trace_mode_after = Python:MONITORING
+    window_end_action = Python:MONITORING
 
 # Stop tracing a noisy utility function entirely
 [Lexgion(Python:utils.log_debug)]: Python.tracing
@@ -341,24 +364,21 @@ retains ownership.
 ```ini
 # ── Domain event defaults ────────────────────────────────────────────────
 [Python.tracing]
-    pysysmon_py_start  = on
-    pysysmon_py_return = on
-    pysysmon_c_start   = off   # disable C bridge by default
-    pysysmon_c_return  = off
+    pysysmon_py_func  = on
+    pysysmon_c_func   = off   # disable C bridge by default
 
 # ── Lexgion defaults ─────────────────────────────────────────────────────
 [Lexgion(Python).default]: Python.tracing
     trace_starts_at = 0
     max_num_traces  = 50
     tracing_rate    = 1
-    trace_mode_after = Python:MONITORING
+    window_end_action = Python:MONITORING
 
 # ── Named function overrides ─────────────────────────────────────────────
 
 # Hot solver — full C bridge tracing, high rate limit
 [Lexgion(Python:Solver.run)]: Python.tracing
-    pysysmon_c_start  = on
-    pysysmon_c_return = on
+    pysysmon_c_func  = on
     max_num_traces    = 200
     tracing_rate      = 1
 
@@ -399,7 +419,9 @@ to a named or default lexgion config section:
     max_num_traces = K
 ```
 
-The `: Python.tracing` inherits domain event defaults. The `: Python.thread(N-M)`
+The `: Python.tracing` part is optional for events (a section starts from the
+domain's event switches either way), but the header has three positional
+parts, so keep it when a thread constraint follows. The `: Python.thread(N-M)`
 restricts this config entry to Python threads whose `pysysmon_get_thread_id()`
 returns a value in the range `[N, M]`.
 
@@ -463,12 +485,12 @@ Named lexgion config, thread filter, rate control, and auto-trigger all compose:
 # Worker traced only on threads 1-2, max 7 each, auto-drop after
 [Lexgion(Python:worker)] : Python.tracing : Python.thread(1-2)
     max_num_traces   = 7
-    trace_mode_after = Python:MONITORING
+    window_end_action = Python:MONITORING
 
 # Main thread work, limit 5 traces, then INTROSPECT
 [Lexgion(Python:main_work)] : Python.tracing : Python.thread(0)
     max_num_traces   = 5
-    trace_mode_after = INTROSPECT:30:analyze.sh:TRACING
+    window_end_action = INTROSPECT:30:analyze.sh:TRACING
 ```
 
 ---

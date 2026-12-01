@@ -39,27 +39,31 @@ extern domain_trace_config_t *Python_trace_config;
  *      and shifted every later event).
  *   2. This header is compiled into libpinsight.so, which must not include
  *      Python.h or depend on a Python version.
- *   3. PInsight's events are not one-to-one with sys.monitoring's:
- *      pysysmon_c_start is "a CALL whose callable is a C function", and
- *      pysysmon_import has no sys.monitoring event at all.
+ *   3. PInsight's events are not one-to-one with sys.monitoring's: each
+ *      PInsight event is a begin/end PAIR of callbacks (pysysmon_py_func is
+ *      PY_START + PY_RETURN; pysysmon_c_func is "a CALL whose callable is a
+ *      C function" + C_RETURN), and pysysmon_import has no sys.monitoring
+ *      event at all.
  * Consequently the native_id stored in the event table for a Python event
  * equals the PInsight event ID and has no meaning to CPython. The mapping to
  * sys.monitoring events is done by the launcher (pinsight.py), by name.
  */
-#define PYSYSMON_EVENT_PY_START  0 /* PY_START callback: Python function entry */
-#define PYSYSMON_EVENT_PY_RETURN 1 /* PY_RETURN callback: Python function exit */
-#define PYSYSMON_EVENT_C_START   2 /* CALL callback, C callable: C call begin */
-#define PYSYSMON_EVENT_C_RETURN  3 /* C_RETURN callback: C call end */
-#define PYSYSMON_EVENT_IMPORT    4 /* reserved for module import; no callback */
+#define PYSYSMON_EVENT_PY_FUNC 0 /* Python function: PY_START + PY_RETURN callbacks */
+#define PYSYSMON_EVENT_C_FUNC  1 /* C call: CALL (C callable) + C_RETURN callbacks */
+#define PYSYSMON_EVENT_IMPORT  2 /* reserved for module import; no callback */
 
 /* --- 1. DSL BLOCK: Python domain definition (data only) ---
  *
  * Events (IDs are the PYSYSMON_EVENT_* macros above):
- *   pysysmon_py_start   — PY_START callback        (on by default)
- *   pysysmon_py_return  — PY_RETURN callback        (on by default)
- *   pysysmon_c_start    — CALL callback (C ext)     (on by default)
- *   pysysmon_c_return   — C_RETURN callback (C ext) (on by default)
- *   pysysmon_import     — reserved for future use   (off by default)
+ *   pysysmon_py_func — Python function: function_begin + function_end
+ *                      records (PY_START/PY_RETURN)     (on by default)
+ *   pysysmon_c_func  — C extension call: c_call_begin + c_call_end
+ *                      records (CALL/C_RETURN)          (on by default)
+ *   pysysmon_import  — reserved for future use          (off by default)
+ *
+ * One switch covers both records of a pair, so begin/end cannot be switched
+ * separately. The former per-callback keys (pysysmon_py_start/_py_return/
+ * _c_start/_c_return) were removed 2026-11-30; the config parser warns on them.
  *
  * Punits:
  *   thread(0-255)  — sequential Python thread ID via pysysmon_get_thread_id()
@@ -78,19 +82,17 @@ extern domain_trace_config_t *Python_trace_config;
                                                                                \
   /* [Python(function)] */                                                     \
   TRACE_SUBDOMAIN_BEGIN("function")                                            \
-  TRACE_EVENT("pysysmon_py_start",  1, PYSYSMON_EVENT_PY_START,  NULL)         \
-  TRACE_EVENT("pysysmon_py_return", 1, PYSYSMON_EVENT_PY_RETURN, NULL)         \
+  TRACE_EVENT("pysysmon_py_func", 1, PYSYSMON_EVENT_PY_FUNC, NULL)             \
   TRACE_SUBDOMAIN_END()                                                        \
                                                                                \
   /* [Python(bridge)] */                                                       \
   TRACE_SUBDOMAIN_BEGIN("bridge")                                              \
-  TRACE_EVENT("pysysmon_c_start",  1, PYSYSMON_EVENT_C_START,  NULL)           \
-  TRACE_EVENT("pysysmon_c_return", 1, PYSYSMON_EVENT_C_RETURN, NULL)           \
+  TRACE_EVENT("pysysmon_c_func", 1, PYSYSMON_EVENT_C_FUNC, NULL)               \
   TRACE_SUBDOMAIN_END()                                                        \
                                                                                \
   /* [Python(others)] */                                                       \
   TRACE_SUBDOMAIN_BEGIN("others")                                              \
-  TRACE_EVENT("pysysmon_import",   0, PYSYSMON_EVENT_IMPORT, NULL)             \
+  TRACE_EVENT("pysysmon_import", 0, PYSYSMON_EVENT_IMPORT, NULL)               \
   TRACE_SUBDOMAIN_END()                                                        \
                                                                                \
   TRACE_DOMAIN_END()

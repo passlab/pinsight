@@ -80,6 +80,28 @@ static inline void pysysmon_ensure_thread_init(void) {
 }
 
 /* ================================================================
+ * Event switches
+ *
+ * Two independent switches select the record types:
+ *   pysysmon_py_func -> function_begin AND function_end
+ *   pysysmon_c_func  -> c_call_begin   AND c_call_end
+ * One switch covers both records of a pair, so begin/end stay paired.
+ *
+ * lgp->trace_bit is the per-function trace decision (punit filter + rate
+ * control), set in on_py_start. It is set when AT LEAST ONE of the two
+ * switches is on, so C-call records can be traced with function records off.
+ * Every record needs: trace_bit of the (enclosing) function AND its switch.
+ *
+ * This is a pure bit test on the lexgion's resolved config; the punit filter
+ * is already folded into trace_bit.
+ * ================================================================ */
+static inline int pysysmon_event_on(const lexgion_t *lgp, int event) {
+  const lexgion_trace_config_t *tc = lgp->trace_config;
+  return !(tc != NULL && tc->domain_events[Python_domain_index].set &&
+           !((tc->domain_events[Python_domain_index].events >> event) & 1));
+}
+
+/* ================================================================
  * Helper: extract code info from PyCodeObject
  * ================================================================ */
 typedef struct {
@@ -154,7 +176,7 @@ static PyObject *on_py_start(PyObject *self, PyObject *const *args,
 
   /* 5. Lexgion begin (LRU lookup + push stack) */
   lexgion_record_t *record =
-      lexgion_begin(PYTHON_LEXGION, PYSYSMON_EVENT_PY_START, codeptr);
+      lexgion_begin(PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC, codeptr);
   if (!record)   /* stack overflow — silently skip this frame */
     Py_RETURN_NONE;
   lexgion_t *lgp = record->lgp;
@@ -181,12 +203,22 @@ static PyObject *on_py_start(PyObject *self, PyObject *const *args,
 
   /* 7. Rate control + config resolution (TRACING mode only) */
   if (PINSIGHT_SHOULD_TRACE(Python_domain_index)) {
-    lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
-                                           PYSYSMON_EVENT_PY_START);
+    /* Resolves the lexgion's config and sets trace_bit for function records.
+     * If function records are switched off but C-call records are on, decide
+     * trace_bit on the C-call switch instead, so C calls inside this function
+     * are still traced (same punit filter and rate control). */
+    if (!lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
+                                                PYSYSMON_EVENT_PY_FUNC) &&
+        !pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC) &&
+        pysysmon_event_on(lgp, PYSYSMON_EVENT_C_FUNC)) {
+      lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
+                                             PYSYSMON_EVENT_C_FUNC);
+    }
   }
 
-  /* 8. Emit tracepoint if trace_bit is set */
-  if (PINSIGHT_SHOULD_TRACE(Python_domain_index) && lgp->trace_bit) {
+  /* 8. Emit tracepoint if trace_bit is set and function records are on */
+  if (PINSIGHT_SHOULD_TRACE(Python_domain_index) && lgp->trace_bit &&
+      pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC)) {
     CodeInfo info;
     extract_code_info(code, &info);
     unsigned long code_id = (unsigned long)code;
@@ -222,18 +254,27 @@ static PyObject *on_py_return(PyObject *self, PyObject *const *args,
   if (!lgp)
     Py_RETURN_NONE;
 
+  /* lgp->trace_bit is this function's trace decision, made in on_py_start
+   * (punit filter + rate control; set when function or C-call records are
+   * on). */
   if (PINSIGHT_SHOULD_TRACE(Python_domain_index) && lgp->trace_bit) {
-    CodeInfo info;
-    extract_code_info(code, &info);
-    unsigned long code_id = (unsigned long)code;
+    /* function_end follows function_begin's switch (pysysmon_py_func). */
+    if (pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC)) {
+      CodeInfo info;
+      extract_code_info(code, &info);
+      unsigned long code_id = (unsigned long)code;
 
-    lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
-                         info.qualname, info.filename, info.lineno, code_id,
-                         pysysmon_thread_id);
+      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
+                           info.qualname, info.filename, info.lineno, code_id,
+                           pysysmon_thread_id);
+      free_code_info(&info);
+    }
 
-    /* Rate-limit update + auto-trigger check */
+    /* Rate-limit update + auto-trigger check. This must run for every traced
+     * execution even when function records are switched off (C-call-only
+     * tracing); otherwise trace counting, max_num_traces and window-end
+     * actions stop working. */
     lexgion_post_trace_update(lgp);
-    free_code_info(&info);
   }
 
   Py_RETURN_NONE;
@@ -246,7 +287,10 @@ static PyObject *on_py_return(PyObject *self, PyObject *const *args,
  *
  * This does NOT create its own lexgion — it piggybacks on the enclosing
  * Python function's trace decision, same pattern as OpenMP work regions
- * piggybacking on the enclosing parallel region.
+ * piggybacking on the enclosing parallel region (punit filter and rate
+ * control come from that function). On top of that the record needs the
+ * pysysmon_c_func switch, which is independent of pysysmon_py_func; see
+ * "Event switches" above. c_call_end (on_c_return) follows the same switch.
  * ================================================================ */
 static PyObject *on_c_start(PyObject *self, PyObject *const *args,
                          Py_ssize_t nargs) {
@@ -263,7 +307,8 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
       Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
     lexgion_record_t *parent = pinsight_thread_data.current_record;
     if (parent && parent->lgp &&
-        PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->lgp->trace_bit) {
+        PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->lgp->trace_bit &&
+        pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC)) {
 
       PyObject *code = args[0];
       CodeInfo info;
@@ -306,7 +351,8 @@ static PyObject *on_c_return(PyObject *self, PyObject *const *args,
       Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
     lexgion_record_t *parent = pinsight_thread_data.current_record;
     if (parent && parent->lgp &&
-        PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->lgp->trace_bit) {
+        PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->lgp->trace_bit &&
+        pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC)) {
 
       PyObject *code = args[0];
       CodeInfo info;

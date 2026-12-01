@@ -84,6 +84,8 @@ Specifies what is being configured. There are five types of targets:
 Specifies domain defaults to inherit events from, separated by commas. **Applies to all `Lexgion(*)` section types** (including `Lexgion.default` and `Lexgion(Domain).default`) and `Domain.PunitKind(Set)` sections. Does **not** apply to `Domain.tracing`, and `Domain.sampling` is never an inheritance source or target.
 - Example: `OpenMP.tracing, MPI.tracing`
 
+> **Default inheritance for Lexgion sections.** A `Lexgion(Address)` or `Lexgion(Domain:name)` section starts from the event switches of **every** domain's `Domain.tracing` section, whether or not `: Domain.tracing` is written (unless `Lexgion.default` overrides that domain's events). A lexgion therefore traces the same events with or without a section of its own, until a key in its section changes one. Writing `: Domain.tracing` on these sections is accepted and redundant for events. Each domain reads only its own switches, so taking all domains never applies one domain's switches to another.
+
 > **Note:** Inheritance is applied at parse time as a **snapshot copy**. If a default section is modified later in the configuration file, sections that already inherited from it (earlier in the file) are **not** retroactively updated. Only sections defined after the change will see the new defaults.
 
 #### 4. PunitSet (Optional)
@@ -219,7 +221,8 @@ is a service like energy — plain section, one key:
   - `first` — the first region to reach `max_num_traces` fires (lowest overhead; biased coverage).
   - `all` — fire only once **every** region this thread has encountered has capped (per-thread; the first thread to satisfy it fires). ⚠ If a region is rare or never re-reached the window may never end via count alone — pair `all` with a `window_timeout` backstop (PInsight warns at startup if you don't).
   - `anchor` — **reserved, not yet implemented** (the parser rejects it and falls back to `first`).
-- **Event Control**: `EventName = on|off`
+- **Event Control**: `Domain.EventName = on|off`, or the bare `EventName = on|off`. The bare form uses the section's own domain when it has one (`Lexgion(Domain).default`, `Lexgion(Domain:name)`); in other Lexgion sections the event name must be unique across domains, otherwise use the `Domain.` form. A switch changes only that event; the others keep the inherited value.
+- **Unrecognized keys** in a Lexgion section are reported with a warning and ignored.
 
 ---
 

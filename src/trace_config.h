@@ -368,6 +368,11 @@ typedef struct lexgion_trace_config {
   char filename_hint[64]; /* optional: source file basename for disambiguation */
   int domain_index;       /* -1 = any domain; else must match lexgion class */
 
+  /* Parser bookkeeping: the parse pass (see config_parse_gen in
+   * trace_config_parse.c) in which this entry's event switches were last
+   * initialised from the domain switches. Not used at runtime. */
+  unsigned int inherit_gen;
+
   // Auto-trigger: switch domain modes when max_num_traces is reached
   window_end_action_t end_action;
 } lexgion_trace_config_t;

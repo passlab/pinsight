@@ -2158,20 +2158,22 @@ void test_python_config() {
   /* ------------------------------------------------------------------ */
   printf("\n  -- PY1: Python domain structure --\n");
   {
-    int id_py_start = -1, id_py_return = -1, id_c_start = -1,
-        id_c_return = -1, id_import = -1;
+    int id_py_func = -1, id_c_func = -1, id_import = -1, id_removed = -1;
     for (int k = 0; k < py->num_events; k++) {
-      if (strcmp(py->event_table[k].name, "pysysmon_py_start")  == 0) id_py_start  = k;
-      if (strcmp(py->event_table[k].name, "pysysmon_py_return") == 0) id_py_return = k;
-      if (strcmp(py->event_table[k].name, "pysysmon_c_start")   == 0) id_c_start   = k;
-      if (strcmp(py->event_table[k].name, "pysysmon_c_return")  == 0) id_c_return  = k;
-      if (strcmp(py->event_table[k].name, "pysysmon_import")    == 0) id_import    = k;
+      if (strcmp(py->event_table[k].name, "pysysmon_py_func") == 0) id_py_func = k;
+      if (strcmp(py->event_table[k].name, "pysysmon_c_func")  == 0) id_c_func  = k;
+      if (strcmp(py->event_table[k].name, "pysysmon_import")  == 0) id_import  = k;
+      if (strcmp(py->event_table[k].name, "pysysmon_py_start")  == 0 ||
+          strcmp(py->event_table[k].name, "pysysmon_py_return") == 0 ||
+          strcmp(py->event_table[k].name, "pysysmon_c_start")   == 0 ||
+          strcmp(py->event_table[k].name, "pysysmon_c_return")  == 0) id_removed = k;
     }
-    if (id_py_start >= 0 && id_py_return >= 0 && id_c_start >= 0 && id_c_return >= 0)
-      printf("[PASS] PY1a: all 4 main Python events registered\n");
+    if (id_py_func >= 0 && id_c_func >= 0 && id_removed < 0)
+      printf("[PASS] PY1a: pysysmon_py_func and pysysmon_c_func registered, "
+             "no per-callback events\n");
     else
-      printf("[FAIL] PY1a: py_start=%d py_return=%d c_start=%d c_return=%d\n",
-             id_py_start, id_py_return, id_c_start, id_c_return);
+      printf("[FAIL] PY1a: py_func=%d c_func=%d removed-key-event=%d\n",
+             id_py_func, id_c_func, id_removed);
     if (id_import >= 0)
       printf("[PASS] PY1b: pysysmon_import event registered\n");
     else
@@ -2186,12 +2188,12 @@ void test_python_config() {
     else
       printf("[FAIL] PY1c: punit 'thread' not found or range too small\n");
 
-    /* pysysmon_py_start ON by default; pysysmon_import OFF */
+    /* pysysmon_py_func ON by default; pysysmon_import OFF */
     unsigned long def_ev = domain_trace_config[py_idx].events;
-    if (id_py_start >= 0 && ((def_ev >> id_py_start) & 1))
-      printf("[PASS] PY1d: pysysmon_py_start is ON by default\n");
+    if (id_py_func >= 0 && ((def_ev >> id_py_func) & 1))
+      printf("[PASS] PY1d: pysysmon_py_func is ON by default\n");
     else
-      printf("[FAIL] PY1d: pysysmon_py_start not ON by default (events=0x%lx)\n", def_ev);
+      printf("[FAIL] PY1d: pysysmon_py_func not ON by default (events=0x%lx)\n", def_ev);
     if (id_import >= 0 && !((def_ev >> id_import) & 1))
       printf("[PASS] PY1e: pysysmon_import is OFF by default\n");
     else
@@ -2220,24 +2222,45 @@ void test_python_config() {
   /* ------------------------------------------------------------------ */
   /* PY3: [Python.tracing] event disable                                */
   /* ------------------------------------------------------------------ */
-  printf("\n  -- PY3: [Python.tracing] pysysmon_py_start = off --\n");
+  printf("\n  -- PY3: [Python.tracing] pysysmon_py_func = off --\n");
   {
-    int id_py_start = -1;
+    int id_py_func = -1;
     for (int k = 0; k < py->num_events; k++)
-      if (strcmp(py->event_table[k].name, "pysysmon_py_start") == 0)
-        { id_py_start = k; break; }
+      if (strcmp(py->event_table[k].name, "pysysmon_py_func") == 0)
+        { id_py_func = k; break; }
 
     unsigned long saved_ev = domain_trace_config[py_idx].events;
     FILE *fp = fopen("test_py.txt", "w");
-    fprintf(fp, "[Python.tracing]\n    pysysmon_py_start = off\n");
+    fprintf(fp, "[Python.tracing]\n    pysysmon_py_func = off\n");
     fclose(fp);
     parse_config_file("test_py.txt");
 
     unsigned long new_ev = domain_trace_config[py_idx].events;
-    if (id_py_start >= 0 && !((new_ev >> id_py_start) & 1))
-      printf("[PASS] PY3: pysysmon_py_start disabled via Python.tracing\n");
+    if (id_py_func >= 0 && !((new_ev >> id_py_func) & 1))
+      printf("[PASS] PY3: pysysmon_py_func disabled via Python.tracing\n");
     else
-      printf("[FAIL] PY3: id=%d events=0x%lx (bit should be 0)\n", id_py_start, new_ev);
+      printf("[FAIL] PY3: id=%d events=0x%lx (bit should be 0)\n", id_py_func, new_ev);
+    domain_trace_config[py_idx].events = saved_ev;
+    remove("test_py.txt");
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* PY3b: removed per-callback keys are warned about and ignored       */
+  /* ------------------------------------------------------------------ */
+  printf("\n  -- PY3b: removed keys (pysysmon_py_start/_c_return) ignored --\n");
+  {
+    unsigned long saved_ev = domain_trace_config[py_idx].events;
+    FILE *fp = fopen("test_py.txt", "w");
+    fprintf(fp, "[Python.tracing]\n    pysysmon_py_start = off\n"
+                "    pysysmon_c_return = off\n");
+    fclose(fp);
+    parse_config_file("test_py.txt");
+
+    unsigned long new_ev = domain_trace_config[py_idx].events;
+    if (new_ev == saved_ev)
+      printf("[PASS] PY3b: removed keys leave Python events unchanged\n");
+    else
+      printf("[FAIL] PY3b: events 0x%lx -> 0x%lx\n", saved_ev, new_ev);
     domain_trace_config[py_idx].events = saved_ev;
     remove("test_py.txt");
   }
@@ -2248,7 +2271,7 @@ void test_python_config() {
   printf("\n  -- PY4: [Python.punit.thread(0-3)] punit config --\n");
   {
     FILE *fp = fopen("test_py.txt", "w");
-    fprintf(fp, "[Python.thread(0-3)]\n    pysysmon_py_start = on\n");
+    fprintf(fp, "[Python.thread(0-3)]\n    pysysmon_py_func = on\n");
     fclose(fp);
     parse_config_file("test_py.txt");
 

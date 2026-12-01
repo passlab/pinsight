@@ -11,6 +11,9 @@
 
 // Forward declarations
 static int process_line(char *line);
+
+/* Parse-pass counter, bumped at the start of every parse_config_file(). */
+static unsigned int config_parse_gen = 0;
 static int parse_section_header(char *line);
 static void parse_key_value(char *line);
 static int parse_domain_punit_spec(char *spec, int *domain_idx,
@@ -245,6 +248,10 @@ void parse_config_file(char *filename) {
     return;
   }
 
+  // New parse pass: lexgion sections re-take the domain event switches the
+  // first time they are seen in this pass (see lexgion_config_inherit_events).
+  config_parse_gen++;
+
   // Reset parser state to avoid leaking state from previous calls
   current_section_type = SECTION_NONE;
   current_domain_idx = -1;
@@ -285,6 +292,45 @@ int find_domain_index(const char *name);
 static int find_punit_kind_index(int domain_idx, const char *punit_name);
 static int apply_inheritance(lexgion_trace_config_t *lg_config,
                              char *inheritance_str);
+
+/* Index of the event called `name` in domain `d_idx`, or -1. The index is
+ * the event's bit position in the domain's event mask. */
+static int find_event_index(int d_idx, const char *name) {
+  struct domain_info *d = &domain_info_table[d_idx];
+  for (int k = 0; k < d->num_events; k++)
+    if (strcmp(d->event_table[k].name, name) == 0)
+      return k;
+  return -1;
+}
+
+/* Event keys that were removed from a domain definition. A config file that
+ * still uses one gets a warning naming the replacement; the line is ignored.
+ * `key` may be bare or Domain-qualified ("Python.pysysmon_py_start").
+ * @return 1 if `key` is a removed key (warning printed), 0 otherwise. */
+static int warn_removed_event_key(const char *key) {
+  static const struct {
+    const char *old_key, *new_key;
+  } removed[] = {
+      /* Python: one switch per begin/end pair since 2026-11-30 */
+      {"pysysmon_py_start", "pysysmon_py_func"},
+      {"pysysmon_py_return", "pysysmon_py_func"},
+      {"pysysmon_c_start", "pysysmon_c_func"},
+      {"pysysmon_c_return", "pysysmon_c_func"},
+  };
+  const char *dot = strrchr(key, '.');
+  const char *name = dot ? dot + 1 : key;
+  for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++) {
+    if (strcmp(name, removed[i].old_key) == 0) {
+      fprintf(stderr,
+              "PInsight Warning: config key '%s' was removed; use '%s' "
+              "(one switch for both the begin and the end record). "
+              "Ignoring.\n",
+              key, removed[i].new_key);
+      return 1;
+    }
+  }
+  return 0;
+}
 static int parse_punit_set_string(char *spec_str,
                                   domain_punit_set_t *set_array);
 static void reset_domain_trace_config(int domain_idx);
@@ -869,46 +915,80 @@ static void parse_key_value(char *line) {
       for (int ci = 0; ci < cfg_count; ci++)
         cfgs[ci]->end_action.trigger = trig;
     } else {
-      // Check for Domain.Event override
+      /* Event switch. Two spellings:
+       *   Domain.EventName = on|off   (any lexgion section)
+       *   EventName        = on|off   (bare, as in [Domain.tracing]): the
+       *     domain is the section's own domain when it has one
+       *     (Lexgion(Domain).default, Lexgion(Domain:name)); otherwise the
+       *     event name must be unique across the registered domains.
+       * Anything else is reported instead of being dropped silently. */
+      int d_idx = -1, eid = -1;
       char *dot = strchr(key, '.');
       if (dot) {
         *dot = '\0';
-        char *domain_name = key;
-        char *event_name = dot + 1;
-        int d_idx = find_domain_index(domain_name);
-        if (d_idx >= 0) {
-          struct domain_info *d = &domain_info_table[d_idx];
-          int eid = -1;
-          for (int k = 0; k < d->num_events; k++) {
-            if (strcmp(d->event_table[k].name, event_name) == 0) {
-              eid = k;
-              break;
+        d_idx = find_domain_index(key);
+        if (d_idx >= 0)
+          eid = find_event_index(d_idx, dot + 1);
+        *dot = '.'; // restore
+      } else {
+        int sect_domain = -1;
+        if (current_section_type == SECTION_LEXGION_DOMAIN_DEFAULT)
+          sect_domain = current_domain_idx;
+        else if (current_section_type == SECTION_LEXGION_ADDRESS_NAME)
+          sect_domain = cfgs[0]->domain_index;
+        if (sect_domain >= 0) {
+          d_idx = sect_domain;
+          eid = find_event_index(d_idx, key);
+        } else {
+          int matches = 0;
+          for (int d = 0; d < num_domain; d++) {
+            int e = find_event_index(d, key);
+            if (e >= 0) {
+              matches++;
+              d_idx = d;
+              eid = e;
             }
           }
-          if (eid != -1) {
-            int enable = (strcasecmp(val, "on") == 0 || strcmp(val, "1") == 0);
-
-            // Check installation status
-            int installed = (d->eventInstallStatus >> eid) & 1;
-            if (enable && !installed) {
-              fprintf(stderr,
-                      "PInSight Warning: Event '%s.%s' is enabled but not "
-                      "installed (implemented). Ignoring and setting to OFF.\n",
-                      d->name, d->event_table[eid].name);
-              enable = 0;
-            }
-
-            for (int ci = 0; ci < cfg_count; ci++) {
-              cfgs[ci]->domain_punits[d_idx].set = 1;
-              cfgs[ci]->domain_events[d_idx].set = 1;
-              if (enable)
-                cfgs[ci]->domain_events[d_idx].events |= (1UL << eid);
-              else
-                cfgs[ci]->domain_events[d_idx].events &= ~(1UL << eid);
-            }
+          if (matches > 1) {
+            fprintf(stderr,
+                    "PInsight Warning: event '%s' exists in more than one "
+                    "domain; write it as Domain.%s in this section. "
+                    "Ignoring.\n", key, key);
+            return;
           }
         }
-        *dot = '.'; // restore
+      }
+
+      if (d_idx < 0 || eid < 0) {
+        if (warn_removed_event_key(key))
+          return;
+        fprintf(stderr,
+                "PInsight Warning: unrecognized key '%s' in a Lexgion "
+                "section (not a rate/window key and not a known event). "
+                "Ignoring.\n", key);
+        return;
+      }
+
+      struct domain_info *d = &domain_info_table[d_idx];
+      int enable = (strcasecmp(val, "on") == 0 || strcmp(val, "1") == 0);
+
+      // Check installation status
+      int installed = (d->eventInstallStatus >> eid) & 1;
+      if (enable && !installed) {
+        fprintf(stderr,
+                "PInSight Warning: Event '%s.%s' is enabled but not "
+                "installed (implemented). Ignoring and setting to OFF.\n",
+                d->name, d->event_table[eid].name);
+        enable = 0;
+      }
+
+      for (int ci = 0; ci < cfg_count; ci++) {
+        cfgs[ci]->domain_punits[d_idx].set = 1;
+        cfgs[ci]->domain_events[d_idx].set = 1;
+        if (enable)
+          cfgs[ci]->domain_events[d_idx].events |= (1UL << eid);
+        else
+          cfgs[ci]->domain_events[d_idx].events &= ~(1UL << eid);
       }
     }
   } else if (current_section_type == SECTION_DOMAIN_SAMPLING &&
@@ -1098,6 +1178,10 @@ static void parse_key_value(char *line) {
         *events_ptr |= (1UL << eid);
       else
         *events_ptr &= ~(1UL << eid);
+    } else if (d) {
+      /* Not an event of this domain: say so if it is a removed key. Other
+       * unknown keys stay silently ignored here, as before. */
+      warn_removed_event_key(key);
     }
   } else if (current_section_type == SECTION_KNOB) {
     // --- Knob key-value parsing ---
@@ -1401,6 +1485,38 @@ static int apply_inheritance(lexgion_trace_config_t *lg_config,
   return 0;
 }
 
+/**
+ * Default inheritance for [Lexgion(address)] / [Lexgion(Domain:name)]
+ * sections: the section's event switches start from the domain switches, for
+ * EVERY domain, unless [Lexgion.default] already overrides that domain.
+ *
+ * This is what a lexgion without a section of its own already gets through
+ * Lexgion(Domain).default, so giving a lexgion its own section does not
+ * change which events it traces until a key in that section says so. All
+ * domains are taken because an address section's domain is not known at parse
+ * time; each domain only ever reads its own slot, so this cannot leak one
+ * domain's switches into another.
+ *
+ * Like explicit ": Domain.tracing" inheritance this is a snapshot of the
+ * domain switches at the point the section header is parsed. It is taken
+ * once per parse pass per entry (first encounter), so that a config reload
+ * picks up changed domain switches while a second section for the same
+ * lexgion in the same file still merges onto the first.
+ */
+static void lexgion_config_inherit_events(lexgion_trace_config_t *lc) {
+  if (lc == NULL || lc->inherit_gen == config_parse_gen)
+    return;
+  for (int d = 0; d < num_domain; d++) {
+    if (lexgion_default_trace_config->domain_events[d].set) {
+      lc->domain_events[d] = lexgion_default_trace_config->domain_events[d];
+    } else {
+      lc->domain_events[d].set = 1;
+      lc->domain_events[d].events = domain_trace_config[d].events;
+    }
+  }
+  lc->inherit_gen = config_parse_gen;
+}
+
 static lexgion_trace_config_t *alloc_lexgion_config(void) {
   if (num_lexgion_trace_configs >= MAX_NUM_LEXGIONS) {
     fprintf(stderr, "PInsight: lexgion config table full\n");
@@ -1409,13 +1525,17 @@ static lexgion_trace_config_t *alloc_lexgion_config(void) {
   lexgion_trace_config_t *lc = &lexgion_trace_config[num_lexgion_trace_configs++];
   *lc = *lexgion_default_trace_config;
   lc->removed = 0;
+  lc->inherit_gen = 0; /* force the default inheritance below */
+  lexgion_config_inherit_events(lc);
   return lc;
 }
 
 static lexgion_trace_config_t *get_or_create_address_lexgion_config(void *codeptr) {
   for (int i = 0; i < num_lexgion_trace_configs; i++)
-    if (lexgion_trace_config[i].codeptr == codeptr)
+    if (lexgion_trace_config[i].codeptr == codeptr) {
+      lexgion_config_inherit_events(&lexgion_trace_config[i]);
       return &lexgion_trace_config[i];
+    }
   lexgion_trace_config_t *lc = alloc_lexgion_config();
   if (lc) lc->codeptr = codeptr;
   return lc;
@@ -1433,6 +1553,7 @@ static lexgion_trace_config_t *get_or_create_named_lexgion_config(
     if (c->codeptr != NULL || !c->name[0]) continue;
     if (c->domain_index == domain_idx && strcmp(c->name, name) == 0) {
       c->removed = 0; /* restore on re-parse after reload */
+      lexgion_config_inherit_events(c);
       return c;
     }
   }
