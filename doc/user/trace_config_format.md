@@ -222,7 +222,7 @@ is a service like energy — plain section, one key:
   - `all` — fire only once **every** region this thread has encountered has capped (per-thread; the first thread to satisfy it fires). ⚠ If a region is rare or never re-reached the window may never end via count alone — pair `all` with a `window_timeout` backstop (PInsight warns at startup if you don't).
   - `anchor` — **reserved, not yet implemented** (the parser rejects it and falls back to `first`).
 - **Event Control**: `Domain.EventName = on|off`, or the bare `EventName = on|off`. The bare form uses the section's own domain when it has one (`Lexgion(Domain).default`, `Lexgion(Domain:name)`); in other Lexgion sections the event name must be unique across domains, otherwise use the `Domain.` form. A switch changes only that event; the others keep the inherited value.
-- **Unrecognized keys** in a Lexgion section are reported with a warning and ignored.
+- **Unrecognized keys** in a domain tracing section (`[Domain.tracing]`, `[Domain.PunitKind(Set)]`) or a Lexgion section are reported with a warning and ignored.
 
 ---
 

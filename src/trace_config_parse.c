@@ -1095,9 +1095,18 @@ static void parse_key_value(char *line) {
 
           d->punits[p_idx].low = (int)low;
           d->punits[p_idx].high = (int)high;
+        } else {
+          punit_name = NULL; // unknown punit kind
         }
+      } else {
+        punit_name = NULL; // not this section's domain
       }
       *dot = '.'; // restore
+      if (punit_name == NULL)
+        fprintf(stderr,
+                "PInsight Warning: unrecognized key '%s' in a [%s.tracing] "
+                "section (not a punit range of this domain). Ignoring.\n",
+                key, d->name);
       d = NULL;   // handled (or unknown dotted key); skip event lookup below
     }
 
@@ -1148,6 +1157,13 @@ static void parse_key_value(char *line) {
         *events_ptr |= (1UL << eid);
       else
         *events_ptr &= ~(1UL << eid);
+    } else if (d) {
+      /* d != NULL here means no handler above took the key. */
+      fprintf(stderr,
+              "PInsight Warning: unrecognized key '%s' in a [%s] tracing "
+              "section (not a known event or setting of this domain). "
+              "Ignoring.\n",
+              key, d->name);
     }
   } else if (current_section_type == SECTION_KNOB) {
     // --- Knob key-value parsing ---
