@@ -145,20 +145,30 @@ typedef struct lexgion_record_t {
   lexgion_t *lgp;
   unsigned int record_id; /* the record_id is the counter of lgp when an lexgion
                            * instance is created and pushed to the stack */
+  unsigned int trace_bit; /* trace decision of THIS instance (0 at push).
+                           * lgp->trace_bit is per lexgion and is overwritten
+                           * by a nested instance of the same lexgion
+                           * (recursion), so a domain whose regions can nest in
+                           * themselves keeps its decision here. Used by the
+                           * Python domain. */
   struct lexgion_record_t *parent; /* link to enclosing record (parent in the
                                     * runtime stack) */
 } lexgion_record_t;
 
 extern domain_trace_config_t domain_trace_config[];
 
-/* the max depth of nested lexgion, 16 should be enough if we do not have
- * recursive such as in OpenMP tasking */
-#ifndef MAX_LEXGION_STACK_DEPTH /* overridable: cc -DMAX_LEXGION_STACK_DEPTH=<n>.
-                                 * 16 suits OpenMP/MPI/CUDA nesting; Python
-                                 * tracing needs the real interpreter call
-                                 * depth (default recursion limit 1000). */
-#define MAX_LEXGION_STACK_DEPTH 16
+/* The max depth of nested lexgion instances per thread. OpenMP/MPI/CUDA
+ * nesting stays in the low tens; Python needs the interpreter call depth, so
+ * the default covers ordinary Python code (a record is 24 bytes: 6 KB per
+ * thread). A domain that can go deeper must count the frames it could not
+ * push (see the Python domain) so its region ends never pop a wrong record.
+ * Overridable: cc -DMAX_LEXGION_STACK_DEPTH=<n>. */
+#ifndef MAX_LEXGION_STACK_DEPTH
+#define MAX_LEXGION_STACK_DEPTH 256
 #endif
+/* true when the calling thread's lexgion stack has no free slot */
+#define LEXGION_STACK_FULL()                                                   \
+  (pinsight_thread_data.stack_top + 1 >= MAX_LEXGION_STACK_DEPTH)
 /**
  * the thread-local object that store data for each thread
  */
@@ -278,6 +288,12 @@ extern lexgion_record_t *push_lexgion(lexgion_t *lexgion,
 extern lexgion_t *pop_lexgion(unsigned int *record_id);
 extern lexgion_t *lexgion_end_match(const void *codeptr_ra,
                                     unsigned int *record_id);
+extern lexgion_t *lexgion_end_match_bit(const void *codeptr_ra,
+                                        unsigned int *record_id,
+                                        unsigned int *trace_bit);
+extern lexgion_t *lexgion_enter(int class, int type, const void *codeptr_ra);
+extern lexgion_t *find_lexgion(int class, int type, const void *codeptr_ra,
+                               int *index);
 extern lexgion_record_t *top_lexgion();
 extern lexgion_record_t *top_lexgion_type(int class, int type);
 extern lexgion_record_t *lexgion_begin(int class, int type,

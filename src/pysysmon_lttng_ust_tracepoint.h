@@ -13,14 +13,35 @@ extern "C" {
 
 #include <lttng/tracepoint.h>
 
-/* Python function begin — fired on PY_START */
+/* The kind field of the begin/end records: which sys.monitoring event produced
+ * the record (PYSYSMON_BEGIN_* / PYSYSMON_END_* in trace_domain_Python.h).
+ * A generator or coroutine is one begin/end interval per activation:
+ * start..yield, resume..yield, ..., resume..return. */
+LTTNG_UST_TRACEPOINT_ENUM(pysysmon_pinsight_lttng_ust, begin_kind_enum,
+    LTTNG_UST_TP_ENUM_VALUES(
+        lttng_ust_field_enum_value("start", 0)
+        lttng_ust_field_enum_value("resume", 1)
+        lttng_ust_field_enum_value("throw", 2)
+    )
+)
+
+LTTNG_UST_TRACEPOINT_ENUM(pysysmon_pinsight_lttng_ust, end_kind_enum,
+    LTTNG_UST_TP_ENUM_VALUES(
+        lttng_ust_field_enum_value("return", 0)
+        lttng_ust_field_enum_value("yield", 1)
+        lttng_ust_field_enum_value("exception", 2)
+    )
+)
+
+/* Python function begin — PY_START / PY_RESUME / PY_THROW (see kind) */
 LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, function_begin,
     LTTNG_UST_TP_ARGS(
         const char *, qualname,
         const char *, filename,
         int, lineno,
         unsigned long, code_id,
-        int, python_thread_id
+        int, python_thread_id,
+        int, kind
     ),
     LTTNG_UST_TP_FIELDS(
         lttng_ust_field_string(qualname, qualname)
@@ -28,17 +49,19 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, function_begin,
         lttng_ust_field_integer(int, lineno, lineno)
         lttng_ust_field_integer_hex(unsigned long, code_id, code_id)
         lttng_ust_field_integer(int, python_thread_id, python_thread_id)
+        lttng_ust_field_enum(pysysmon_pinsight_lttng_ust, begin_kind_enum, int, kind, kind)
     )
 )
 
-/* Python function end — fired on PY_RETURN */
+/* Python function end — PY_RETURN / PY_YIELD / PY_UNWIND (see kind) */
 LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, function_end,
     LTTNG_UST_TP_ARGS(
         const char *, qualname,
         const char *, filename,
         int, lineno,
         unsigned long, code_id,
-        int, python_thread_id
+        int, python_thread_id,
+        int, kind
     ),
     LTTNG_UST_TP_FIELDS(
         lttng_ust_field_string(qualname, qualname)
@@ -46,6 +69,7 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, function_end,
         lttng_ust_field_integer(int, lineno, lineno)
         lttng_ust_field_integer_hex(unsigned long, code_id, code_id)
         lttng_ust_field_integer(int, python_thread_id, python_thread_id)
+        lttng_ust_field_enum(pysysmon_pinsight_lttng_ust, end_kind_enum, int, kind, kind)
     )
 )
 
@@ -69,7 +93,7 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_begin,
     )
 )
 
-/* C extension function return — fired on C_RETURN event */
+/* C extension function end — C_RETURN / C_RAISE (see kind) */
 LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_end,
     LTTNG_UST_TP_ARGS(
         const char *, caller_qualname,
@@ -77,7 +101,8 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_end,
         const char *, caller_filename,
         int, caller_lineno,
         unsigned long, code_id,
-        int, python_thread_id
+        int, python_thread_id,
+        int, kind
     ),
     LTTNG_UST_TP_FIELDS(
         lttng_ust_field_string(caller_qualname, caller_qualname)
@@ -86,6 +111,7 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_end,
         lttng_ust_field_integer(int, caller_lineno, caller_lineno)
         lttng_ust_field_integer_hex(unsigned long, code_id, code_id)
         lttng_ust_field_integer(int, python_thread_id, python_thread_id)
+        lttng_ust_field_enum(pysysmon_pinsight_lttng_ust, end_kind_enum, int, kind, kind)
     )
 )
 

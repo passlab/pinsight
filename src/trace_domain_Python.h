@@ -42,15 +42,30 @@ extern domain_trace_config_t *Python_trace_config;
  *   3. PInsight's events are not one-to-one with sys.monitoring's: each
  *      PInsight event is a begin/end PAIR of callbacks (pysysmon_py_func is
  *      PY_START + PY_RETURN; pysysmon_c_func is "a CALL whose callable is a
- *      C function" + C_RETURN), and pysysmon_import has no sys.monitoring
- *      event at all.
+ *      C function" + C_RETURN).
  * Consequently the native_id stored in the event table for a Python event
  * equals the PInsight event ID and has no meaning to CPython. The mapping to
  * sys.monitoring events is done by the launcher (pinsight.py), by name.
  */
 #define PYSYSMON_EVENT_PY_FUNC 0 /* Python function: PY_START + PY_RETURN callbacks */
 #define PYSYSMON_EVENT_C_FUNC  1 /* C call: CALL (C callable) + C_RETURN callbacks */
-#define PYSYSMON_EVENT_IMPORT  2 /* reserved for module import; no callback */
+#define PYSYSMON_EVENT_IMPORT  2 /* reserved: one record per imported module
+                                  * (not implemented, not installed) */
+
+/* On/off settings of the domain (TRACE_SETTING), by declaration order = bit in
+ * domain_trace_config[Python].settings. */
+#define PYSYSMON_SETTING_DURING_IMPORT 0 /* trace_during_import */
+
+/* The "kind" field of the begin/end records: which sys.monitoring event
+ * produced the record. Values must match the enums in
+ * pysysmon_lttng_ust_tracepoint.h.
+ *   function_begin.kind                 function_end.kind / c_call_end.kind */
+#define PYSYSMON_BEGIN_START  0 /* PY_START: a call */
+#define PYSYSMON_BEGIN_RESUME 1 /* PY_RESUME: generator/coroutine resumed */
+#define PYSYSMON_BEGIN_THROW  2 /* PY_THROW: resumed by throw() */
+#define PYSYSMON_END_RETURN    0 /* PY_RETURN / C_RETURN */
+#define PYSYSMON_END_YIELD     1 /* PY_YIELD: generator/coroutine suspends */
+#define PYSYSMON_END_EXCEPTION 2 /* PY_UNWIND / C_RAISE: left by an exception */
 
 /* --- 1. DSL BLOCK: Python domain definition (data only) ---
  *
@@ -59,7 +74,17 @@ extern domain_trace_config_t *Python_trace_config;
  *                      records (PY_START/PY_RETURN)     (on by default)
  *   pysysmon_c_func  — C extension call: c_call_begin + c_call_end
  *                      records (CALL/C_RETURN)          (on by default)
- *   pysysmon_import  — reserved for future use          (off by default)
+ *   pysysmon_import  — reserved for a future "one record per imported
+ *                      module" event; not installed, cannot be turned on.
+ *
+ * Settings (not events: they change how the domain traces and write no record
+ * of their own; [Python.tracing] only):
+ *   trace_during_import — also trace the functions and C calls that run
+ *                      DURING a module import: the import machinery, the
+ *                      imported module's top-level code and everything they
+ *                      call                              (off by default)
+ *                      Implemented by counting entry and exit of importlib's
+ *                      _find_and_load on a thread.
  *
  * One switch covers both records of a pair, so begin/end cannot be switched
  * separately.
@@ -70,7 +95,7 @@ extern domain_trace_config_t *Python_trace_config;
  * Subdomains:
  *   function — Python function entry/exit
  *   bridge   — C extension call/return
- *   others   — reserved events
+ *   others   — pysysmon_import
  */
 
 #define PYTHON_DOMAIN_DEFINITION                                               \
@@ -78,6 +103,9 @@ extern domain_trace_config_t *Python_trace_config;
                                                                                \
   /* [Python.thread(0-255)] */                                                 \
   TRACE_PUNIT("thread", 0, 255, pysysmon_get_thread_id)                        \
+                                                                               \
+  /* PYSYSMON_SETTING_DURING_IMPORT */                                         \
+  TRACE_SETTING("trace_during_import", 0)                                      \
                                                                                \
   /* [Python(function)] */                                                     \
   TRACE_SUBDOMAIN_BEGIN("function")                                            \
@@ -124,10 +152,14 @@ static inline struct domain_info *register_Python_trace_domain(void) {
 #define TRACE_IMPL_EVENT(name, initial_status, native_id, callback_fn)         \
   dsl_add_event((name), (initial_status), (native_id), (void *)(callback_fn));
 
+#define TRACE_IMPL_SETTING(name, default_on)                                   \
+  dsl_add_setting((name), (default_on));
+
   /* Expand the Python definition into actual calls */
   PYTHON_DOMAIN_DEFINITION;
 
 /* Cleanup macro namespace */
+#undef TRACE_IMPL_SETTING
 #undef TRACE_IMPL_EVENT
 #undef TRACE_IMPL_SUBDOMAIN_END
 #undef TRACE_IMPL_SUBDOMAIN_BEGIN

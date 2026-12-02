@@ -124,6 +124,19 @@ void dsl_add_event(const char *name, int initial_status, int native_id,
     d->event_id_upper = event_id + 1;
 }
 
+void dsl_add_setting(const char *name, int default_on) {
+  struct domain_info *d = &domain_info_table[current_domain];
+  if (d->num_setting_keys >= MAX_NUM_SETTING_KEYS) {
+    fprintf(stderr, "DSL ERROR: too many setting keys in domain '%s'\n",
+            d->name);
+    return;
+  }
+  int idx = d->num_setting_keys++;
+  strncpy(d->setting_keys[idx].name, name,
+          sizeof(d->setting_keys[idx].name) - 1);
+  d->setting_keys[idx].dflt = default_on ? 1 : 0;
+}
+
 void dsl_add_nodepolicy(const char *name, pinsight_nodepolicy_t dflt) {
   struct domain_info *d = &domain_info_table[current_domain];
   if (d->num_nodepolicy_keys >= MAX_NUM_NODEPOLICY_KEYS) {

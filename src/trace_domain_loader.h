@@ -19,5 +19,6 @@ void dsl_add_subdomain(const char *name);
 void dsl_add_event(const char *name, int initial_status, int native_id,
                    void *callback);
 void dsl_add_nodepolicy(const char *name, pinsight_nodepolicy_t dflt);
+void dsl_add_setting(const char *name, int default_on);
 
 #endif /* TRACE_DOMAIN_LOADER_H */

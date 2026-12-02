@@ -58,4 +58,12 @@
 #define TRACE_NODEPOLICY(name, default_policy)                                  \
   TRACE_IMPL_NODEPOLICY(name, default_policy)
 
+/* Declare an on/off setting of the domain (e.g. Python "trace_during_import").
+ * A setting changes how the domain traces; it is not an event and writes no
+ * record of its own. It is set in [Domain.tracing] only (in a Lexgion section
+ * the key is unrecognized), [RESET Domain.tracing] restores default_on, and
+ * the runtime value is bit <declaration order> of
+ * domain_trace_config_t.settings. */
+#define TRACE_SETTING(name, default_on) TRACE_IMPL_SETTING(name, default_on)
+
 #endif /* TRACE_DOMAIN_DSL_H */

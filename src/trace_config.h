@@ -87,6 +87,7 @@
 #define MAX_EVENT_ID (MAX_NUM_DOMAIN_EVENTS - 1) /* 63 */
 // Max node-policy keys a domain can declare (e.g. HIP/CUDA "device_activity").
 #define MAX_NUM_NODEPOLICY_KEYS 4
+#define MAX_NUM_SETTING_KEYS 8
 // Each domain has its own multiple subdomains, e.g. OpenMP domain can have
 // parallel, tasking, synchronization subdomain For MPI, we have p2p, collective
 // communication, async communication. In the tracing, we do not differentiate
@@ -279,6 +280,9 @@ typedef struct domain_trace_config { // The trace config for a domain
   // Parsed node-policy values, indexed the same as domain_info.nodepolicy_keys[].
   // Set from [Domain.tracing]; defaults copied from the DSL-declared defaults.
   volatile pinsight_nodepolicy_val_t nodepolicy[MAX_NUM_NODEPOLICY_KEYS];
+  // On/off settings, bit i = domain_info.setting_keys[i]. Set from
+  // [Domain.tracing]; defaults from the DSL-declared defaults.
+  volatile unsigned int settings;
 } domain_trace_config_t;
 extern domain_trace_config_t domain_trace_config[MAX_NUM_DOMAINS];
 extern punit_trace_config_t *domain_punit_trace_config[MAX_NUM_DOMAINS];
@@ -453,6 +457,14 @@ typedef struct domain_info {
     pinsight_nodepolicy_t dflt;
   } nodepolicy_keys[MAX_NUM_NODEPOLICY_KEYS];
   int num_nodepolicy_keys;
+  // On/off settings this domain declares via TRACE_SETTING (e.g. Python
+  // "trace_during_import"). Name + DSL-declared default; the runtime value is
+  // bit <index> of domain_trace_config_t.settings.
+  struct setting_key {
+    char name[32];
+    int dflt;
+  } setting_keys[MAX_NUM_SETTING_KEYS];
+  int num_setting_keys;
 } domain_info_t;
 extern int num_domain;
 extern struct domain_info domain_info_table[MAX_NUM_DOMAINS];
@@ -486,6 +498,8 @@ pinsight_parse_nodepolicy(const char *val, pinsight_nodepolicy_t dflt);
 extern const char *pinsight_nodepolicy_str(pinsight_nodepolicy_t p);
 // Index of nodepolicy key <key> in domain <domain_index>, or -1. Parser/init use.
 extern int pinsight_get_nodepolicy_index(int domain_index, const char *key);
+extern int pinsight_get_setting_index(int domain_index, const char *key);
+extern unsigned int pinsight_default_settings(int domain_index);
 // Does THIS process perform measurement <lockname> under <policy>? 1=yes, 0=skip.
 // Handles OFF/ON/ANYONE/LEADER (ROTATE falls back to LEADER in Phase 1). Cached
 // per <lockname> (incl. any held flock fd).

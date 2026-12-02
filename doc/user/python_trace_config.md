@@ -84,7 +84,6 @@ Two independent switches choose which record types are traced:
 [Python.tracing]
     pysysmon_py_func = on    # Python function records: function_begin + function_end (default: on)
     pysysmon_c_func  = on    # C extension call records: c_call_begin + c_call_end (default: on)
-    pysysmon_import  = off   # module import (reserved, default: off)
 ```
 
 | `pysysmon_py_func` | `pysysmon_c_func` | Records traced |
@@ -96,6 +95,50 @@ Two independent switches choose which record types are traced:
 
 Each switch covers both records of its pair, so begin and end stay paired;
 there is no separate switch for the end record.
+
+**What counts as a begin and an end.** A `function_begin` is written when a
+Python frame starts running and a `function_end` when it stops, whatever the
+reason:
+
+| Record | Written when | `kind` field |
+|---|---|---|
+| `function_begin` | the function is called | `start` |
+| | a generator or coroutine is resumed | `resume` |
+| | a generator or coroutine is resumed by `throw()` | `throw` |
+| `function_end` | the function returns | `return` |
+| | a generator or coroutine yields/awaits | `yield` |
+| | the function is left by an exception | `exception` |
+| `c_call_end` | the C function returns | `return` |
+| | the C function raises | `exception` |
+
+The `kind` field tells a resumed generator from a fresh call, and an exit by
+an exception from a normal return.
+
+A generator or coroutine therefore appears as one begin/end interval **per
+activation** (from each start or resume to the next yield), not one interval
+for its whole lifetime, and each activation counts as one execution for rate
+control (`max_num_traces`, `tracing_rate`).
+
+**Import activity (`trace_during_import`).** By default nothing that runs
+while a module is being imported is traced: the import machinery, the imported
+module's top-level code, and everything they call. For a small script this is
+about 97% of all function calls. Functions of the module are traced normally
+when they are called after the import has finished. To trace import activity
+too (for example to study start-up time), set:
+
+```ini
+[Python.tracing]
+    trace_during_import = on    # default: off; expect a much larger trace
+```
+
+`trace_during_import` is a setting of the domain, not an event: it writes no
+record of its own and only widens what the function and C-call records cover.
+Like `trace_mode` it is valid in `[Python.tracing]` only; in a
+`[Lexgion(...)]` section it is an unrecognized key.
+
+The event name `pysysmon_import` is reserved for a future record of the
+imports themselves (one per imported module). It is not implemented and
+cannot be turned on.
 
 **Python functions only** — no C bridge noise:
 

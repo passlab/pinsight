@@ -383,6 +383,7 @@ void initial_setup_config() {
           domain_info_table[i].nodepolicy_keys[k].dflt;
       domain_trace_config[i].nodepolicy[k].param = 0;
     }
+    domain_trace_config[i].settings = pinsight_default_settings(i);
   }
   domain_sampling_config_seed_defaults();
 
@@ -424,18 +425,11 @@ void initial_setup_config() {
     }
   }
 
-  /* NOTE (Python import noise, 2026-11-27): the Python domain used to be
-   * forced to STANDBY here and restored later by the launcher, to keep stdlib
-   * imports out of the trace and the lexgion table. That hold (and the
-   * launcher's set_trace_mode()/reset_trace_mode() pair) was removed
-   * because it protected nothing: no sys.monitoring callback is
-   * registered until the launcher's activate(), so nothing can be recorded
-   * before then in any mode (traces with and without the hold were
-   * identical). The import noise itself is NOT solved: runpy and the user
-   * script's own imports run after activate() and are traced like any other
-   * code (about 97% of the events for test/python_simple/python_simple.py).
-   * TODO: fix the import noise separately (e.g. filter importlib frames, or
-   * open the tracing window at the script's <module> entry). */
+  /* NOTE: the Python domain is not held in STANDBY at startup. No
+   * sys.monitoring callback is registered until the launcher's activate(),
+   * so nothing can be recorded before then in any mode. Import activity after
+   * activate() is skipped by the callbacks unless trace_during_import is on (see
+   * "Import suppression" in pysysmon_callback.c). */
 
   /* Signal handler is now installed by pinsight_control_thread_start()
    * in enter_exit.c — no need to call pinsight_install_signal_handler() here. */
@@ -525,6 +519,9 @@ void dsl_print_domain_info(struct domain_info *d) {
     struct punit *p = &d->punits[i];
     fprintf(fp, "    %s.%s = (%u, %u)\n", d->name, p->name, p->low, p->high);
   }
+  for (int i = 0; i < d->num_setting_keys; ++i)
+    fprintf(fp, "    %s = %s\n", d->setting_keys[i].name,
+            d->setting_keys[i].dflt ? "on" : "off");
   fprintf(fp, "\n");
 
   /* [Domain(subdomain).tracing] sections: events with on/off status
@@ -992,6 +989,24 @@ pinsight_parse_nodepolicy(const char *val, pinsight_nodepolicy_t dflt) {
     r.policy = dflt;
   }
   return r;
+}
+
+int pinsight_get_setting_index(int domain_index, const char *key) {
+  if (domain_index < 0 || domain_index >= num_domain) return -1;
+  domain_info_t *d = &domain_info_table[domain_index];
+  for (int i = 0; i < d->num_setting_keys; i++)
+    if (strcmp(d->setting_keys[i].name, key) == 0) return i;
+  return -1;
+}
+
+/* The DSL-declared defaults of a domain's on/off settings, as a bit mask */
+unsigned int pinsight_default_settings(int domain_index) {
+  unsigned int mask = 0;
+  if (domain_index < 0 || domain_index >= num_domain) return 0;
+  domain_info_t *d = &domain_info_table[domain_index];
+  for (int i = 0; i < d->num_setting_keys; i++)
+    if (d->setting_keys[i].dflt) mask |= 1U << i;
+  return mask;
 }
 
 int pinsight_get_nodepolicy_index(int domain_index, const char *key) {

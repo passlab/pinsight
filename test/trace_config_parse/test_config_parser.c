@@ -2175,7 +2175,7 @@ void test_python_config() {
       printf("[FAIL] PY1a: py_func=%d c_func=%d removed-key-event=%d\n",
              id_py_func, id_c_func, id_removed);
     if (id_import >= 0)
-      printf("[PASS] PY1b: pysysmon_import event registered\n");
+      printf("[PASS] PY1b: pysysmon_import event registered (reserved)\n");
     else
       printf("[FAIL] PY1b: pysysmon_import not found\n");
 
@@ -2240,6 +2240,63 @@ void test_python_config() {
       printf("[PASS] PY3: pysysmon_py_func disabled via Python.tracing\n");
     else
       printf("[FAIL] PY3: id=%d events=0x%lx (bit should be 0)\n", id_py_func, new_ev);
+    domain_trace_config[py_idx].events = saved_ev;
+    remove("test_py.txt");
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* PY3c: trace_during_import is a domain setting (off by default);    */
+  /*       pysysmon_import is a reserved, not-installed event           */
+  /* ------------------------------------------------------------------ */
+  printf("\n  -- PY3c: [Python.tracing] trace_during_import --\n");
+  {
+    int sidx = pinsight_get_setting_index(py_idx, "trace_during_import");
+    unsigned int saved_set = domain_trace_config[py_idx].settings;
+    unsigned long saved_ev = domain_trace_config[py_idx].events;
+    if (sidx >= 0 && !((saved_set >> sidx) & 1))
+      printf("[PASS] PY3c-1: trace_during_import declared, OFF by default\n");
+    else
+      printf("[FAIL] PY3c-1: sidx=%d settings=0x%x\n", sidx, saved_set);
+
+    FILE *fp = fopen("test_py.txt", "w");
+    fprintf(fp, "[Python.tracing]\n    trace_during_import = on\n");
+    fclose(fp);
+    parse_config_file("test_py.txt");
+    if (sidx >= 0 && ((domain_trace_config[py_idx].settings >> sidx) & 1) &&
+        domain_trace_config[py_idx].events == saved_ev)
+      printf("[PASS] PY3c-2: trace_during_import = on sets the setting, "
+             "events unchanged\n");
+    else
+      printf("[FAIL] PY3c-2: settings=0x%x events=0x%lx (was 0x%lx)\n",
+             domain_trace_config[py_idx].settings,
+             domain_trace_config[py_idx].events, saved_ev);
+
+    fp = fopen("test_py.txt", "w");
+    fprintf(fp, "[RESET Python.tracing]\n");
+    fclose(fp);
+    parse_config_file("test_py.txt");
+    if (sidx >= 0 && !((domain_trace_config[py_idx].settings >> sidx) & 1))
+      printf("[PASS] PY3c-3: [RESET Python.tracing] restores the default\n");
+    else
+      printf("[FAIL] PY3c-3: settings=0x%x after RESET\n",
+             domain_trace_config[py_idx].settings);
+
+    /* the reserved event cannot be turned on */
+    int id_import = -1;
+    for (int k = 0; k < py->num_events; k++)
+      if (strcmp(py->event_table[k].name, "pysysmon_import") == 0)
+        { id_import = k; break; }
+    fp = fopen("test_py.txt", "w");
+    fprintf(fp, "[Python.tracing]\n    pysysmon_import = on\n");
+    fclose(fp);
+    parse_config_file("test_py.txt");
+    if (id_import >= 0 &&
+        !((domain_trace_config[py_idx].events >> id_import) & 1))
+      printf("[PASS] PY3c-4: pysysmon_import (not installed) stays OFF\n");
+    else
+      printf("[FAIL] PY3c-4: id=%d events=0x%lx\n", id_import,
+             domain_trace_config[py_idx].events);
+    domain_trace_config[py_idx].settings = saved_set;
     domain_trace_config[py_idx].events = saved_ev;
     remove("test_py.txt");
   }

@@ -152,6 +152,7 @@ lexgion_record_t *push_lexgion(lexgion_t *lgp, unsigned int record_id) {
   lexgion_record_t *record = &pinsight_thread_data.lexgion_stack[top];
   record->lgp = lgp;
   record->record_id = record_id;
+  record->trace_bit = 0;
   record->parent = pinsight_thread_data.current_record;
   pinsight_thread_data.current_record = record;
   pinsight_thread_data.stack_top = top;
@@ -178,13 +179,14 @@ lexgion_t *pop_lexgion(unsigned int *record_id) {
 }
 
 /**
- * this can be called by multiple threads since it is a read-only search.
+ * Read-only search of the calling thread's lexgion table: does not count an
+ * execution and does not touch the stack.
  * @param codeptr_ra
- * @param index
- * @return
+ * @param index  out: the lexgion's index in the table
+ * @return the lexgion, or NULL if this thread has not seen it
  */
-static lexgion_t *find_lexgion(int class, int type, const void *codeptr_ra,
-                               int *index) {
+lexgion_t *find_lexgion(int class, int type, const void *codeptr_ra,
+                        int *index) {
   /* play it safe for dealing with data race */
   if (pinsight_thread_data.recent_lexgion < 0 ||
       pinsight_thread_data.num_lexgions <= 0)
@@ -216,10 +218,13 @@ static lexgion_t *find_lexgion(int class, int type, const void *codeptr_ra,
   return NULL;
 }
 /**
- * This is a thread-specific call
- *
+ * Find or create the lexgion and count one execution of it, WITHOUT pushing
+ * an instance on the stack. @return NULL when the lexgion is new and the
+ * table is full. lexgion_begin() = lexgion_enter() + push_lexgion(); a domain
+ * calls this directly for an instance it cannot push (stack full).
+ * This is a thread-specific call.
  */
-lexgion_record_t *lexgion_begin(int class, int type, const void *codeptr_ra) {
+lexgion_t *lexgion_enter(int class, int type, const void *codeptr_ra) {
   int index;
 
   lexgion_t *lgp = find_lexgion(class, type, codeptr_ra, &index);
@@ -272,6 +277,18 @@ lexgion_record_t *lexgion_begin(int class, int type, const void *codeptr_ra) {
     // (%d) would be recorded for lexgion: %p\n", lgp->counter, codeptr_ra);
   }
 
+  return lgp;
+}
+
+/**
+ * Begin an instance of a lexgion: count it and push it on the stack.
+ * @return NULL if the lexgion table or the stack is full.
+ * This is a thread-specific call.
+ */
+lexgion_record_t *lexgion_begin(int class, int type, const void *codeptr_ra) {
+  lexgion_t *lgp = lexgion_enter(class, type, codeptr_ra);
+  if (lgp == NULL)
+    return NULL;
   return push_lexgion(lgp, lgp->counter);
 }
 
@@ -298,12 +315,22 @@ lexgion_t *lexgion_end(unsigned int *record_id) {
  * Records above the match are stale by construction (their frames are gone).
  */
 lexgion_t *lexgion_end_match(const void *codeptr_ra, unsigned int *record_id) {
+  return lexgion_end_match_bit(codeptr_ra, record_id, NULL);
+}
+
+/** lexgion_end_match() that also returns the matched instance's trace_bit
+ * (the per-instance decision stored in its stack record). */
+lexgion_t *lexgion_end_match_bit(const void *codeptr_ra,
+                                 unsigned int *record_id,
+                                 unsigned int *trace_bit) {
   lexgion_record_t *record = pinsight_thread_data.current_record;
   while (record != NULL &&
          (record->lgp == NULL || record->lgp->codeptr_ra != codeptr_ra))
     record = record->parent;
   if (record == NULL)
     return NULL; /* no matching begin on the stack: pop nothing */
+  if (trace_bit != NULL)
+    *trace_bit = record->trace_bit;
   lexgion_record_t *stop = record->parent;
   lexgion_t *lgp = NULL;
   while (pinsight_thread_data.current_record != stop)

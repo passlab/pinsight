@@ -1123,8 +1123,26 @@ static void parse_key_value(char *line) {
       }
     }
 
+    // On/off setting of the domain (e.g. Python "trace_during_import"),
+    // declared via TRACE_SETTING — [Domain.tracing] only.
+    if (d && current_section_type == SECTION_DOMAIN_TRACING) {
+      int sidx = pinsight_get_setting_index(current_domain_idx, key);
+      if (sidx >= 0) {
+        if (strcasecmp(val, "on") == 0 || strcmp(val, "1") == 0)
+          domain_trace_config[current_domain_idx].settings |= 1U << sidx;
+        else if (strcasecmp(val, "off") == 0 || strcmp(val, "0") == 0)
+          domain_trace_config[current_domain_idx].settings &= ~(1U << sidx);
+        else
+          fprintf(stderr,
+                  "PInsight Warning: value '%s' of setting '%s' in a [%s] "
+                  "tracing section is not on/off. Ignoring.\n",
+                  val, key, d->name);
+        d = NULL; // handled as a setting; skip event lookup below
+      }
+    }
+
     int eid = -1;
-    for (int k = 0; d && k < d->num_events; k++) { // d==NULL if handled as nodepolicy
+    for (int k = 0; d && k < d->num_events; k++) { // d==NULL if handled above
       if (strcmp(d->event_table[k].name, key) == 0) {
         eid = k;
         break;
@@ -1235,6 +1253,8 @@ static void reset_domain_trace_config(int domain_idx) {
   domain_trace_config[domain_idx].mode =
       domain_info_table[domain_idx].starting_mode;
   domain_trace_config[domain_idx].mode_change_fired = 0;
+  domain_trace_config[domain_idx].settings =
+      pinsight_default_settings(domain_idx);
 }
 
 static void reset_lexgion_config(lexgion_trace_config_t *lg) {

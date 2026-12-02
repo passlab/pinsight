@@ -87,18 +87,118 @@ static inline void pysysmon_ensure_thread_init(void) {
  *   pysysmon_c_func  -> c_call_begin   AND c_call_end
  * One switch covers both records of a pair, so begin/end stay paired.
  *
- * lgp->trace_bit is the per-function trace decision (punit filter + rate
- * control), set in on_py_start. It is set when AT LEAST ONE of the two
- * switches is on, so C-call records can be traced with function records off.
- * Every record needs: trace_bit of the (enclosing) function AND its switch.
+ * The trace decision (punit filter + rate control) is made per execution in
+ * on_py_start and kept in that execution's stack record (record->trace_bit),
+ * not in the lexgion: a recursive call would overwrite it before the outer
+ * call returns. It is set when AT LEAST ONE of the two switches is on, so
+ * C-call records can be traced with function records off.
+ * Every record needs: trace_bit of the (enclosing) execution AND its switch.
  *
- * This is a pure bit test on the lexgion's resolved config; the punit filter
- * is already folded into trace_bit.
+ * pysysmon_event_on() is a pure bit test on the lexgion's resolved config;
+ * the punit filter is already folded into trace_bit.
  * ================================================================ */
 static inline int pysysmon_event_on(const lexgion_t *lgp, int event) {
   const lexgion_trace_config_t *tc = lgp->trace_config;
   return !(tc != NULL && tc->domain_events[Python_domain_index].set &&
            !((tc->domain_events[Python_domain_index].events >> event) & 1));
+}
+
+/* ================================================================
+ * Import suppression
+ *
+ * Importing a module runs a lot of code that is rarely what the user wants
+ * to see: the importlib machinery, the module's top-level code, and whatever
+ * those call. For a small script it is ~97% of all events, and it overflows
+ * the per-thread lexgion table and stack.
+ *
+ * Every non-cached import goes through one Python function,
+ * importlib._bootstrap._find_and_load. The launcher hands us its code object
+ * (set_import_root). While a thread is inside that function —
+ * pysysmon_import_depth > 0 — the callbacks return at once: no lexgion, no
+ * record. The switch is the domain setting trace_during_import (off by default;
+ * on = trace import activity like any other code). It is read at each
+ * outermost _find_and_load entry, so a config reload takes effect at the next
+ * import.
+ *
+ * The depth is counted BEFORE the mode check in the callbacks: a mode change
+ * in the middle of an import must not leave the depth stuck above zero.
+ * ================================================================ */
+static PyObject *pysysmon_import_root = NULL; /* strong ref, or NULL: no
+                                               * suppression */
+static __thread int pysysmon_import_depth = 0;
+
+/* The launcher's own deactivate() function: its entry is seen (the events are
+ * still on when it is called) but its exit never is, so it would leave an
+ * open function_begin at the end of every trace. Never recorded. */
+static PyObject *pysysmon_ignored_code = NULL; /* strong ref, or NULL */
+
+static inline int pysysmon_import_traced(void) {
+  return (int)((domain_trace_config[Python_domain_index].settings >>
+                PYSYSMON_SETTING_DURING_IMPORT) & 1);
+}
+
+/* Call on every function entry (PY_START). @return 1 if the frame is inside
+ * a suppressed import and the caller must skip it. */
+static inline int pysysmon_import_enter(const PyObject *code) {
+  if (__builtin_expect(code == pysysmon_ignored_code, 0))
+    return 1;
+  if (__builtin_expect(code == pysysmon_import_root, 0) &&
+      (pysysmon_import_depth > 0 || !pysysmon_import_traced())) {
+    pysysmon_import_depth++;
+    return 1;
+  }
+  return pysysmon_import_depth > 0;
+}
+
+/* Call on every function exit (PY_RETURN / PY_UNWIND). @return 1 if the frame
+ * was inside a suppressed import and the caller must skip it. */
+static inline int pysysmon_import_leave(const PyObject *code) {
+  if (pysysmon_import_depth > 0) {
+    if (code == pysysmon_import_root)
+      pysysmon_import_depth--;
+    return 1;
+  }
+  return 0;
+}
+
+/* ================================================================
+ * Call chains deeper than the lexgion stack
+ *
+ * The lexgion stack holds MAX_LEXGION_STACK_DEPTH instances. A frame that
+ * starts when the stack is full is not pushed; pysysmon_overflow_depth counts
+ * such frames (up on every start while the stack is full or the count is
+ * above zero, down on every return while it is above zero). While the count
+ * is above zero a return belongs to an unpushed frame, so nothing is popped:
+ * without this a deep recursive frame would pop a shallower instance of the
+ * same code object. Pushing resumes when the count is back to zero.
+ *
+ * An unpushed frame still gets its function_begin / function_end records
+ * (same config, punit filter and rate control, looked up in the lexgion
+ * table). Its trace decision is one bit in pysysmon_overflow_bits, indexed by
+ * its level above the stack; frames beyond that bitmap are counted but not
+ * recorded. C calls made in an unpushed frame are not recorded: they take
+ * their decision from the enclosing function's stack record, and there is
+ * none.
+ *
+ * Counted BEFORE the mode check, like the import depth, so a mode change in
+ * the middle of a deep chain cannot leave the count stuck.
+ * ================================================================ */
+#define PYSYSMON_OVERFLOW_LEVELS 1024 /* covers the default recursion limit */
+static __thread int pysysmon_overflow_depth = 0;
+static __thread unsigned long
+    pysysmon_overflow_bits[PYSYSMON_OVERFLOW_LEVELS / (8 * sizeof(unsigned long))];
+
+static inline void pysysmon_overflow_set(int level, int on) {
+  if (level < PYSYSMON_OVERFLOW_LEVELS) {
+    unsigned long mask = 1UL << (level % (8 * sizeof(unsigned long)));
+    unsigned long *w = &pysysmon_overflow_bits[level / (8 * sizeof(unsigned long))];
+    *w = on ? (*w | mask) : (*w & ~mask);
+  }
+}
+static inline int pysysmon_overflow_get(int level) {
+  return level < PYSYSMON_OVERFLOW_LEVELS &&
+         ((pysysmon_overflow_bits[level / (8 * sizeof(unsigned long))] >>
+           (level % (8 * sizeof(unsigned long)))) & 1UL);
 }
 
 /* ================================================================
@@ -152,34 +252,71 @@ static const char *extract_callable_name(PyObject *callable,
 }
 
 /* ================================================================
- * Callback: PY_START — Python function entry
+ * Callback: a Python frame starts running — function_begin
  *
- * sys.monitoring signature: callback(code, instruction_offset)
+ * Registered for three sys.monitoring events, which all pass the code object
+ * first:
+ *   PY_START   (code, instruction_offset)            function entry
+ *   PY_RESUME  (code, instruction_offset)            generator/coroutine
+ *                                                    resumed after a yield
+ *   PY_THROW   (code, instruction_offset, exception) generator/coroutine
+ *                                                    resumed by throw()
+ * A generator or coroutine therefore produces one begin/end interval per
+ * activation (from start/resume to the next yield/return/unwind), not one for
+ * its whole lifetime. This keeps the lexgion stack a real stack: a suspended
+ * generator is not on the call stack.
  * ================================================================ */
-static PyObject *on_py_start(PyObject *self, PyObject *const *args,
-                             Py_ssize_t nargs) {
+static inline PyObject *pysysmon_function_begin(PyObject *const *args,
+                                                Py_ssize_t nargs, int kind) {
   if (nargs < 2)
+    Py_RETURN_NONE;
+
+  /* 0. Import suppression (before the mode check, see above) */
+  if (pysysmon_import_enter(args[0]))
     Py_RETURN_NONE;
 
   /* 1. Cooperative pause check (INTROSPECT support) */
   pinsight_check_pause();
 
-  /* 2. Fast-path domain mode check (~2ns volatile read) */
+  /* 2. A frame the lexgion stack has no room for (before the mode check, see
+   * "Call chains deeper than the lexgion stack") */
+  int overflow_level = -1;
+  if (__builtin_expect(pysysmon_overflow_depth > 0 || LEXGION_STACK_FULL(), 0)) {
+    overflow_level = pysysmon_overflow_depth++;
+    pysysmon_overflow_set(overflow_level, 0);
+  }
+
+  /* 3. Fast-path domain mode check (~2ns volatile read) */
   if (!DOMAIN_TRACE_ACTIVE(Python_trace_config->mode)) Py_RETURN_NONE;
 
-  /* 3. Thread init (once per thread) */
+  /* 4. Thread init (once per thread) */
   pysysmon_ensure_thread_init();
 
-  /* 4. Extract code info */
   PyObject *code = args[0];
   const void *codeptr = (const void *)code; /* lexgion identity = PyCodeObject* */
 
-  /* 5. Lexgion begin (LRU lookup + push stack) */
-  lexgion_record_t *record =
-      lexgion_begin(PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC, codeptr);
-  if (!record)   /* stack overflow — silently skip this frame */
+  /* 5. Lexgion begin: count the execution and push an instance; an overflow
+   * frame is counted but not pushed. */
+  lexgion_record_t *record = NULL;
+  lexgion_t *lgp;
+  if (__builtin_expect(overflow_level >= 0, 0)) {
+    static __thread int overflow_warned = 0;
+    if (!overflow_warned) {
+      overflow_warned = 1;
+      fprintf(stderr,
+              "PInsight WARNING: Python thread %d call depth exceeds the "
+              "lexgion stack (%d); deeper frames get function records only "
+              "(no C-call records), up to %d more levels.\n",
+              pysysmon_thread_id, MAX_LEXGION_STACK_DEPTH,
+              PYSYSMON_OVERFLOW_LEVELS);
+    }
+    lgp = lexgion_enter(PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC, codeptr);
+  } else {
+    record = lexgion_begin(PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC, codeptr);
+    lgp = record ? record->lgp : NULL;
+  }
+  if (!lgp)   /* lexgion table full — skip this frame */
     Py_RETURN_NONE;
-  lexgion_t *lgp = record->lgp;
 
   /* 6. Name resolution for named lexgion config matching.
    * Runs once per unique function per config reload cycle (O(1) check).
@@ -201,31 +338,41 @@ static PyObject *on_py_start(PyObject *self, PyObject *const *args,
     lgp->config_change_counter = (unsigned int)-1; /* force config re-resolve */
   }
 
-  /* 7. Rate control + config resolution (TRACING mode only) */
-  if (PINSIGHT_SHOULD_TRACE(Python_domain_index)) {
-    /* Resolves the lexgion's config and sets trace_bit for function records.
-     * If function records are switched off but C-call records are on, decide
-     * trace_bit on the C-call switch instead, so C calls inside this function
-     * are still traced (same punit filter and rate control). */
-    if (!lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
-                                                PYSYSMON_EVENT_PY_FUNC) &&
-        !pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC) &&
-        pysysmon_event_on(lgp, PYSYSMON_EVENT_C_FUNC)) {
-      lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
-                                             PYSYSMON_EVENT_C_FUNC);
-    }
-  }
+  if (!PINSIGHT_SHOULD_TRACE(Python_domain_index))
+    Py_RETURN_NONE; /* record->trace_bit stays 0 */
 
-  /* 8. Emit tracepoint if trace_bit is set and function records are on */
-  if (PINSIGHT_SHOULD_TRACE(Python_domain_index) && lgp->trace_bit &&
-      pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC)) {
+  /* 7. Rate control + config resolution (TRACING mode only).
+   * Resolves the lexgion's config and decides whether this execution is
+   * traced. If function records are switched off but C-call records are on,
+   * decide on the C-call switch instead, so C calls inside this function are
+   * still traced (same punit filter and rate control). */
+  if (!lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
+                                              PYSYSMON_EVENT_PY_FUNC) &&
+      record != NULL && !pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC) &&
+      pysysmon_event_on(lgp, PYSYSMON_EVENT_C_FUNC)) {
+    lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
+                                           PYSYSMON_EVENT_C_FUNC);
+  }
+  /* Keep the decision with this instance: lgp->trace_bit is overwritten by a
+   * nested call of the same function before this one returns. */
+  int traced = (int)lgp->trace_bit;
+  int emit = traced && pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC);
+  if (record != NULL)
+    record->trace_bit = (unsigned int)traced;
+  else if (overflow_level < PYSYSMON_OVERFLOW_LEVELS)
+    pysysmon_overflow_set(overflow_level, emit);
+  else
+    emit = 0; /* beyond the bitmap: the end could not be paired */
+
+  /* 8. Emit function_begin */
+  if (emit) {
     CodeInfo info;
     extract_code_info(code, &info);
     unsigned long code_id = (unsigned long)code;
 
     lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_begin,
                          info.qualname, info.filename, info.lineno, code_id,
-                         pysysmon_thread_id);
+                         pysysmon_thread_id, kind);
 
     free_code_info(&info);
   }
@@ -233,15 +380,68 @@ static PyObject *on_py_start(PyObject *self, PyObject *const *args,
   Py_RETURN_NONE;
 }
 
-/* ================================================================
- * Callback: PY_RETURN — Python function exit
- *
- * sys.monitoring signature: callback(code, instruction_offset, retval)
- * ================================================================ */
-static PyObject *on_py_return(PyObject *self, PyObject *const *args,
+/* One registered entry point per sys.monitoring event: the three events have
+ * the same leading arguments, so the callback cannot tell them apart. */
+static PyObject *on_py_start(PyObject *self, PyObject *const *args,
+                             Py_ssize_t nargs) {
+  return pysysmon_function_begin(args, nargs, PYSYSMON_BEGIN_START);
+}
+static PyObject *on_py_resume(PyObject *self, PyObject *const *args,
                               Py_ssize_t nargs) {
+  return pysysmon_function_begin(args, nargs, PYSYSMON_BEGIN_RESUME);
+}
+static PyObject *on_py_throw(PyObject *self, PyObject *const *args,
+                             Py_ssize_t nargs) {
+  return pysysmon_function_begin(args, nargs, PYSYSMON_BEGIN_THROW);
+}
+
+/* ================================================================
+ * Callback: a Python frame stops running — function_end
+ *
+ * Registered for three sys.monitoring events, which all pass the code object
+ * first:
+ *   PY_RETURN (code, instruction_offset, retval)     normal return
+ *   PY_UNWIND (code, instruction_offset, exception)  exit by an exception
+ *   PY_YIELD  (code, instruction_offset, retval)     generator/coroutine
+ *                                                    suspends
+ * Without PY_UNWIND and PY_YIELD a function left by an exception, or a
+ * suspended generator, has a begin record with no end and leaves a stale
+ * record on the lexgion stack.
+ * ================================================================ */
+static inline PyObject *pysysmon_function_end(PyObject *const *args,
+                                              Py_ssize_t nargs, int kind) {
   if (nargs < 2)
     Py_RETURN_NONE;
+
+  /* Import suppression (before the mode check, see above) */
+  if (pysysmon_import_leave(args[0]))
+    Py_RETURN_NONE;
+
+  PyObject *code = args[0];
+
+  /* A frame that was not pushed (before the mode check, see "Call chains
+   * deeper than the lexgion stack"): nothing to pop. Its function_end follows
+   * the bit its function_begin stored. */
+  if (__builtin_expect(pysysmon_overflow_depth > 0, 0)) {
+    int level = --pysysmon_overflow_depth;
+    if (pysysmon_overflow_get(level) &&
+        DOMAIN_TRACE_ACTIVE(domain_trace_config[Python_domain_index].mode) &&
+        PINSIGHT_SHOULD_TRACE(Python_domain_index)) {
+      CodeInfo info;
+      extract_code_info(code, &info);
+      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
+                           info.qualname, info.filename, info.lineno,
+                           (unsigned long)code, pysysmon_thread_id, kind);
+      free_code_info(&info);
+      int index;
+      lexgion_t *olgp = find_lexgion(PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC,
+                                     (const void *)code, &index);
+      if (olgp)
+        lexgion_post_trace_update(olgp);
+    }
+    Py_RETURN_NONE;
+  }
+
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
     Py_RETURN_NONE;
@@ -249,15 +449,15 @@ static PyObject *on_py_return(PyObject *self, PyObject *const *args,
   /* Pop only our own record: the matching on_py_start may have skipped its
    * push on lexgion-table overflow, in which case the top record belongs to
    * an enclosing frame and must stay. */
-  PyObject *code = args[0];
-  lexgion_t *lgp = lexgion_end_match((const void *)code, NULL);
+  unsigned int traced = 0;
+  lexgion_t *lgp = lexgion_end_match_bit((const void *)code, NULL, &traced);
   if (!lgp)
     Py_RETURN_NONE;
 
-  /* lgp->trace_bit is this function's trace decision, made in on_py_start
-   * (punit filter + rate control; set when function or C-call records are
-   * on). */
-  if (PINSIGHT_SHOULD_TRACE(Python_domain_index) && lgp->trace_bit) {
+  /* traced is this instance's trace decision, made in on_py_start (punit
+   * filter + rate control; set when function or C-call records are on) and
+   * kept in its stack record. */
+  if (PINSIGHT_SHOULD_TRACE(Python_domain_index) && traced) {
     /* function_end follows function_begin's switch (pysysmon_py_func). */
     if (pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC)) {
       CodeInfo info;
@@ -266,7 +466,7 @@ static PyObject *on_py_return(PyObject *self, PyObject *const *args,
 
       lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
                            info.qualname, info.filename, info.lineno, code_id,
-                           pysysmon_thread_id);
+                           pysysmon_thread_id, kind);
       free_code_info(&info);
     }
 
@@ -278,6 +478,19 @@ static PyObject *on_py_return(PyObject *self, PyObject *const *args,
   }
 
   Py_RETURN_NONE;
+}
+
+static PyObject *on_py_return(PyObject *self, PyObject *const *args,
+                              Py_ssize_t nargs) {
+  return pysysmon_function_end(args, nargs, PYSYSMON_END_RETURN);
+}
+static PyObject *on_py_yield(PyObject *self, PyObject *const *args,
+                             Py_ssize_t nargs) {
+  return pysysmon_function_end(args, nargs, PYSYSMON_END_YIELD);
+}
+static PyObject *on_py_unwind(PyObject *self, PyObject *const *args,
+                              Py_ssize_t nargs) {
+  return pysysmon_function_end(args, nargs, PYSYSMON_END_EXCEPTION);
 }
 
 /* ================================================================
@@ -296,6 +509,8 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
                          Py_ssize_t nargs) {
   if (nargs < 3)
     Py_RETURN_NONE;
+  if (pysysmon_import_depth > 0) /* inside a suppressed import */
+    Py_RETURN_NONE;
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
     Py_RETURN_NONE;
@@ -306,8 +521,8 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
   if (PyCFunction_Check(callable) ||
       Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
     lexgion_record_t *parent = pinsight_thread_data.current_record;
-    if (parent && parent->lgp &&
-        PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->lgp->trace_bit &&
+    if (parent && parent->lgp && pysysmon_overflow_depth == 0 &&
+        PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->trace_bit &&
         pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC)) {
 
       PyObject *code = args[0];
@@ -331,15 +546,20 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
 }
 
 /* ================================================================
- * Callback: C_RETURN — C extension function return (bridge end)
+ * Callback: C_RETURN / C_RAISE — C extension function ends (bridge end)
  *
- * sys.monitoring signature: callback(code, instruction_offset, callable, arg0)
+ * sys.monitoring signature (both events):
+ *   callback(code, instruction_offset, callable, arg0)
+ * C_RAISE is the C function leaving by an exception; without it such a call
+ * has a c_call_begin with no c_call_end.
  *
  * Mirrors on_c_start — same piggyback pattern on enclosing Python function.
  * ================================================================ */
-static PyObject *on_c_return(PyObject *self, PyObject *const *args,
-                             Py_ssize_t nargs) {
+static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
+                                            Py_ssize_t nargs, int kind) {
   if (nargs < 3)
+    Py_RETURN_NONE;
+  if (pysysmon_import_depth > 0) /* inside a suppressed import */
     Py_RETURN_NONE;
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
@@ -350,8 +570,8 @@ static PyObject *on_c_return(PyObject *self, PyObject *const *args,
   if (PyCFunction_Check(callable) ||
       Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
     lexgion_record_t *parent = pinsight_thread_data.current_record;
-    if (parent && parent->lgp &&
-        PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->lgp->trace_bit &&
+    if (parent && parent->lgp && pysysmon_overflow_depth == 0 &&
+        PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->trace_bit &&
         pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC)) {
 
       PyObject *code = args[0];
@@ -364,7 +584,7 @@ static PyObject *on_c_return(PyObject *self, PyObject *const *args,
 
       lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_end,
                            info.qualname, callee_name, info.filename,
-                           info.lineno, code_id, pysysmon_thread_id);
+                           info.lineno, code_id, pysysmon_thread_id, kind);
 
       free_code_info(&info);
       Py_XDECREF(nameobj);
@@ -372,6 +592,15 @@ static PyObject *on_c_return(PyObject *self, PyObject *const *args,
   }
 
   Py_RETURN_NONE;
+}
+
+static PyObject *on_c_return(PyObject *self, PyObject *const *args,
+                             Py_ssize_t nargs) {
+  return pysysmon_c_call_end(args, nargs, PYSYSMON_END_RETURN);
+}
+static PyObject *on_c_raise(PyObject *self, PyObject *const *args,
+                            Py_ssize_t nargs) {
+  return pysysmon_c_call_end(args, nargs, PYSYSMON_END_EXCEPTION);
 }
 
 /* ================================================================
@@ -384,10 +613,34 @@ static PyObject *on_c_return(PyObject *self, PyObject *const *args,
  * mode. (The former set_trace_mode()/reset_trace_mode() pair and the startup
  * STANDBY hold were removed 2026-11-27 for this reason.)
  *
- * NOTE: this does not address import noise. runpy and the user script's own
- * imports run after activate() and are traced; see the note in
- * initial_setup_config() (trace_config.c). To be fixed separately.
+ * Import activity after activate() (runpy's and the script's own imports) is
+ * handled by the import suppression above, not by the mode.
  * ================================================================ */
+
+static void pysysmon_set_code_ref(PyObject **slot, PyObject *arg) {
+  PyObject *old = *slot;
+  if (arg == Py_None) {
+    *slot = NULL;
+  } else {
+    Py_INCREF(arg);
+    *slot = arg;
+  }
+  Py_XDECREF(old);
+}
+
+/* set_import_root(code_or_None): the code object of
+ * importlib._bootstrap._find_and_load, see "Import suppression". */
+static PyObject *set_import_root(PyObject *self, PyObject *arg) {
+  pysysmon_set_code_ref(&pysysmon_import_root, arg);
+  Py_RETURN_NONE;
+}
+
+/* set_ignored_code(code_or_None): a code object that is never recorded (the
+ * launcher's deactivate()). */
+static PyObject *set_ignored_code(PyObject *self, PyObject *arg) {
+  pysysmon_set_code_ref(&pysysmon_ignored_code, arg);
+  Py_RETURN_NONE;
+}
 
 /* ================================================================
  * Sampler lifecycle + config introspection (S1)
@@ -430,13 +683,29 @@ static PyObject *get_config(PyObject *self, PyObject *args) {
  * ================================================================ */
 static PyMethodDef pysysmon_methods[] = {
     {"on_py_start", (PyCFunction)on_py_start, METH_FASTCALL,
-     "sys.monitoring PY_START callback"},
+     "sys.monitoring PY_START callback (function_begin, kind start)"},
+    {"on_py_resume", (PyCFunction)on_py_resume, METH_FASTCALL,
+     "sys.monitoring PY_RESUME callback (function_begin, kind resume)"},
+    {"on_py_throw", (PyCFunction)on_py_throw, METH_FASTCALL,
+     "sys.monitoring PY_THROW callback (function_begin, kind throw)"},
     {"on_py_return", (PyCFunction)on_py_return, METH_FASTCALL,
-     "sys.monitoring PY_RETURN callback"},
+     "sys.monitoring PY_RETURN callback (function_end, kind return)"},
+    {"on_py_yield", (PyCFunction)on_py_yield, METH_FASTCALL,
+     "sys.monitoring PY_YIELD callback (function_end, kind yield)"},
+    {"on_py_unwind", (PyCFunction)on_py_unwind, METH_FASTCALL,
+     "sys.monitoring PY_UNWIND callback (function_end, kind exception)"},
     {"on_c_start", (PyCFunction)on_c_start, METH_FASTCALL,
-     "sys.monitoring CALL callback (C extension begin)"},
+     "sys.monitoring CALL callback (c_call_begin)"},
     {"on_c_return", (PyCFunction)on_c_return, METH_FASTCALL,
-     "sys.monitoring C_RETURN callback (C extension end)"},
+     "sys.monitoring C_RETURN callback (c_call_end, kind return)"},
+    {"on_c_raise", (PyCFunction)on_c_raise, METH_FASTCALL,
+     "sys.monitoring C_RAISE callback (c_call_end, kind exception)"},
+    {"set_import_root", (PyCFunction)set_import_root, METH_O,
+     "Set the code object of importlib._bootstrap._find_and_load (or None); "
+     "activity inside it is skipped unless trace_during_import is on"},
+    {"set_ignored_code", (PyCFunction)set_ignored_code, METH_O,
+     "Set a code object that is never recorded (the launcher's deactivate), "
+     "or None"},
     {"start_sampler", (PyCFunction)start_sampler, METH_NOARGS,
      "Register the Python stack probe with the sampler framework "
      "(lazy: thread spawns only when [Python.sampling] interval_us > 0)"},
