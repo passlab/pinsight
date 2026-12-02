@@ -429,7 +429,7 @@ void initial_setup_config() {
    * sys.monitoring callback is registered until the launcher's activate(),
    * so nothing can be recorded before then in any mode. Import activity after
    * activate() is skipped by the callbacks unless trace_during_import is on (see
-   * "Import suppression" in pysysmon_callback.c). */
+   * "The trace_during_import setting" in pysysmon_callback.c). */
 
   /* Signal handler is now installed by pinsight_control_thread_start()
    * in enter_exit.c — no need to call pinsight_install_signal_handler() here. */

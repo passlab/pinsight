@@ -40,15 +40,16 @@ extern domain_trace_config_t *Python_trace_config;
  *   2. This header is compiled into libpinsight.so, which must not include
  *      Python.h or depend on a Python version.
  *   3. PInsight's events are not one-to-one with sys.monitoring's: each
- *      PInsight event is a begin/end PAIR of callbacks (pysysmon_py_func is
- *      PY_START + PY_RETURN; pysysmon_c_func is "a CALL whose callable is a
- *      C function" + C_RETURN).
+ *      PInsight event is a begin/end PAIR of records fed by several
+ *      sys.monitoring events (pysysmon_py_func: PY_START/PY_RESUME/PY_THROW
+ *      begin, PY_RETURN/PY_YIELD/PY_UNWIND end; pysysmon_c_func: "a CALL
+ *      whose callable is a C function" begin, C_RETURN/C_RAISE end).
  * Consequently the native_id stored in the event table for a Python event
  * equals the PInsight event ID and has no meaning to CPython. The mapping to
  * sys.monitoring events is done by the launcher (pinsight.py), by name.
  */
-#define PYSYSMON_EVENT_PY_FUNC 0 /* Python function: PY_START + PY_RETURN callbacks */
-#define PYSYSMON_EVENT_C_FUNC  1 /* C call: CALL (C callable) + C_RETURN callbacks */
+#define PYSYSMON_EVENT_PY_FUNC 0 /* Python function: function_begin + function_end */
+#define PYSYSMON_EVENT_C_FUNC  1 /* C call: c_call_begin + c_call_end */
 #define PYSYSMON_EVENT_IMPORT  2 /* reserved: one record per imported module
                                   * (not implemented, not installed) */
 
@@ -71,9 +72,9 @@ extern domain_trace_config_t *Python_trace_config;
  *
  * Events (IDs are the PYSYSMON_EVENT_* macros above):
  *   pysysmon_py_func — Python function: function_begin + function_end
- *                      records (PY_START/PY_RETURN)     (on by default)
+ *                      records                           (on by default)
  *   pysysmon_c_func  — C extension call: c_call_begin + c_call_end
- *                      records (CALL/C_RETURN)          (on by default)
+ *                      records                           (on by default)
  *   pysysmon_import  — reserved for a future "one record per imported
  *                      module" event; not installed, cannot be turned on.
  *
@@ -172,7 +173,7 @@ static inline struct domain_info *register_Python_trace_domain(void) {
   /* Starting mode is TRACING (the normal default); the config file and env
    * vars applied by initial_setup_config() override it. There is no STANDBY
    * hold at startup: nothing can be recorded before the launcher registers
-   * the sys.monitoring callbacks in activate(). See the import-noise note in
+   * the sys.monitoring callbacks in activate(). See the Python note in
    * initial_setup_config(). */
   Python_domain_info->starting_mode = PINSIGHT_TRACE_MODE_TRACING;
   Python_trace_config = &domain_trace_config[Python_domain_index];

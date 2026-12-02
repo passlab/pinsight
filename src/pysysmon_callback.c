@@ -3,16 +3,20 @@
  *
  * PInsight Python tracing via sys.monitoring (PEP 669, Python 3.12+).
  *
- * This C extension provides 4 callbacks registered by pinsight.py:
- *   on_py_start  — PY_START event (function entry)
- *   on_py_return — PY_RETURN event (function exit)
- *   on_c_start   — CALL event (C extension call begin)
- *   on_c_return  — C_RETURN event (C extension call end)
+ * This C extension provides the callbacks pinsight.py registers, one entry
+ * point per sys.monitoring event so that each record knows its kind:
+ *   function_begin  on_py_start (PY_START), on_py_resume (PY_RESUME),
+ *                   on_py_throw (PY_THROW)
+ *   function_end    on_py_return (PY_RETURN), on_py_yield (PY_YIELD),
+ *                   on_py_unwind (PY_UNWIND)
+ *   c_call_begin    on_c_start (CALL, when the callable is a C function)
+ *   c_call_end      on_c_return (C_RETURN), on_c_raise (C_RAISE)
+ * The entry points of a record type share one body.
  *
- * Each callback integrates with PInsight's master infrastructure:
+ * The callbacks use PInsight's common infrastructure:
  *   - pinsight_check_pause()  for INTROSPECT cooperative pause
  *   - DOMAIN_TRACE_ACTIVE() for 4-mode domain check
- *   - lexgion_begin/end       for lexgion LRU cache + stack
+ *   - lexgion_begin / lexgion_end_match_bit for the lexgion table + stack
  *   - lexgion_set_top_trace_bit_domain_event() for rate control
  *   - lexgion_post_trace_update() for auto-trigger mode changes
  *
@@ -104,7 +108,13 @@ static inline int pysysmon_event_on(const lexgion_t *lgp, int event) {
 }
 
 /* ================================================================
- * Import suppression
+ * The trace_during_import setting: code that runs during an import
+ *
+ * This is about the SCOPE of function and C-call tracing, not about tracing
+ * imports. It writes no record of its own. (A record of the imports
+ * themselves, one per imported module, would be the event pysysmon_import;
+ * that event is reserved and not implemented, and nothing in this file
+ * reads it.)
  *
  * Importing a module runs a lot of code that is rarely what the user wants
  * to see: the importlib machinery, the module's top-level code, and whatever
@@ -113,49 +123,49 @@ static inline int pysysmon_event_on(const lexgion_t *lgp, int event) {
  *
  * Every non-cached import goes through one Python function,
  * importlib._bootstrap._find_and_load. The launcher hands us its code object
- * (set_import_root). While a thread is inside that function —
- * pysysmon_import_depth > 0 — the callbacks return at once: no lexgion, no
- * record. The switch is the domain setting trace_during_import (off by default;
- * on = trace import activity like any other code). It is read at each
- * outermost _find_and_load entry, so a config reload takes effect at the next
- * import.
+ * (set_find_and_load_code). While a thread is inside that function —
+ * pysysmon_during_import_depth > 0 — the callbacks return at once: no
+ * lexgion, no record. With trace_during_import = on in [Python.tracing]
+ * (default off) that code is traced like any other. The setting is read at
+ * each outermost _find_and_load entry, so a config reload takes effect at the
+ * next import.
  *
  * The depth is counted BEFORE the mode check in the callbacks: a mode change
  * in the middle of an import must not leave the depth stuck above zero.
  * ================================================================ */
-static PyObject *pysysmon_import_root = NULL; /* strong ref, or NULL: no
-                                               * suppression */
-static __thread int pysysmon_import_depth = 0;
+static PyObject *pysysmon_find_and_load_code = NULL; /* strong ref; NULL =
+                                                      * trace everything */
+static __thread int pysysmon_during_import_depth = 0;
 
 /* The launcher's own deactivate() function: its entry is seen (the events are
  * still on when it is called) but its exit never is, so it would leave an
  * open function_begin at the end of every trace. Never recorded. */
 static PyObject *pysysmon_ignored_code = NULL; /* strong ref, or NULL */
 
-static inline int pysysmon_import_traced(void) {
+static inline int pysysmon_trace_during_import(void) {
   return (int)((domain_trace_config[Python_domain_index].settings >>
                 PYSYSMON_SETTING_DURING_IMPORT) & 1);
 }
 
-/* Call on every function entry (PY_START). @return 1 if the frame is inside
- * a suppressed import and the caller must skip it. */
-static inline int pysysmon_import_enter(const PyObject *code) {
+/* Call on every function entry. @return 1 if the frame runs during an import
+ * that is not traced, and the caller must skip it. */
+static inline int pysysmon_during_import_enter(const PyObject *code) {
   if (__builtin_expect(code == pysysmon_ignored_code, 0))
     return 1;
-  if (__builtin_expect(code == pysysmon_import_root, 0) &&
-      (pysysmon_import_depth > 0 || !pysysmon_import_traced())) {
-    pysysmon_import_depth++;
+  if (__builtin_expect(code == pysysmon_find_and_load_code, 0) &&
+      (pysysmon_during_import_depth > 0 || !pysysmon_trace_during_import())) {
+    pysysmon_during_import_depth++;
     return 1;
   }
-  return pysysmon_import_depth > 0;
+  return pysysmon_during_import_depth > 0;
 }
 
-/* Call on every function exit (PY_RETURN / PY_UNWIND). @return 1 if the frame
- * was inside a suppressed import and the caller must skip it. */
-static inline int pysysmon_import_leave(const PyObject *code) {
-  if (pysysmon_import_depth > 0) {
-    if (code == pysysmon_import_root)
-      pysysmon_import_depth--;
+/* Call on every function exit. @return 1 if the frame ran during an import
+ * that is not traced, and the caller must skip it. */
+static inline int pysysmon_during_import_leave(const PyObject *code) {
+  if (pysysmon_during_import_depth > 0) {
+    if (code == pysysmon_find_and_load_code)
+      pysysmon_during_import_depth--;
     return 1;
   }
   return 0;
@@ -252,15 +262,17 @@ static const char *extract_callable_name(PyObject *callable,
 }
 
 /* ================================================================
- * Callback: a Python frame starts running — function_begin
+ * A Python frame starts running — function_begin
  *
- * Registered for three sys.monitoring events, which all pass the code object
- * first:
- *   PY_START   (code, instruction_offset)            function entry
- *   PY_RESUME  (code, instruction_offset)            generator/coroutine
- *                                                    resumed after a yield
- *   PY_THROW   (code, instruction_offset, exception) generator/coroutine
- *                                                    resumed by throw()
+ * Shared body of three entry points; the events all pass the code object
+ * first, and the entry point supplies the record's kind:
+ *   on_py_start   PY_START  (code, instruction_offset)            function
+ *                                                                 entry
+ *   on_py_resume  PY_RESUME (code, instruction_offset)            generator/
+ *                                                                 coroutine
+ *                                                                 resumed
+ *   on_py_throw   PY_THROW  (code, instruction_offset, exception) resumed by
+ *                                                                 throw()
  * A generator or coroutine therefore produces one begin/end interval per
  * activation (from start/resume to the next yield/return/unwind), not one for
  * its whole lifetime. This keeps the lexgion stack a real stack: a suspended
@@ -271,8 +283,9 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
   if (nargs < 2)
     Py_RETURN_NONE;
 
-  /* 0. Import suppression (before the mode check, see above) */
-  if (pysysmon_import_enter(args[0]))
+  /* 0. Code running during an untraced import (before the mode check, see
+   * "The trace_during_import setting") */
+  if (pysysmon_during_import_enter(args[0]))
     Py_RETURN_NONE;
 
   /* 1. Cooperative pause check (INTROSPECT support) */
@@ -396,14 +409,17 @@ static PyObject *on_py_throw(PyObject *self, PyObject *const *args,
 }
 
 /* ================================================================
- * Callback: a Python frame stops running — function_end
+ * A Python frame stops running — function_end
  *
- * Registered for three sys.monitoring events, which all pass the code object
- * first:
- *   PY_RETURN (code, instruction_offset, retval)     normal return
- *   PY_UNWIND (code, instruction_offset, exception)  exit by an exception
- *   PY_YIELD  (code, instruction_offset, retval)     generator/coroutine
- *                                                    suspends
+ * Shared body of three entry points; the events all pass the code object
+ * first, and the entry point supplies the record's kind:
+ *   on_py_return  PY_RETURN (code, instruction_offset, retval)    normal
+ *                                                                 return
+ *   on_py_yield   PY_YIELD  (code, instruction_offset, retval)    generator/
+ *                                                                 coroutine
+ *                                                                 suspends
+ *   on_py_unwind  PY_UNWIND (code, instruction_offset, exception) exit by an
+ *                                                                 exception
  * Without PY_UNWIND and PY_YIELD a function left by an exception, or a
  * suspended generator, has a begin record with no end and leaves a stale
  * record on the lexgion stack.
@@ -413,8 +429,8 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
   if (nargs < 2)
     Py_RETURN_NONE;
 
-  /* Import suppression (before the mode check, see above) */
-  if (pysysmon_import_leave(args[0]))
+  /* Code running during an untraced import (before the mode check) */
+  if (pysysmon_during_import_leave(args[0]))
     Py_RETURN_NONE;
 
   PyObject *code = args[0];
@@ -509,7 +525,7 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
                          Py_ssize_t nargs) {
   if (nargs < 3)
     Py_RETURN_NONE;
-  if (pysysmon_import_depth > 0) /* inside a suppressed import */
+  if (pysysmon_during_import_depth > 0) /* during an untraced import */
     Py_RETURN_NONE;
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
@@ -546,10 +562,11 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
 }
 
 /* ================================================================
- * Callback: C_RETURN / C_RAISE — C extension function ends (bridge end)
+ * A C extension function ends — c_call_end (bridge end)
  *
- * sys.monitoring signature (both events):
- *   callback(code, instruction_offset, callable, arg0)
+ * Shared body of two entry points (the entry point supplies the kind):
+ *   on_c_return  C_RETURN (code, instruction_offset, callable, arg0)
+ *   on_c_raise   C_RAISE  (code, instruction_offset, callable, arg0)
  * C_RAISE is the C function leaving by an exception; without it such a call
  * has a c_call_begin with no c_call_end.
  *
@@ -559,7 +576,7 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
                                             Py_ssize_t nargs, int kind) {
   if (nargs < 3)
     Py_RETURN_NONE;
-  if (pysysmon_import_depth > 0) /* inside a suppressed import */
+  if (pysysmon_during_import_depth > 0) /* during an untraced import */
     Py_RETURN_NONE;
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
@@ -613,8 +630,8 @@ static PyObject *on_c_raise(PyObject *self, PyObject *const *args,
  * mode. (The former set_trace_mode()/reset_trace_mode() pair and the startup
  * STANDBY hold were removed 2026-11-27 for this reason.)
  *
- * Import activity after activate() (runpy's and the script's own imports) is
- * handled by the import suppression above, not by the mode.
+ * Code that runs during the script's imports after activate() is handled by
+ * the trace_during_import setting above, not by the mode.
  * ================================================================ */
 
 static void pysysmon_set_code_ref(PyObject **slot, PyObject *arg) {
@@ -628,10 +645,11 @@ static void pysysmon_set_code_ref(PyObject **slot, PyObject *arg) {
   Py_XDECREF(old);
 }
 
-/* set_import_root(code_or_None): the code object of
- * importlib._bootstrap._find_and_load, see "Import suppression". */
-static PyObject *set_import_root(PyObject *self, PyObject *arg) {
-  pysysmon_set_code_ref(&pysysmon_import_root, arg);
+/* set_find_and_load_code(code_or_None): the code object of
+ * importlib._bootstrap._find_and_load, see "The trace_during_import
+ * setting". */
+static PyObject *set_find_and_load_code(PyObject *self, PyObject *arg) {
+  pysysmon_set_code_ref(&pysysmon_find_and_load_code, arg);
   Py_RETURN_NONE;
 }
 
@@ -700,9 +718,9 @@ static PyMethodDef pysysmon_methods[] = {
      "sys.monitoring C_RETURN callback (c_call_end, kind return)"},
     {"on_c_raise", (PyCFunction)on_c_raise, METH_FASTCALL,
      "sys.monitoring C_RAISE callback (c_call_end, kind exception)"},
-    {"set_import_root", (PyCFunction)set_import_root, METH_O,
+    {"set_find_and_load_code", (PyCFunction)set_find_and_load_code, METH_O,
      "Set the code object of importlib._bootstrap._find_and_load (or None); "
-     "activity inside it is skipped unless trace_during_import is on"},
+     "code running inside it is traced only if trace_during_import is on"},
     {"set_ignored_code", (PyCFunction)set_ignored_code, METH_O,
      "Set a code object that is never recorded (the launcher's deactivate), "
      "or None"},

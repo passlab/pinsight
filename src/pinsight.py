@@ -6,11 +6,12 @@ Usage:
 
 This module:
   1. Imports the _pinsight_python C extension (pysysmon_callback.c)
-  2. Registers sys.monitoring callbacks for function entry/exit
+  2. Compiles the target script
+  3. Registers sys.monitoring callbacks for function begin/end
      (PY_START/PY_RESUME/PY_THROW, PY_RETURN/PY_YIELD/PY_UNWIND) and C calls
      (CALL, C_RETURN/C_RAISE)
-  3. Compiles the target script and executes it as __main__
-  4. Deactivates tracing on exit
+  4. Executes the script as __main__
+  5. Deactivates tracing on exit
 
 Requires Python 3.12+ (PEP 669 sys.monitoring).
 """
@@ -37,9 +38,9 @@ except ImportError as e:
 TOOL_ID = 3
 _PINSIGHT_TRACE_MODE_OFF = 1  # matches domain_trace_mode_t
 
-# The sys.monitoring events behind each PInsight record type. All events in a
-# group go to the same C callback (the code object is always the first
-# argument).
+# The sys.monitoring events behind each PInsight record type. Each event has
+# its own C entry point (see activate()); the groups are used to unregister
+# them all in deactivate().
 _E = sys.monitoring.events
 _FUNCTION_BEGIN_EVENTS = (_E.PY_START, _E.PY_RESUME, _E.PY_THROW)
 _FUNCTION_END_EVENTS = (_E.PY_RETURN, _E.PY_YIELD, _E.PY_UNWIND)
@@ -90,11 +91,12 @@ def activate(events=("function", "c_call")):
     E = sys.monitoring.events
     event_mask = 0
 
-    # Import suppression: everything a thread runs inside importlib's
-    # _find_and_load is skipped by the callbacks unless the config sets
-    # trace_during_import = on (see "Import suppression" in pysysmon_callback.c).
+    # trace_during_import setting: everything a thread runs inside
+    # importlib's _find_and_load is skipped by the callbacks unless the config
+    # sets trace_during_import = on (see pysysmon_callback.c). This is not
+    # import tracing: no record is written for the imports themselves.
     import importlib._bootstrap
-    _pinsight_python.set_import_root(
+    _pinsight_python.set_find_and_load_code(
         importlib._bootstrap._find_and_load.__code__)
     # deactivate() is entered while the events are still on but never seen to
     # return; keep that frame out of the trace.
@@ -102,10 +104,10 @@ def activate(events=("function", "c_call")):
 
     cb = _pinsight_python
     if "function" in events:
-        # A frame starts running: entry, or a generator/coroutine resumed.
-        # A frame stops running: return, generator/coroutine yield, or exit
-        # by an exception. Without the last two, begin records have no end.
-        # One C entry point per event, so each record carries its kind.
+        # Begin: a frame starts running (a call, or a generator/coroutine
+        # resumed). End: it stops running (return, yield, or exit by an
+        # exception). One C entry point per event, so each record carries
+        # its kind.
         for ev, fn in ((E.PY_START, cb.on_py_start),
                        (E.PY_RESUME, cb.on_py_resume),
                        (E.PY_THROW, cb.on_py_throw),
@@ -152,7 +154,7 @@ def deactivate():
                   (sys.monitoring.events.CALL,) + _C_CALL_END_EVENTS):
         sys.monitoring.register_callback(TOOL_ID, event, None)
     sys.monitoring.free_tool_id(TOOL_ID)
-    _pinsight_python.set_import_root(None)
+    _pinsight_python.set_find_and_load_code(None)
     _callbacks_registered = False
 
 def _run_script(script_name):
@@ -167,7 +169,6 @@ def _run_script(script_name):
     runpy.run_path() (its helper frames are then traced).
     """
     import io
-    import os
     import types
 
     if not os.path.isfile(script_name) or script_name.endswith((".zip", ".pyz")):
