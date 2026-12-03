@@ -123,6 +123,7 @@ extern int pinsight_control_cuda_rotate_period_ms(void);
  * Calls ompt_set_callback() — tested safe from non-OpenMP threads on libomp.
  */
 extern void pinsight_control_openmp_apply_mode(void);
+extern void pinsight_control_python_apply_mode(void);
 #endif
 
 /* MPI: no apply function needed — PMPI wrappers read volatile mode flag directly */

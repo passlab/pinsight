@@ -1,7 +1,7 @@
 #!/bin/bash
 # Phase 5 — Thread/Punit Filtering for Python tracing.
 #
-# Verifies that [Lexgion(Python:funcname)] : Python.tracing : Python.thread(N)
+# Verifies that [Lexgion(Python:funcname)] : Python.thread(N)
 # config entries restrict tracing to the specified thread IDs, that non-matching
 # threads are suppressed, and that function_begin/end counts are paired.
 #
@@ -117,10 +117,10 @@ cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(1-2)
+[Lexgion(Python:worker)] : Python.thread(1-2)
     max_num_traces = 8
 
-[Lexgion(Python:main_work)] : Python.tracing : Python.thread(0)
+[Lexgion(Python:main_work)] : Python.thread(0)
     max_num_traces = 5
 EOF
 
@@ -155,7 +155,7 @@ cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(3-4)
+[Lexgion(Python:worker)] : Python.thread(3-4)
     max_num_traces = 6
 EOF
 
@@ -187,7 +187,7 @@ cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(1-2)
+[Lexgion(Python:worker)] : Python.thread(1-2)
     max_num_traces = 9
 EOF
 
@@ -215,10 +215,10 @@ cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(1-2)
+[Lexgion(Python:worker)] : Python.thread(1-2)
     max_num_traces = 7
 
-[Lexgion(Python:main_work)] : Python.tracing : Python.thread(0)
+[Lexgion(Python:main_work)] : Python.thread(0)
     max_num_traces = 5
 EOF
 
@@ -245,7 +245,7 @@ cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(1-4)
+[Lexgion(Python:worker)] : Python.thread(1-4)
     max_num_traces = 5
 EOF
 

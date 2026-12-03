@@ -290,8 +290,6 @@ static int process_line(char *line) {
 // --- Forward Declarations ---
 int find_domain_index(const char *name);
 static int find_punit_kind_index(int domain_idx, const char *punit_name);
-static int apply_inheritance(lexgion_trace_config_t *lg_config,
-                             char *inheritance_str);
 
 /* Index of the event called `name` in domain `d_idx`, or -1. The index is
  * the event's bit position in the domain's event mask. */
@@ -311,8 +309,12 @@ static void reset_lexgion_config(lexgion_trace_config_t *lg);
 static punit_trace_config_t *
 find_exact_punit_config(int domain_idx, domain_punit_set_t *target_set);
 
-// Example section: [ACTION Target] : Inheritance : PunitSet
+// Section header: [ACTION Target] : PunitSet
 // Target: Lexgion(...) or Domain.PunitKind(Set)
+// The former inheritance field ([Target] : Domain.tracing : PunitSet) was
+// removed 2026-12-02: what a section starts from is fixed by the implicit
+// rule (see lexgion_config_inherit_events). A header that still has it gets
+// a warning and the field is ignored.
 static int target_has_suffix(const char *t, const char *suf) {
   size_t lt = strlen(t), ls = strlen(suf);
   return lt > ls && strcmp(t + lt - ls, suf) == 0;
@@ -345,20 +347,41 @@ static int parse_section_header(char *line) {
   }
   target = trim_whitespace(target);
 
-  // 3. Parse Inheritance and PunitSet from outside brackets
-  char *parts[2] = {NULL, NULL}; // [0]=Inheritance, [1]=PunitSet
-  int part_count = 0;
-
-  // Check for leading colon
-  char *ptr = outside_brackets;
-  while (isspace((unsigned char)*ptr))
-    ptr++;
-  if (*ptr == ':') {
-    ptr++; // Skip colon
-    char *token = strtok(ptr, ":");
-    while (token && part_count < 2) {
-      parts[part_count++] = trim_whitespace(token);
-      token = strtok(NULL, ":");
+  // 3. Parse the PunitSet from outside the brackets
+  char *punit_str = NULL;
+  {
+    char *ptr = outside_brackets;
+    while (isspace((unsigned char)*ptr))
+      ptr++;
+    if (*ptr == ':') {
+      ptr++; // Skip colon
+      char *fields[2] = {NULL, NULL};
+      int nfields = 0;
+      char *token = strtok(ptr, ":");
+      while (token && nfields < 2) {
+        fields[nfields++] = trim_whitespace(token);
+        token = strtok(NULL, ":");
+      }
+      /* A punit set always has parentheses (Domain.kind(range)); the removed
+       * inheritance field never had. */
+      char *old_inheritance = NULL;
+      if (nfields == 2) {
+        old_inheritance = fields[0];
+        punit_str = fields[1];
+      } else if (nfields == 1) {
+        if (strchr(fields[0], '('))
+          punit_str = fields[0];
+        else
+          old_inheritance = fields[0];
+      }
+      if (old_inheritance && *old_inheritance)
+        fprintf(stderr,
+                "PInsight Warning: section [%s]: the inheritance field "
+                "': %s' is no longer supported and is ignored. Write "
+                "[Target] or [Target] : PunitSet.\n",
+                target, old_inheritance);
+      if (punit_str && !*punit_str)
+        punit_str = NULL;
     }
   }
 
@@ -532,22 +555,10 @@ static int parse_section_header(char *line) {
         return 0;
       }
 
-      // SET: Apply Inheritance (all Lexgion section types)
-      if (parts[0]) {
-        if (current_section_type == SECTION_LEXGION_ADDRESS_NAME) {
-          for (int i = 0; i < num_current_lexgion_configs; i++) {
-            apply_inheritance(current_lexgion_configs[i], parts[0]);
-          }
-        } else {
-          // Lexgion.default or Lexgion(Domain).default
-          apply_inheritance(lg, parts[0]);
-        }
-      }
-
       // SET: Apply PunitSet (only for Lexgion(address))
-      if (parts[1] && current_section_type == SECTION_LEXGION_ADDRESS_NAME) {
+      if (punit_str && current_section_type == SECTION_LEXGION_ADDRESS_NAME) {
         for (int i = 0; i < num_current_lexgion_configs; i++) {
-          if (parse_punit_set_string(parts[1],
+          if (parse_punit_set_string(punit_str,
                                  current_lexgion_configs[i]->domain_punits) == 0) {
             current_lexgion_configs[i]->domain_punit_set_set = 1;
           }
@@ -787,22 +798,18 @@ static int parse_section_header(char *line) {
             return 0;
           }
 
-          // Apply Inheritance (Part 2)
-          if (parts[0]) {
-            char *inh_str = parts[0];
-            char *d_dot = strstr(inh_str, ".tracing"); /* canonical only:
-              the '.default' section alias does not apply to inheritance */
-            if (d_dot) {
-              *d_dot = '\0';
-              int parent_idx = find_domain_index(inh_str);
-              if (parent_idx >= 0)
-                config->events = domain_trace_config[parent_idx].events;
-            }
+          // Implicit start: the section's event switches start from its own
+          // domain's [Domain.tracing] switches as set so far in the file,
+          // once per parse pass (a second section for the same punit set in
+          // the same file merges onto the first).
+          if (config->inherit_gen != config_parse_gen) {
+            config->events = domain_trace_config[d_idx].events;
+            config->inherit_gen = config_parse_gen;
           }
 
-          // Apply PunitSet (Part 3 - Constraints from other domains)
-          if (parts[1]) {
-            parse_punit_set_string(parts[1], config->domain_punits);
+          // Constraints from other domains
+          if (punit_str) {
+            parse_punit_set_string(punit_str, config->domain_punits);
           }
         }
       }
@@ -940,6 +947,20 @@ static void parse_key_value(char *line) {
       }
 
       struct domain_info *d = &domain_info_table[d_idx];
+
+      /* [Lexgion.default] holds rate keys and the window action only: events
+       * always belong to a domain, and a lexgion without a section of its
+       * own never read an event switch from here. */
+      if (current_section_type == SECTION_LEXGION_DEFAULT) {
+        fprintf(stderr,
+                "PInsight Warning: event key '%s' is not accepted in "
+                "[Lexgion.default] and is ignored. Write it in [%s.tracing] "
+                "(all regions) or [Lexgion(%s).default] (regions without a "
+                "section of their own).\n",
+                key, d->name, d->name);
+        return;
+      }
+
       int enable = (strcasecmp(val, "on") == 0 || strcmp(val, "1") == 0);
 
       // Check installation status
@@ -951,6 +972,19 @@ static void parse_key_value(char *line) {
                 d->name, d->event_table[eid].name);
         enable = 0;
       }
+
+      // The domain's switch is the master switch: the run-time checks test
+      // it before the lexgion's (lexgion_set_top_trace_bit_domain_event), so
+      // turning on here an event the domain has off has no effect. The
+      // section is still stored as written. Compared with the domain's
+      // switch as set so far in the file, not with the copied bit, which may
+      // come from a Lexgion default section.
+      if (enable && !((domain_trace_config[d_idx].events >> eid) & 1))
+        fprintf(stderr,
+                "PInsight Warning: '%s = on' in a Lexgion section has no "
+                "effect: the event is off in [%s.tracing], which is the "
+                "master switch.\n",
+                d->event_table[eid].name, d->name);
 
       for (int ci = 0; ci < cfg_count; ci++) {
         cfgs[ci]->domain_punits[d_idx].set = 1;
@@ -1442,81 +1476,71 @@ static int parse_punit_set_string(char *spec_str,
   return 0;
 }
 
-// Replaces SpecItem access logic with direct struct populating
-static int apply_inheritance(lexgion_trace_config_t *lg_config,
-                             char *inheritance_str) {
-  char *copy = strdup(inheritance_str);
-  char *token = strtok(copy, ",");
-  while (token) {
-    char *name = trim_whitespace(token);
-    char *dot = strchr(name, '.');
-    if (!dot) {
-      fprintf(stderr,
-              "PInsight Warning: Invalid inheritance '%s'; "
-              "only Domain.default is supported. Ignoring.\n",
-              name);
-      token = strtok(NULL, ",");
-      continue;
-    }
-    if (strcmp(dot + 1, "tracing") != 0) {
-      fprintf(stderr,
-              "PInsight Warning: Invalid inheritance '%s'; only "
-              "Domain.tracing is accepted (the '.default' SECTION alias "
-              "does not apply to inheritance references). Ignoring.\n",
-              name);
-      token = strtok(NULL, ",");
-      continue;
-    }
-    *dot = '\0';
-    int idx = find_domain_index(name);
-    if (idx < 0) {
-      fprintf(stderr,
-              "PInsight Warning: Unknown domain '%s' in inheritance. "
-              "Ignoring.\n",
-              name);
-      token = strtok(NULL, ",");
-      continue;
-    }
-    lg_config->domain_punits[idx].set = 1;
-    lg_config->domain_events[idx].set = 1;
-    lg_config->domain_events[idx].events =
-        domain_trace_config[idx].events;
-    token = strtok(NULL, ",");
-  }
-  free(copy);
-  return 0;
+/* Has this parse pass seen a [Lexgion(D).default] header? pinsight_load_config
+ * resets codeptr to NULL before each parse and the header sets the marker
+ * d + 2 (d + 1 marks an entry auto-filled after an earlier parse). */
+static int lexgion_domain_default_written(int d) {
+  return lexgion_domain_default_trace_config[d].codeptr ==
+         (void *)(uintptr_t)(d + 2);
 }
 
 /**
- * Default inheritance for [Lexgion(address)] / [Lexgion(Domain:name)]
- * sections: the section's event switches start from the domain switches, for
- * EVERY domain, unless [Lexgion.default] already overrides that domain.
+ * Implicit inheritance for [Lexgion(address)] / [Lexgion(Domain:name)]
+ * sections. There is one rule and no other parent:
  *
- * This is what a lexgion without a section of its own already gets through
- * Lexgion(Domain).default, so giving a lexgion its own section does not
- * change which events it traces until a key in that section says so. All
- * domains are taken because an address section's domain is not known at parse
- * time; each domain only ever reads its own slot, so this cannot leak one
- * domain's switches into another.
+ *   Event switches, for EVERY domain D: start from [Lexgion(D).default] if
+ *   the file has written one before this section, otherwise from
+ *   [D.tracing]. ([Lexgion.default] holds no event switches.)
  *
- * Like explicit ": Domain.tracing" inheritance this is a snapshot of the
- * domain switches at the point the section header is parsed. It is taken
- * once per parse pass per entry (first encounter), so that a config reload
- * picks up changed domain switches while a second section for the same
+ *   Rate keys: a named section with a domain (Lexgion(D:name)) starts from
+ *   [Lexgion(D).default] if written before it, otherwise from
+ *   [Lexgion.default] (see lexgion_config_inherit_rates). An address section,
+ *   or a name without a domain, always starts from [Lexgion.default]: its
+ *   domain is not known at parse time and a config holds one set of rate
+ *   keys.
+ *
+ * So giving a lexgion its own section does not change what it traces until a
+ * key in that section says so. The section may turn on an event that
+ * [Lexgion(D).default] has off; it cannot turn on one that [D.tracing] has
+ * off (the domain switch is the master switch, tested first at run time).
+ * All domains are taken because an address section's domain is not known at
+ * parse time; each domain only ever reads its own slot, so this cannot leak
+ * one domain's switches into another.
+ *
+ * This is a snapshot at the point the section header is parsed: a parent
+ * section must be written before the sections that inherit from it. It is
+ * taken once per parse pass per entry (first encounter), so that a config
+ * reload picks up changed parents while a second section for the same
  * lexgion in the same file still merges onto the first.
  */
 static void lexgion_config_inherit_events(lexgion_trace_config_t *lc) {
   if (lc == NULL || lc->inherit_gen == config_parse_gen)
     return;
   for (int d = 0; d < num_domain; d++) {
-    if (lexgion_default_trace_config->domain_events[d].set) {
-      lc->domain_events[d] = lexgion_default_trace_config->domain_events[d];
+    if (lexgion_domain_default_written(d)) {
+      lc->domain_events[d] =
+          lexgion_domain_default_trace_config[d].domain_events[d];
     } else {
       lc->domain_events[d].set = 1;
       lc->domain_events[d].events = domain_trace_config[d].events;
     }
   }
   lc->inherit_gen = config_parse_gen;
+}
+
+/* Rate keys of a named section with a domain: from [Lexgion(D).default] when
+ * the file has written one before this section. Call once per parse pass per
+ * entry, after domain_index is set. */
+static void lexgion_config_inherit_rates(lexgion_trace_config_t *lc) {
+  if (lc == NULL || lc->domain_index < 0 || lc->domain_index >= num_domain)
+    return;
+  const lexgion_trace_config_t *dl =
+      &lexgion_domain_default_trace_config[lc->domain_index];
+  if (!lexgion_domain_default_written(lc->domain_index))
+    return;
+  lc->trace_starts_at = dl->trace_starts_at;
+  lc->max_num_traces = dl->max_num_traces;
+  lc->tracing_rate = dl->tracing_rate;
 }
 
 static lexgion_trace_config_t *alloc_lexgion_config(void) {
@@ -1555,7 +1579,10 @@ static lexgion_trace_config_t *get_or_create_named_lexgion_config(
     if (c->codeptr != NULL || !c->name[0]) continue;
     if (c->domain_index == domain_idx && strcmp(c->name, name) == 0) {
       c->removed = 0; /* restore on re-parse after reload */
+      int first_in_pass = (c->inherit_gen != config_parse_gen);
       lexgion_config_inherit_events(c);
+      if (first_in_pass)
+        lexgion_config_inherit_rates(c);
       return c;
     }
   }
@@ -1570,5 +1597,6 @@ static lexgion_trace_config_t *get_or_create_named_lexgion_config(
     lc->filename_hint[sizeof(lc->filename_hint) - 1] = '\0';
   }
   lc->domain_index = domain_idx;
+  lexgion_config_inherit_rates(lc);
   return lc;
 }

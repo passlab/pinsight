@@ -277,6 +277,11 @@ static void control_apply_all_modes(void) {
 #ifdef PINSIGHT_OPENMP
     // pinsight_control_openmp_apply_mode();
 #endif
+#ifdef PINSIGHT_PYTHON
+    /* Python: recompute the sys.monitoring event mask (scheduled on the main
+     * Python thread by the extension's hook; no-op until activate()). */
+    pinsight_control_python_apply_mode();
+#endif
     /* MPI: no registration needed — PMPI wrappers read volatile mode flag */
 }
 

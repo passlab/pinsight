@@ -23,6 +23,19 @@ domain_trace_config_t *Python_trace_config;
 _Atomic int pysysmon_thread_counter = 0;
 __thread int pysysmon_thread_id = -1;
 
+/* Mode/event-switch changes -> sys.monitoring event mask.
+ * libpinsight.so cannot call into Python, so the extension registers a hook
+ * (set in activate(), cleared in deactivate()). The control thread calls
+ * pinsight_control_python_apply_mode() after every config reload and window
+ * action, like the CUDA/HIP apply_mode functions. */
+void (*volatile pysysmon_apply_mode_hook)(void) = NULL;
+
+void pinsight_control_python_apply_mode(void) {
+  void (*hook)(void) = pysysmon_apply_mode_hook;
+  if (hook)
+    hook();
+}
+
 int pysysmon_get_thread_id(void) {
   if (__builtin_expect(pysysmon_thread_id < 0, 0))
     pysysmon_thread_id =

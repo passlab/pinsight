@@ -102,6 +102,9 @@ static inline void pysysmon_ensure_thread_init(void) {
  * the punit filter is already folded into trace_bit.
  * ================================================================ */
 static inline int pysysmon_event_on(const lexgion_t *lgp, int event) {
+  /* the domain's switch first (the master switch), then the lexgion's */
+  if (!((domain_trace_config[Python_domain_index].events >> event) & 1))
+    return 0;
   const lexgion_trace_config_t *tc = lgp->trace_config;
   return !(tc != NULL && tc->domain_events[Python_domain_index].set &&
            !((tc->domain_events[Python_domain_index].events >> event) & 1));
@@ -137,10 +140,23 @@ static PyObject *pysysmon_find_and_load_code = NULL; /* strong ref; NULL =
                                                       * trace everything */
 static __thread int pysysmon_during_import_depth = 0;
 
-/* The launcher's own deactivate() function: its entry is seen (the events are
- * still on when it is called) but its exit never is, so it would leave an
- * open function_begin at the end of every trace. Never recorded. */
-static PyObject *pysysmon_ignored_code = NULL; /* strong ref, or NULL */
+/* The launcher's own functions that run while events are on (deactivate(),
+ * and the functions that change the event mask, which can run in the middle
+ * of user code). They and everything they call are never recorded:
+ * pysysmon_internal_depth counts the nesting, like the import depth. The
+ * outermost one may never be seen to return (it clears the event mask); the
+ * mask-generation reset clears the count then. */
+#define PYSYSMON_MAX_INTERNAL_CODE 4
+static PyObject *pysysmon_internal_code[PYSYSMON_MAX_INTERNAL_CODE];
+static int pysysmon_num_internal_code = 0;
+static __thread int pysysmon_internal_depth = 0;
+
+static inline int pysysmon_is_internal_code(const PyObject *code) {
+  for (int i = 0; i < pysysmon_num_internal_code; i++)
+    if (code == pysysmon_internal_code[i])
+      return 1;
+  return 0;
+}
 
 static inline int pysysmon_trace_during_import(void) {
   return (int)((domain_trace_config[Python_domain_index].settings >>
@@ -150,8 +166,12 @@ static inline int pysysmon_trace_during_import(void) {
 /* Call on every function entry. @return 1 if the frame runs during an import
  * that is not traced, and the caller must skip it. */
 static inline int pysysmon_during_import_enter(const PyObject *code) {
-  if (__builtin_expect(code == pysysmon_ignored_code, 0))
+  if (__builtin_expect(pysysmon_internal_depth > 0 ||
+                       pysysmon_is_internal_code(code), 0)) {
+    if (pysysmon_is_internal_code(code))
+      pysysmon_internal_depth++;
     return 1;
+  }
   if (__builtin_expect(code == pysysmon_find_and_load_code, 0) &&
       (pysysmon_during_import_depth > 0 || !pysysmon_trace_during_import())) {
     pysysmon_during_import_depth++;
@@ -163,6 +183,11 @@ static inline int pysysmon_during_import_enter(const PyObject *code) {
 /* Call on every function exit. @return 1 if the frame ran during an import
  * that is not traced, and the caller must skip it. */
 static inline int pysysmon_during_import_leave(const PyObject *code) {
+  if (__builtin_expect(pysysmon_internal_depth > 0, 0)) {
+    if (pysysmon_is_internal_code(code))
+      pysysmon_internal_depth--;
+    return 1;
+  }
   if (pysysmon_during_import_depth > 0) {
     if (code == pysysmon_find_and_load_code)
       pysysmon_during_import_depth--;
@@ -209,6 +234,73 @@ static inline int pysysmon_overflow_get(int level) {
   return level < PYSYSMON_OVERFLOW_LEVELS &&
          ((pysysmon_overflow_bits[level / (8 * sizeof(unsigned long))] >>
            (level % (8 * sizeof(unsigned long)))) & 1UL);
+}
+
+/* ================================================================
+ * The sys.monitoring event mask follows the mode and the event switches
+ *
+ * The launcher (pinsight.py, _apply_mode) sets the event mask from the
+ * domain's mode and event switches: STANDBY and "both event types off" clear
+ * it, MONITORING and "C calls off" drop CALL, OFF tears the callbacks down for
+ * good. With an event out of the mask the interpreter does not call us at
+ * all, so those states cost nothing per call.
+ *
+ * A change is requested by the control thread (config reload, window action)
+ * through pysysmon_apply_mode_hook. That thread holds no GIL and
+ * libpinsight.so cannot call Python, so the hook only schedules
+ * pysysmon_apply_mode_pending() with Py_AddPendingCall; it runs on the main
+ * Python thread at its next safe point and calls the launcher's function.
+ *
+ * While function events are out of the mask, running functions never deliver
+ * their end, so a thread's lexgion-stack entries and its import/overflow
+ * counters go stale. pysysmon_mask_gen is bumped whenever function events are
+ * added or removed; each thread compares it on its next callback and, on a
+ * change, drops its Python records and resets the counters. Functions open
+ * at such a switch have a function_begin with no function_end in the trace.
+ * ================================================================ */
+extern void (*volatile pysysmon_apply_mode_hook)(void); /* pysysmon_globals.c */
+static PyObject *pysysmon_apply_mode_cb = NULL; /* strong ref, or NULL */
+static volatile int pysysmon_apply_scheduled = 0;
+static volatile unsigned int pysysmon_mask_gen = 0;
+static __thread unsigned int pysysmon_seen_mask_gen = 0;
+
+static int pysysmon_apply_mode_pending(void *arg) {
+  (void)arg;
+  __atomic_store_n(&pysysmon_apply_scheduled, 0, __ATOMIC_SEQ_CST);
+  PyObject *cb = pysysmon_apply_mode_cb;
+  if (cb != NULL) {
+    Py_INCREF(cb);
+    PyObject *r = PyObject_CallNoArgs(cb);
+    if (r == NULL)
+      PyErr_WriteUnraisable(cb);
+    Py_XDECREF(r);
+    Py_DECREF(cb);
+  }
+  return 0;
+}
+
+/* Called by the control thread (no GIL). */
+static void pysysmon_apply_mode_hook_fn(void) {
+  if (__atomic_exchange_n(&pysysmon_apply_scheduled, 1, __ATOMIC_SEQ_CST))
+    return; /* one is already queued */
+  if (Py_AddPendingCall(pysysmon_apply_mode_pending, NULL) != 0)
+    __atomic_store_n(&pysysmon_apply_scheduled, 0, __ATOMIC_SEQ_CST);
+}
+
+/* First thing in every callback: drop this thread's state if function events
+ * were switched off and on again since its last callback. */
+static inline void pysysmon_sync_mask_gen(void) {
+  unsigned int gen = pysysmon_mask_gen;
+  if (__builtin_expect(pysysmon_seen_mask_gen != gen, 0)) {
+    pysysmon_seen_mask_gen = gen;
+    while (pinsight_thread_data.current_record != NULL &&
+           pinsight_thread_data.current_record->lgp != NULL &&
+           pinsight_thread_data.current_record->lgp->class == PYTHON_LEXGION)
+      pop_lexgion(NULL);
+    pysysmon_overflow_depth = 0;
+    pysysmon_during_import_depth = 0;
+    pysysmon_internal_depth = 0;
+  }
 }
 
 /* ================================================================
@@ -282,6 +374,8 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
                                                 Py_ssize_t nargs, int kind) {
   if (nargs < 2)
     Py_RETURN_NONE;
+
+  pysysmon_sync_mask_gen();
 
   /* 0. Code running during an untraced import (before the mode check, see
    * "The trace_during_import setting") */
@@ -429,6 +523,8 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
   if (nargs < 2)
     Py_RETURN_NONE;
 
+  pysysmon_sync_mask_gen();
+
   /* Code running during an untraced import (before the mode check) */
   if (pysysmon_during_import_leave(args[0]))
     Py_RETURN_NONE;
@@ -525,7 +621,9 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
                          Py_ssize_t nargs) {
   if (nargs < 3)
     Py_RETURN_NONE;
-  if (pysysmon_during_import_depth > 0) /* during an untraced import */
+  pysysmon_sync_mask_gen();
+  if (pysysmon_during_import_depth > 0 || /* during an untraced import */
+      pysysmon_internal_depth > 0)        /* or inside the launcher */
     Py_RETURN_NONE;
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
@@ -576,7 +674,9 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
                                             Py_ssize_t nargs, int kind) {
   if (nargs < 3)
     Py_RETURN_NONE;
-  if (pysysmon_during_import_depth > 0) /* during an untraced import */
+  pysysmon_sync_mask_gen();
+  if (pysysmon_during_import_depth > 0 || /* during an untraced import */
+      pysysmon_internal_depth > 0)        /* or inside the launcher */
     Py_RETURN_NONE;
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
@@ -653,10 +753,24 @@ static PyObject *set_find_and_load_code(PyObject *self, PyObject *arg) {
   Py_RETURN_NONE;
 }
 
-/* set_ignored_code(code_or_None): a code object that is never recorded (the
- * launcher's deactivate()). */
-static PyObject *set_ignored_code(PyObject *self, PyObject *arg) {
-  pysysmon_set_code_ref(&pysysmon_ignored_code, arg);
+/* set_internal_code(tuple_of_code_objects): the launcher's own functions,
+ * never recorded (see pysysmon_internal_code). An empty tuple clears it. */
+static PyObject *set_internal_code(PyObject *self, PyObject *arg) {
+  if (!PyTuple_Check(arg) ||
+      PyTuple_GET_SIZE(arg) > PYSYSMON_MAX_INTERNAL_CODE) {
+    PyErr_SetString(PyExc_ValueError,
+                    "set_internal_code: a tuple of at most 4 code objects");
+    return NULL;
+  }
+  int n = (int)PyTuple_GET_SIZE(arg);
+  pysysmon_num_internal_code = 0;
+  for (int i = 0; i < PYSYSMON_MAX_INTERNAL_CODE; i++)
+    Py_CLEAR(pysysmon_internal_code[i]);
+  for (int i = 0; i < n; i++) {
+    pysysmon_internal_code[i] = PyTuple_GET_ITEM(arg, i);
+    Py_INCREF(pysysmon_internal_code[i]);
+  }
+  pysysmon_num_internal_code = n;
   Py_RETURN_NONE;
 }
 
@@ -683,6 +797,36 @@ static PyObject *stop_sampler(PyObject *self, PyObject *args) {
   pysysmon_sampler_stop();
   Py_END_ALLOW_THREADS
   Py_RETURN_NONE;
+}
+
+/* set_apply_mode_callback(fn_or_None): the launcher's function that
+ * recomputes the event mask; installs/removes the control-thread hook. */
+static PyObject *set_apply_mode_callback(PyObject *self, PyObject *arg) {
+  if (arg == Py_None) {
+    pysysmon_apply_mode_hook = NULL;
+    Py_CLEAR(pysysmon_apply_mode_cb);
+  } else {
+    Py_INCREF(arg);
+    Py_XSETREF(pysysmon_apply_mode_cb, arg);
+    pysysmon_apply_mode_hook = pysysmon_apply_mode_hook_fn;
+  }
+  Py_RETURN_NONE;
+}
+
+/* mask_changed(): function events were added to or removed from the mask */
+static PyObject *mask_changed(PyObject *self, PyObject *args) {
+  __atomic_add_fetch(&pysysmon_mask_gen, 1, __ATOMIC_SEQ_CST);
+  Py_RETURN_NONE;
+}
+
+/* get_trace_state() -> (trace_mode, py_func_on, c_func_on): the domain's mode
+ * and its two event switches (the master switches). */
+static PyObject *get_trace_state(PyObject *self, PyObject *args) {
+  unsigned long ev = domain_trace_config[Python_domain_index].events;
+  return Py_BuildValue("(iii)",
+                       (int)domain_trace_config[Python_domain_index].mode,
+                       (int)((ev >> PYSYSMON_EVENT_PY_FUNC) & 1),
+                       (int)((ev >> PYSYSMON_EVENT_C_FUNC) & 1));
 }
 
 static PyObject *get_config(PyObject *self, PyObject *args) {
@@ -718,12 +862,18 @@ static PyMethodDef pysysmon_methods[] = {
      "sys.monitoring C_RETURN callback (c_call_end, kind return)"},
     {"on_c_raise", (PyCFunction)on_c_raise, METH_FASTCALL,
      "sys.monitoring C_RAISE callback (c_call_end, kind exception)"},
+    {"set_apply_mode_callback", (PyCFunction)set_apply_mode_callback, METH_O,
+     "Set the function that recomputes the event mask (or None)"},
+    {"mask_changed", (PyCFunction)mask_changed, METH_NOARGS,
+     "Tell the callbacks that function events were added or removed"},
+    {"get_trace_state", (PyCFunction)get_trace_state, METH_NOARGS,
+     "Return (trace_mode, py_func_on, c_func_on) of the Python domain"},
     {"set_find_and_load_code", (PyCFunction)set_find_and_load_code, METH_O,
      "Set the code object of importlib._bootstrap._find_and_load (or None); "
      "code running inside it is traced only if trace_during_import is on"},
-    {"set_ignored_code", (PyCFunction)set_ignored_code, METH_O,
-     "Set a code object that is never recorded (the launcher's deactivate), "
-     "or None"},
+    {"set_internal_code", (PyCFunction)set_internal_code, METH_O,
+     "Set the launcher's own functions (tuple of code objects), which are "
+     "never recorded"},
     {"start_sampler", (PyCFunction)start_sampler, METH_NOARGS,
      "Register the Python stack probe with the sampler framework "
      "(lazy: thread spawns only when [Python.sampling] interval_us > 0)"},

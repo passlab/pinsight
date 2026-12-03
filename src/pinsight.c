@@ -434,7 +434,17 @@ int lexgion_set_top_trace_bit_domain_event(lexgion_t *lgp, int domain,
     lgp->config_change_counter = config_change_counter;
   }
 
-  /* Check whether the current domain event is enabled for tracing */
+  /* Order of checks: the domain's mode (by the caller), the domain's event
+   * switch, the lexgion's event switch, the punit set, then rate control.
+   * The domain's switch is the master switch: an event that is off in
+   * [Domain.tracing] is off for every lexgion, even one whose section turns
+   * it on. */
+  if (!((domain_trace_config[domain].events >> event) & 1)) {
+    lgp->trace_bit = 0;
+    return 0;
+  }
+
+  /* Check whether the current domain event is enabled for this lexgion */
   if (trace_config->domain_events[domain].set &&
       !((trace_config->domain_events[domain].events >> event) & 1)) {
     lgp->trace_bit = 0;
@@ -560,11 +570,15 @@ int lexgion_set_rate_trace_bit(lexgion_t *lgp) {
 }
 
 /**
- * Check if a specific domain/event is enabled for a lexgion or not, it also
- * checks the mactching of the punit set.
+ * Check if a specific domain/event is enabled for a lexgion or not: the
+ * domain's event switch, then the lexgion's, then the punit set.
  * @return 1 if the event should be traced, 0 otherwise
  */
 int lexgion_check_event_enabled(lexgion_t *lgp, int domain, int event) {
+  /* The domain's switch first (the master switch), then the lexgion's */
+  if (!((domain_trace_config[domain].events >> event) & 1))
+    return 0;
+
   lexgion_trace_config_t *tc = lgp->trace_config;
   if (tc != NULL && tc->domain_events[domain].set &&
       !((tc->domain_events[domain].events >> event) & 1)) {

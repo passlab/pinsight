@@ -163,6 +163,10 @@ typedef struct punit_trace_config {
   // process rank 4
   unsigned long int events; // The event config for the this punit set
 
+  /* Parser bookkeeping: the parse pass in which events were last initialised
+   * from the domain's switches. Not used at runtime. */
+  unsigned int inherit_gen;
+
   struct punit_trace_config *next; // The link list pointer to the next
                                    // punit_trace_config of the same domain
 } punit_trace_config_t;

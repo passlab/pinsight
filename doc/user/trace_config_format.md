@@ -23,7 +23,8 @@ config sections split accordingly:
 - Window actions are homed on the tracing side but may flip sampling via
   a `Domain:sampling=<interval_us>` clause in `window_end_action`
   (numeric only; `0` disables — there is no `sampling=off` keyword).
-- Inheritance references accept `: Domain.tracing` only.
+- There is no inheritance field in a section header (removed 2026-12): what a
+  section starts from is fixed, see "What a section starts from" below.
 - Quiescent baseline = `trace_mode = STANDBY` **and** `interval_us = 0`.
 - Environment variables: `PINSIGHT_TRACE_<DOMAIN>` (trace mode),
   `PINSIGHT_SAMPLING_<DOMAIN>` (sampling interval_us), and
@@ -39,7 +40,7 @@ The configuration file consists of sections. Each section targets a specific tra
 ### Section Header Format
 
 ```ini
-[ACTION Target] : Inheritance : PunitSets
+[ACTION Target] : PunitSets
 ```
 
 #### 1. ACTION (Optional)
@@ -53,7 +54,7 @@ Specifies how the new configuration interacts with the existing configuration. T
 Specifies what is being configured. There are five types of targets:
 - **`Domain.tracing`**: Domain-wide settings and defaults — trace mode (`trace_mode`), punit scope (`Domain.PunitKind = (Range)`), per-event on/off, plus node-policy keys such as `device_activity` (HIP/CUDA). E.g., `OpenMP.tracing`, `HIP.tracing`.
 - **`Domain.PunitKind(PunitSet)`**: Configuration for a subset of parallel units (e.g., `OpenMP.team(0-3, 7, 12-20)`, `MPI.rank(0-4)`).
-- **`Lexgion.default`**: Default configuration for all code regions across all domains.
+- **`Lexgion.default`**: Default configuration for all code regions across all domains. Holds rate keys and the window action only; event switches are not accepted here (write them in `Domain.tracing` or `Lexgion(Domain).default`).
 - **`Lexgion(Domain).default`**: Default lexgion configuration for a specific domain (e.g., `Lexgion(OpenMP).default`). Eagerly initialized as `Lexgion.default ⊕ Domain.tracing` (rate triple from global default, events from domain default).
 - **`Lexgion(Address)` or `Lexgion(Addr1, Addr2, ...)`**: Configuration for one or more specific code regions by address (e.g., `Lexgion(0x400500)` or `Lexgion(0x400500, 0x400600)`). When multiple addresses are listed, each gets its own config but shares the same section body settings.
 
@@ -77,16 +78,26 @@ Specifies what is being configured. There are five types of targets:
 | Target | RESET reverts to... |
 |---|---|
 | `Domain.tracing` | System install defaults: mode = TRACING if domain has registered events (OFF otherwise), events as registered by the domain. Punit ranges are not reverted. |
-| `Lexgion.default` | System install defaults: `tracing_rate=1`, `trace_starts_at=0`, `max_num_traces=-1`, all event overrides cleared |
+| `Lexgion.default` | System install defaults: `tracing_rate=1`, `trace_starts_at=0`, `max_num_traces=-1` |
 | `Lexgion(Domain).default` | Computed default: rate triple from `Lexgion.default` + events from `Domain.tracing` |
 
-#### 3. Inheritance (Optional)
-Specifies domain defaults to inherit events from, separated by commas. **Applies to all `Lexgion(*)` section types** (including `Lexgion.default` and `Lexgion(Domain).default`) and `Domain.PunitKind(Set)` sections. Does **not** apply to `Domain.tracing`, and `Domain.sampling` is never an inheritance source or target.
-- Example: `OpenMP.tracing, MPI.tracing`
+#### 3. What a section starts from (implicit inheritance)
+Nothing is written in the header for this. The former inheritance field (`[Target] : Domain.tracing : PunitSets`) was removed; a header that still has it gets a warning and the field is ignored.
 
-> **Default inheritance for Lexgion sections.** A `Lexgion(Address)` or `Lexgion(Domain:name)` section starts from the event switches of **every** domain's `Domain.tracing` section, whether or not `: Domain.tracing` is written (unless `Lexgion.default` overrides that domain's events). A lexgion therefore traces the same events with or without a section of its own, until a key in its section changes one. Writing `: Domain.tracing` on these sections is accepted and redundant for events. Each domain reads only its own switches, so taking all domains never applies one domain's switches to another.
+> | Section | Event switches of domain D start from | Rate keys start from |
+> |---|---|---|
+> | `Lexgion(D).default` | `D.tracing` | `Lexgion.default` |
+> | `Lexgion(D:name)` | `Lexgion(D).default` if written earlier in the file, otherwise `D.tracing` | `Lexgion(D).default` if written earlier in the file, otherwise `Lexgion.default` |
+> | `Lexgion(Address)`, `Lexgion(name)` without a domain | the same, for **every** domain D | `Lexgion.default` (the section's domain is not known when the file is read) |
+> | `Domain.PunitKind(Set)` | its own `Domain.tracing` | (no rate keys) |
+>
+> A lexgion therefore traces the same way with or without a section of its own, until a key in its section changes something. Two limits apply:
+> - A Lexgion section may turn **on** an event that `Lexgion(D).default` has off. It cannot turn on an event that `D.tracing` has off: the domain's switch is the master switch, the key has no effect and the parser prints a warning.
+> - To give several lexgions the same settings, list them in one header (`[Lexgion(Python:foo, Python:bar)]`, `[Lexgion(0x400500, 0x400600)]`).
+>
+> Each domain reads only its own switches, so taking all domains never applies one domain's switches to another.
 
-> **Note:** Inheritance is applied at parse time as a **snapshot copy**. If a default section is modified later in the configuration file, sections that already inherited from it (earlier in the file) are **not** retroactively updated. Only sections defined after the change will see the new defaults.
+> **Note:** The starting values are taken at parse time as a **snapshot copy**. If a default section is modified later in the configuration file, sections that already inherited from it (earlier in the file) are **not** retroactively updated. Only sections defined after the change will see the new defaults. Write the sections in this order: `Domain.tracing`, then `Lexgion.default`, then `Lexgion(Domain).default`, then the named and address sections.
 
 #### 4. PunitSet (Optional)
 Additional punit constraints from other domains, separated by commas. **Only applies to `Domain.PunitKind(Set)` and `Lexgion(Address)` sections** — Lexgion default sections do not use PunitSet.
@@ -221,7 +232,7 @@ is a service like energy — plain section, one key:
   - `first` — the first region to reach `max_num_traces` fires (lowest overhead; biased coverage).
   - `all` — fire only once **every** region this thread has encountered has capped (per-thread; the first thread to satisfy it fires). ⚠ If a region is rare or never re-reached the window may never end via count alone — pair `all` with a `window_timeout` backstop (PInsight warns at startup if you don't).
   - `anchor` — **reserved, not yet implemented** (the parser rejects it and falls back to `first`).
-- **Event Control**: `Domain.EventName = on|off`, or the bare `EventName = on|off`. The bare form uses the section's own domain when it has one (`Lexgion(Domain).default`, `Lexgion(Domain:name)`); in other Lexgion sections the event name must be unique across domains, otherwise use the `Domain.` form. A switch changes only that event; the others keep the inherited value.
+- **Event Control**: `Domain.EventName = on|off`, or the bare `EventName = on|off`. Not accepted in `Lexgion.default` (ignored with a warning). The bare form uses the section's own domain when it has one (`Lexgion(Domain).default`, `Lexgion(Domain:name)`); in other Lexgion sections the event name must be unique across domains, otherwise use the `Domain.` form. A switch changes only that event; the others keep the inherited value.
 - **Unrecognized keys** in a domain tracing section (`[Domain.tracing]`, `[Domain.PunitKind(Set)]`) or a Lexgion section are reported with a warning and ignored.
 
 ---
@@ -267,7 +278,7 @@ Revert OpenMP mode and event configuration back to system install defaults (mode
 ### 5. Adding Specific Thread Tracing
 Set tracing config for threads 0-3 without affecting other threads.
 ```ini
-[OpenMP.thread(0-3)] : OpenMP.tracing
+[OpenMP.thread(0-3)]
     omp_task_schedule = on
 ```
 

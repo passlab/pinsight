@@ -647,10 +647,7 @@ void print_domain_config(FILE *out) {
       print_punit_set_filtered(out, curr->domain_punits, &first, i, 0);
       fprintf(out, "]");
 
-      // Part 2: : Inheritance (Always matches domain default for Domain config)
-      fprintf(out, ": %s.tracing", d->name);
-
-      // Part 3: : PunitSet (Other domains)
+      // : PunitSet (constraints from other domains)
       first = 0;
       // Check if there are other domains to print
       // We can buffer it or just check if anything WOULD be printed, but
@@ -797,36 +794,9 @@ void print_lexgion_trace_config(FILE *out) {
   for (int i = 0; i < num_lexgion_trace_configs; i++) {
     lexgion_trace_config_t *lg = &lexgion_trace_config[i];
 
-    // Build header with inheritance and punit set
+    // Build the header: [Lexgion(addr)] or [Lexgion(addr)] : PunitSet
     fprintf(out, "[Lexgion(%p)]", lg->codeptr);
 
-    // Part 2: Inheritance
-    int first_inh = 1;
-    int printed_inh = 0;
-
-    for (int di = 0; di < num_domain; di++) {
-      if (lg->domain_punits[di].set) {
-        int has_punits = 0;
-        struct domain_info *d = &domain_info_table[di];
-        for (int p = 0; p < d->num_punits; p++) {
-          if (lg->domain_punits[di].punit[p].set)
-            has_punits = 1;
-        }
-
-        if (!has_punits) {
-          if (first_inh) {
-            fprintf(out, ": ");
-            first_inh = 0;
-          } else {
-            fprintf(out, ", ");
-          }
-          fprintf(out, "%s.default", d->name);
-          printed_inh = 1;
-        }
-      }
-    }
-
-    // Part 3: Punit Set
     int has_any_punits = 0;
     for (int di = 0; di < num_domain; di++) {
       if (lg->domain_punits[di].set) {
@@ -839,9 +809,6 @@ void print_lexgion_trace_config(FILE *out) {
     }
 
     if (has_any_punits) {
-      if (!printed_inh) {
-        fprintf(out, ": ");
-      }
       fprintf(out, " : ");
       int printed_p = 0;
       for (int di = 0; di < num_domain; di++) {

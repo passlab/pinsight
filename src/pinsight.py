@@ -36,45 +36,112 @@ except ImportError as e:
     sys.exit(1)
 
 TOOL_ID = 3
-_PINSIGHT_TRACE_MODE_OFF = 1  # matches domain_trace_mode_t
+# domain_trace_mode_t values
+_PINSIGHT_TRACE_MODE_OFF = 1
+_PINSIGHT_TRACE_MODE_MONITORING = 3
+_PINSIGHT_TRACE_MODE_TRACING = 4
 
 # The sys.monitoring events behind each PInsight record type. Each event has
-# its own C entry point (see activate()); the groups are used to unregister
-# them all in deactivate().
+# its own C entry point (see activate()).
 _E = sys.monitoring.events
 _FUNCTION_BEGIN_EVENTS = (_E.PY_START, _E.PY_RESUME, _E.PY_THROW)
 _FUNCTION_END_EVENTS = (_E.PY_RETURN, _E.PY_YIELD, _E.PY_UNWIND)
 _C_CALL_END_EVENTS = (_E.C_RETURN, _E.C_RAISE)
+_FUNCTION_MASK = (_E.PY_START | _E.PY_RESUME | _E.PY_THROW |
+                  _E.PY_RETURN | _E.PY_YIELD | _E.PY_UNWIND)
+# C_RETURN and C_RAISE are "dependent" events: they fire when CALL is enabled
+# and a callback is registered, and must NOT be in the event mask themselves
+# (ValueError on Python 3.14+).
+_C_CALL_MASK = _E.CALL
 
 # Set when activate() registered sys.monitoring callbacks (the EVENT
 # instrument); the SAMPLE instrument is independent (two-instrument rule).
 _callbacks_registered = False
+_registered_mask = 0   # events that have a callback registered
+_current_mask = 0      # the event mask last given to sys.monitoring
+
+
+def _wanted_mask():
+    """The event mask for the domain's current mode and event switches.
+
+    The interpreter calls us only for events in the mask, so a state that
+    needs no callback costs nothing per call:
+
+      STANDBY                          0
+      MONITORING                       function events (C-call callbacks only
+                                       write records, which this mode does not)
+      TRACING, pysysmon_c_func on      function events + CALL (a C-call record
+                                       needs its enclosing function's decision)
+      TRACING, only pysysmon_py_func   function events
+      TRACING, both off                0
+
+    The domain's switches are the master switches: a Lexgion section cannot
+    turn on an event that is off here (the callbacks check the domain's
+    switch before the region's).
+    """
+    mode, py_on, c_on = _pinsight_python.get_trace_state()
+    if mode >= _PINSIGHT_TRACE_MODE_TRACING:
+        if c_on:
+            return _FUNCTION_MASK | _C_CALL_MASK
+        return _FUNCTION_MASK if py_on else 0
+    if mode == _PINSIGHT_TRACE_MODE_MONITORING:
+        return _FUNCTION_MASK if (py_on or c_on) else 0
+    return 0
+
+
+def _apply_mode():
+    """Make the event mask follow the domain's mode and event switches.
+
+    Called from activate(), and on the main thread after every config reload
+    or window action (scheduled by the C extension, see "The sys.monitoring
+    event mask follows the mode" in pysysmon_callback.c).
+    """
+    global _current_mask
+    if not _callbacks_registered:
+        return
+    mode, _, _ = _pinsight_python.get_trace_state()
+    if mode <= _PINSIGHT_TRACE_MODE_OFF:
+        # OFF is a permanent teardown, as in the other domains.
+        _teardown_events()
+        return
+    mask = _wanted_mask() & _registered_mask
+    if mask == _current_mask:
+        return
+    if (mask ^ _current_mask) & _FUNCTION_MASK:
+        # running functions lose their begin or end: threads drop their
+        # per-thread state at their next callback
+        _pinsight_python.mask_changed()
+    sys.monitoring.set_events(TOOL_ID, mask)
+    _current_mask = mask
+
 
 def activate(events=("function", "c_call")):
     """
     Activates PInsight's two instruments independently (hybrid design REV 10):
 
-      EVENT instrument  — sys.monitoring callbacks, registered only when the
-                          configured trace_mode is above OFF. A pure-sampler
-                          config ([Python.tracing] trace_mode = OFF) never
-                          registers callbacks and pays zero dispatch.
+      EVENT instrument  — sys.monitoring callbacks, registered unless the
+                          configured trace_mode is OFF. OFF is permanent: no
+                          callback is registered and a later reload cannot
+                          turn tracing on. In any other mode the callbacks
+                          are registered and the event mask follows the mode
+                          and the event switches (see _wanted_mask), now and
+                          after every reload.
       SAMPLE instrument — the stack probe is always registered (bookkeeping
                           only); its thread spawns lazily iff
                           [Python.sampling] interval_us > 0, now or after a
                           SIGUSR1/window reload.
 
     Args:
-        events: tuple of event categories to enable.
-                "function" enables Python function tracing: PY_START,
-                    PY_RESUME, PY_THROW (begin) and PY_RETURN, PY_YIELD,
-                    PY_UNWIND (end).
-                "c_call" enables C extension call tracing: CALL (begin) and
+        events: tuple of event categories to register callbacks for.
+                "function": Python function tracing — PY_START, PY_RESUME,
+                    PY_THROW (begin) and PY_RETURN, PY_YIELD, PY_UNWIND (end).
+                "c_call": C extension call tracing — CALL (begin) and
                     C_RETURN, C_RAISE (end).
-                () disables callback registration regardless of trace_mode.
+                () registers nothing regardless of trace_mode.
 
     Calling activate() again while active is a no-op.
     """
-    global _callbacks_registered
+    global _callbacks_registered, _registered_mask, _current_mask
     if _callbacks_registered:
         return
     intended_mode, sampling_interval_us = _pinsight_python.get_config()
@@ -82,14 +149,15 @@ def activate(events=("function", "c_call")):
     # SAMPLE instrument: register the probe (lazy; independent of modes).
     _pinsight_python.start_sampler()
 
-    # EVENT instrument: only when the configured mode is above OFF.
+    # EVENT instrument: not when the configured mode is OFF.
     if intended_mode <= _PINSIGHT_TRACE_MODE_OFF or not events:
         return
 
     _callbacks_registered = True
     sys.monitoring.use_tool_id(TOOL_ID, "pinsight")
     E = sys.monitoring.events
-    event_mask = 0
+    _registered_mask = 0
+    _current_mask = 0
 
     # trace_during_import setting: everything a thread runs inside
     # importlib's _find_and_load is skipped by the callbacks unless the config
@@ -98,9 +166,12 @@ def activate(events=("function", "c_call")):
     import importlib._bootstrap
     _pinsight_python.set_find_and_load_code(
         importlib._bootstrap._find_and_load.__code__)
-    # deactivate() is entered while the events are still on but never seen to
-    # return; keep that frame out of the trace.
-    _pinsight_python.set_ignored_code(deactivate.__code__)
+    # The launcher's own functions that run while events are on (the last
+    # three can run in the middle of user code, or are never seen to return):
+    # they and what they call stay out of the trace.
+    _pinsight_python.set_internal_code(
+        (deactivate.__code__, _teardown_events.__code__,
+         _apply_mode.__code__, _wanted_mask.__code__))
 
     cb = _pinsight_python
     if "function" in events:
@@ -115,35 +186,26 @@ def activate(events=("function", "c_call")):
                        (E.PY_YIELD, cb.on_py_yield),
                        (E.PY_UNWIND, cb.on_py_unwind)):
             sys.monitoring.register_callback(TOOL_ID, ev, fn)
-            event_mask |= ev
+        _registered_mask |= _FUNCTION_MASK
 
     if "c_call" in events:
         sys.monitoring.register_callback(TOOL_ID, E.CALL, cb.on_c_start)
-        # C_RETURN and C_RAISE are "dependent" events in Python 3.12+: they
-        # fire automatically when CALL is enabled and a callback is
-        # registered. They must NOT be set explicitly in the event mask
-        # (doing so raises ValueError on Python 3.14+).
         sys.monitoring.register_callback(TOOL_ID, E.C_RETURN, cb.on_c_return)
         sys.monitoring.register_callback(TOOL_ID, E.C_RAISE, cb.on_c_raise)
-        event_mask |= E.CALL
+        _registered_mask |= _C_CALL_MASK
 
-    # Enabling the events opens the tracing window. The domain's trace mode is
-    # not touched here: it is whatever the config file / env resolved.
-    sys.monitoring.set_events(TOOL_ID, event_mask)
+    # Set the event mask for the current mode and event switches, and keep it
+    # following them. A non-empty mask opens the tracing window.
+    _pinsight_python.set_apply_mode_callback(_apply_mode)
+    _apply_mode()
 
-def deactivate():
-    """
-    Deactivates PInsight tracing/sampling for Python. Calling it again, or
-    without a prior activate(), is a no-op.
-    """
-    global _callbacks_registered
-    # Stop the sampler FIRST: the framework joins the sampler thread, which
-    # must happen before any interpreter teardown (the probe takes the GIL).
-    _pinsight_python.stop_sampler()
 
+def _teardown_events():
+    """Remove the EVENT instrument: no events, no callbacks, tool id freed."""
+    global _callbacks_registered, _registered_mask, _current_mask
     if not _callbacks_registered:
         return
-
+    _pinsight_python.set_apply_mode_callback(None)
     # Clear the event mask: this is what stops the callbacks from firing.
     sys.monitoring.set_events(TOOL_ID, 0)
     # Unregister every callback activate() may have registered. Python 3.14+
@@ -156,6 +218,20 @@ def deactivate():
     sys.monitoring.free_tool_id(TOOL_ID)
     _pinsight_python.set_find_and_load_code(None)
     _callbacks_registered = False
+    _registered_mask = 0
+    _current_mask = 0
+
+
+def deactivate():
+    """
+    Deactivates PInsight tracing/sampling for Python. Calling it again, or
+    without a prior activate(), is a no-op.
+    """
+    # Stop the sampler FIRST: the framework joins the sampler thread, which
+    # must happen before any interpreter teardown (the probe takes the GIL).
+    _pinsight_python.stop_sampler()
+    _teardown_events()
+
 
 def _run_script(script_name):
     """Run a script file as __main__ with tracing on.

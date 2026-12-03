@@ -17,22 +17,22 @@
 	CUDA_kernel_launch  = on
 	CUDA_memcpy = on
 
-[Lexgion.default]: OpenMP.tracing, MPI.tracing
+[Lexgion.default]
 	trace_starts_at = 0
 	max_num_traces = 200
 	tracing_rate = 1 
 
-[OpenMP.thread(0-3)]: OpenMP.tracing: MPI.rank(0), CUDA.device(0)
+[OpenMP.thread(0-3)] : MPI.rank(0), CUDA.device(0)
 
-[OpenMP.thread(4, 6, 8-12, 14-16, 20-22)]: OpenMP.tracing: MPI.rank(0), CUDA.device(0)
+[OpenMP.thread(4, 6, 8-12, 14-16, 20-22)] : MPI.rank(0), CUDA.device(0)
 
-[OpenMP.team(0-4), OpenMP.thread(0-15)]: OpenMP.tracing: MPI.rank(0), CUDA.device(0)
+[OpenMP.team(0-4), OpenMP.thread(0-15)] : MPI.rank(0), CUDA.device(0)
     
-[OpenMP.device(0)]: OpenMP.tracing
+[OpenMP.device(0)]
 
-[MPI.rank(0)]: MPI.tracing
+[MPI.rank(0)]
 
-[CUDA.device(0)]: CUDA.tracing
+[CUDA.device(0)]
 
 # defining OpenMP lexgion default trace config
 [Lexgion(OpenMP).default]
@@ -45,7 +45,7 @@
 	tracing_rate = 1
 
 # defining a specific lexgion trace config
-[Lexgion(0x4010bd)]: OpenMP.tracing, MPI.tracing: MPI.rank(0), CUDA.device(0)
+[Lexgion(0x4010bd)] : MPI.rank(0), CUDA.device(0)
 	trace_starts_at = 20
 	max_num_traces = 200
 	tracing_rate = 10

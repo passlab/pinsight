@@ -65,16 +65,36 @@ Control the Python domain globally and restrict which Python threads are traced:
 ```
 
 ```ini
-# Disable all Python tracing at runtime (send kill -USR1 <pid> after writing this)
+# Stop Python tracing for good (send kill -USR1 <pid> after writing this)
 [Python.tracing]
     trace_mode = OFF
 ```
 
 ```ini
-# Near-zero overhead — callbacks fire but return immediately; recoverable via SIGUSR1
+# Pause Python tracing at no per-call cost; recoverable via SIGUSR1
 [Python.tracing]
     trace_mode = STANDBY
 ```
+
+**What each mode costs.** PInsight tells the interpreter which events to
+deliver (`sys.monitoring.set_events`), so a mode that needs no callback has no
+per-call cost at all:
+
+| Mode / switches | Events delivered | Records |
+|---|---|---|
+| `OFF` | none; callbacks removed. **Permanent**: a later reload cannot turn Python tracing back on | none |
+| `STANDBY` | none; callbacks stay registered, a reload can raise the mode | none |
+| `MONITORING` | function begin/end only (regions are counted) | none |
+| `TRACING`, `pysysmon_c_func = on` | function begin/end and calls | per the switches |
+| `TRACING`, `pysysmon_c_func = off` | function begin/end only | function records |
+| `TRACING`, both event types off | none | none |
+
+Turning `pysysmon_c_func` off saves the most: the call event fires for every
+call a function makes, Python or C.
+
+Functions that are running when function events are switched off have a
+`function_begin` without a `function_end` in the trace; a reader should close
+open intervals at that point.
 
 ### 1.3 Domain Default Event Selection
 
@@ -175,12 +195,12 @@ Intended form: trace only specific Python threads (thread IDs are assigned 0-N b
 
 ```ini
 # Trace only the main thread (thread 0) and the first worker (thread 1)
-[Python.thread(0-1)]: Python.tracing
+[Python.thread(0-1)]
 ```
 
 ```ini
 # Trace all threads except thread 0 (main thread — often just coordination code)
-[Python.thread(1-255)]: Python.tracing
+[Python.thread(1-255)]
 ```
 
 ```ini
@@ -265,8 +285,11 @@ EOF
 kill -USR1 $APP_PID
 ```
 
-The reload is applied at the next Python callback entry — no restart needed,
-no trace data is lost.
+The file is re-read by PInsight's control thread, and the Python event mask is
+then updated on the main Python thread at its next safe point (normally within
+microseconds; later if the main thread is inside a long C call). No restart is
+needed. A reload changes only the keys the file contains: an event switch that
+was turned off stays off until a file turns it on again.
 
 ### 1.9 Combined Multi-Domain Example
 
@@ -286,13 +309,13 @@ limiting; keep OpenMP at full tracing:
     pysysmon_py_func  = on
     pysysmon_c_func   = off    # skip C bridges to reduce volume
 
-[Lexgion(Python).default]: Python.tracing
+[Lexgion(Python).default]
     trace_starts_at = 0
     max_num_traces  = 100
     tracing_rate    = 5
     window_end_action = Python:MONITORING
 
-[Lexgion(OpenMP).default]: OpenMP.tracing
+[Lexgion(OpenMP).default]
     max_num_traces  = 200
     tracing_rate    = 1
 ```
@@ -334,22 +357,43 @@ config lets you identify Python functions by their qualified name (`co_qualname`
     max_num_traces = 50
 ```
 
-A named section starts from the `[Python.tracing]` event switches (written
-earlier in the file) and overrides only what it sets, so `: Python.tracing` is
-optional. Event switches can be written bare (`pysysmon_c_func = on`) or as
+A named section starts from `[Lexgion(Python).default]` (event switches and
+rate keys) when that section is written earlier in the file; otherwise from
+the `[Python.tracing]` event switches and the `[Lexgion.default]` rate keys.
+It overrides only what it sets. To give several functions the same settings, list them in one header.
+
+**The domain's switch is the master switch.** An event type that is off in
+`[Python.tracing]` is off for every function; a Lexgion section can only turn
+off what the domain allows (it may turn on what `[Lexgion(Python).default]`
+has off). Writing `pysysmon_c_func = on` in a Lexgion
+section while the domain has it off has no effect and gets a warning. To trace
+an event type in selected functions only, leave it on for the domain, turn it
+off for all regions, and on for the ones you want:
+
+```ini
+[Python.tracing]
+    pysysmon_c_func = on          # allowed by the domain
+
+[Lexgion(Python).default]
+    pysysmon_c_func = off         # off for every function ...
+
+[Lexgion(Python:solver.compute)]
+    pysysmon_c_func = on          # ... except this one
+```
+ Event switches can be written bare (`pysysmon_c_func = on`) or as
 `Python.pysysmon_c_func = on`. Rate control works the same as for
 address-based lexgions:
 
 ```ini
 # Rate limit the hot solver function
-[Lexgion(Python:solver.compute)]: Python.tracing
+[Lexgion(Python:solver.compute)]
     trace_starts_at  = 0
     max_num_traces   = 50
     tracing_rate     = 1
     window_end_action = Python:MONITORING
 
 # Stop tracing a noisy utility function entirely
-[Lexgion(Python:utils.log_debug)]: Python.tracing
+[Lexgion(Python:utils.log_debug)]
     max_num_traces = 0
 ```
 
@@ -406,7 +450,7 @@ retains ownership.
     pysysmon_c_func   = off   # disable C bridge by default
 
 # ── Lexgion defaults ─────────────────────────────────────────────────────
-[Lexgion(Python).default]: Python.tracing
+[Lexgion(Python).default]
     trace_starts_at = 0
     max_num_traces  = 50
     tracing_rate    = 1
@@ -415,21 +459,21 @@ retains ownership.
 # ── Named function overrides ─────────────────────────────────────────────
 
 # Hot solver — full C bridge tracing, high rate limit
-[Lexgion(Python:Solver.run)]: Python.tracing
+[Lexgion(Python:Solver.run)]
     pysysmon_c_func  = on
     max_num_traces    = 200
     tracing_rate      = 1
 
 # Initialization — trace only once
-[Lexgion(Python:Solver.setup)]: Python.tracing
+[Lexgion(Python:Solver.setup)]
     max_num_traces = 1
 
 # Suppress a noisy helper
-[Lexgion(Python:utils.log_debug)]: Python.tracing
+[Lexgion(Python:utils.log_debug)]
     max_num_traces = 0
 
 # Two functions with same settings, disambiguated by filename
-[Lexgion(Python:solver_a.py:compute, Python:solver_b.py:compute)]: Python.tracing
+[Lexgion(Python:solver_a.py:compute, Python:solver_b.py:compute)]
     max_num_traces = 100
     tracing_rate   = 5
 ```
@@ -453,13 +497,11 @@ to a named or default lexgion config section:
 ### 3.1 Syntax
 
 ```ini
-[Lexgion(Python:funcname)] : Python.tracing : Python.thread(N-M)
+[Lexgion(Python:funcname)] : Python.thread(N-M)
     max_num_traces = K
 ```
 
-The `: Python.tracing` part is optional for events (a section starts from the
-domain's event switches either way), but the header has three positional
-parts, so keep it when a thread constraint follows. The `: Python.thread(N-M)`
+The `: Python.thread(N-M)` part
 restricts this config entry to Python threads whose `pysysmon_get_thread_id()`
 returns a value in the range `[N, M]`.
 
@@ -475,11 +517,11 @@ Thread IDs are assigned sequentially at first callback:
     max_num_traces = 0
 
 # Trace "worker" function only on threads 1 and 2 (max 8 traces each)
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(1-2)
+[Lexgion(Python:worker)] : Python.thread(1-2)
     max_num_traces = 8
 
 # Trace "main_work" function only on the main thread (thread 0)
-[Lexgion(Python:main_work)] : Python.tracing : Python.thread(0)
+[Lexgion(Python:main_work)] : Python.thread(0)
     max_num_traces = 5
 ```
 
@@ -488,7 +530,7 @@ Thread IDs are assigned sequentially at first callback:
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(3-4)
+[Lexgion(Python:worker)] : Python.thread(3-4)
     max_num_traces = 6
 ```
 
@@ -497,7 +539,7 @@ Thread IDs are assigned sequentially at first callback:
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(1-4)
+[Lexgion(Python:worker)] : Python.thread(1-4)
     max_num_traces = 5
 ```
 
@@ -521,12 +563,12 @@ Named lexgion config, thread filter, rate control, and auto-trigger all compose:
     max_num_traces = 0      # suppress all functions by default
 
 # Worker traced only on threads 1-2, max 7 each, auto-drop after
-[Lexgion(Python:worker)] : Python.tracing : Python.thread(1-2)
+[Lexgion(Python:worker)] : Python.thread(1-2)
     max_num_traces   = 7
     window_end_action = Python:MONITORING
 
 # Main thread work, limit 5 traces, then INTROSPECT
-[Lexgion(Python:main_work)] : Python.tracing : Python.thread(0)
+[Lexgion(Python:main_work)] : Python.thread(0)
     max_num_traces   = 5
     window_end_action = INTROSPECT:30:analyze.sh:TRACING
 ```

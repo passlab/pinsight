@@ -92,8 +92,8 @@ Configuration is organized from coarsest to finest:
 
 ### 4.3 Config File Features
 - **3-action model**: SET (merge), RESET (revert to defaults), REMOVE (delete config)
-- **Inheritance**: Lexgion sections can inherit events from domain defaults (`[Lexgion(0x400500)]: OpenMP.tracing, MPI.tracing`)
-- **Punit constraints**: Cross-domain punit filtering (`[OpenMP.thread(0-3)]: OpenMP.tracing: MPI.rank(0), CUDA.device(0)`)
+- **Inheritance**: implicit, nothing to write in the header: a Lexgion section starts from `[Lexgion(Domain).default]` when the file has one, otherwise from `[Domain.tracing]` and `[Lexgion.default]`
+- **Punit constraints**: Cross-domain punit filtering (`[OpenMP.thread(0-3)] : MPI.rank(0), CUDA.device(0)`)
 - **Multi-address lexgions**: `[Lexgion(0x400500, 0x400600, 0x400700)]`
 - **Wildcard removal**: `[REMOVE OpenMP.thread(*)]`
 

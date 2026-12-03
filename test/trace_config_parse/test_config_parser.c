@@ -367,7 +367,7 @@ void test_parsing() {
   // Let's inject a new test config
   FILE *fp2 = fopen("trace_config.txt", "a");
   if (fp2) {
-    fprintf(fp2, "\n[OpenMP.thread(0, 2-3, 5)]: OpenMP.tracing\n");
+    fprintf(fp2, "\n[OpenMP.thread(0, 2-3, 5)]\n");
     fclose(fp2);
   }
 
@@ -441,7 +441,7 @@ void test_parsing() {
   // OpenMP.tracing being defined in file
   FILE *bad_fp = fopen("implicit_inh_config.txt", "w");
   if (bad_fp) {
-    fprintf(bad_fp, "[Lexgion(0x999999)]: OpenMP.tracing\n");
+    fprintf(bad_fp, "[Lexgion(0x999999)]\n");
     // No [OpenMP.tracing] section
     fclose(bad_fp);
   }
@@ -608,9 +608,9 @@ void setup_and_test_env() {
   // Test Multiple Punit Target parsing
   printf("\n--- Test: Multiple Punit Target ---\n");
   FILE *fp_multi = fopen("multi_punit.txt", "w");
-  // [SET OpenMP.team(0-1), OpenMP.thread(2-3)]: OpenMP.tracing
+  // [SET OpenMP.team(0-1), OpenMP.thread(2-3)]
   fprintf(fp_multi,
-          "[SET OpenMP.team(0-1), OpenMP.thread(2-3)]: OpenMP.tracing\n");
+          "[SET OpenMP.team(0-1), OpenMP.thread(2-3)]\n");
   fclose(fp_multi);
 
   parse_config_file("multi_punit.txt");
@@ -662,7 +662,7 @@ void setup_and_test_env() {
   FILE *fp_multi_repl = fopen("multi_punit_replace.txt", "w");
   // Change thread_begin to OFF (it was ON by default/SET)
   fprintf(fp_multi_repl,
-          "[SET OpenMP.team(0-1), OpenMP.thread(2-3)]: OpenMP.tracing\n");
+          "[SET OpenMP.team(0-1), OpenMP.thread(2-3)]\n");
   fprintf(fp_multi_repl, "    omp_thread_begin = off\n");
   fclose(fp_multi_repl);
 
@@ -743,7 +743,7 @@ void test_reload() {
 
   // 2. SET: Add a punit config
   fp = fopen("reload_config_add.txt", "w");
-  fprintf(fp, "[SET OpenMP.thread(0-1)] : OpenMP.tracing\n");
+  fprintf(fp, "[SET OpenMP.thread(0-1)]\n");
   fprintf(fp, "    OpenMP.omp_task_create = on\n");
   fclose(fp);
 
@@ -938,34 +938,39 @@ void test_actions_and_features() {
   }
 
   // ========================================================
-  // Test 2: Inheritance on Lexgion.default (domain events)
+  // Test 2: the removed inheritance field is ignored (with a warning)
   // ========================================================
-  printf("\n  -- Test 2: Inheritance on Lexgion.default --\n");
+  printf("\n  -- Test 2: removed inheritance field is ignored --\n");
   {
-    // First reset Lexgion.default to clear domain events
     FILE *fp = fopen("test_inh_lg_default.txt", "w");
     fprintf(fp, "[RESET Lexgion.default]\n");
-    fprintf(fp, "[Lexgion.default]: OpenMP.tracing\n");
+    fprintf(fp, "[Lexgion.default] : OpenMP.tracing\n"); /* old form */
     fprintf(fp, "    tracing_rate = 5\n");
+    /* event keys are not accepted in [Lexgion.default] */
+    fprintf(fp, "    OpenMP.omp_thread_begin = off\n");
+    fprintf(fp, "[Lexgion(0xB10E02)] : OpenMP.tracing : OpenMP.thread(1)\n");
     fclose(fp);
     parse_config_file("test_inh_lg_default.txt");
 
-    unsigned long expected_events = domain_trace_config[omp_idx].events;
-    unsigned long actual_events =
-        lexgion_default_trace_config->domain_events[omp_idx].events;
     int events_set = lexgion_default_trace_config->domain_events[omp_idx].set;
-
-    if (events_set && actual_events == expected_events &&
-        lexgion_default_trace_config->tracing_rate == 5) {
-      printf("[PASS] T2: Lexgion.default inherited OpenMP domain events (%lx) "
-             "and rate=5\n",
-             actual_events);
+    if (!events_set && lexgion_default_trace_config->tracing_rate == 5) {
+      printf("[PASS] T2a: ': OpenMP.tracing' and an event key ignored on "
+             "Lexgion.default (no event switches), rate key parsed (rate=5)\n");
     } else {
-      printf("[FAIL] T2: Inheritance: set=%d, events=%lx (expected %lx), "
-             "rate=%d (expected 5)\n",
-             events_set, actual_events, expected_events,
-             lexgion_default_trace_config->tracing_rate);
+      printf("[FAIL] T2a: set=%d (expected 0), rate=%d (expected 5)\n",
+             events_set, lexgion_default_trace_config->tracing_rate);
     }
+    lexgion_trace_config_t *l2 = NULL;
+    for (int i = 0; i < num_lexgion_trace_configs; i++)
+      if (lexgion_trace_config[i].codeptr == (void *)0xB10E02)
+        l2 = &lexgion_trace_config[i];
+    if (l2 && l2->domain_punit_set_set &&
+        l2->domain_events[omp_idx].events == domain_trace_config[omp_idx].events)
+      printf("[PASS] T2b: old three-field header: punit set kept, events "
+             "from the domain\n");
+    else
+      printf("[FAIL] T2b: found=%d punit_set=%d\n", l2 != NULL,
+             l2 ? l2->domain_punit_set_set : -1);
     unlink("test_inh_lg_default.txt");
   }
 
@@ -1310,17 +1315,21 @@ void test_actions_and_features() {
     FILE *fp = fopen("test_snapshot.txt", "w");
     // Set OpenMP.tracing with specific events
     fprintf(fp, "[RESET OpenMP.tracing]\n"); // Restore install defaults
+    fprintf(fp, "[RESET Lexgion.default]\n"); // no event override left over
     // Create Lexgion that inherits OpenMP.tracing
-    fprintf(fp, "[Lexgion(0xCC0001)]: OpenMP.tracing\n");
+    fprintf(fp, "[Lexgion(0xCC0001)]\n");
     fprintf(fp, "    max_num_traces = 10\n");
     // NOW modify OpenMP.tracing (turn off an event)
     fprintf(fp, "[OpenMP.tracing]\n");
     fprintf(fp, "    omp_thread_begin = off\n");
     fprintf(fp, "    omp_thread_end = off\n");
     // Create ANOTHER Lexgion after the change
-    fprintf(fp, "[Lexgion(0xCC0002)]: OpenMP.tracing\n");
+    fprintf(fp, "[Lexgion(0xCC0002)]\n");
     fprintf(fp, "    max_num_traces = 20\n");
     fclose(fp);
+    /* what pinsight_load_config() does before each parse: no
+     * [Lexgion(OpenMP).default] left over from an earlier test file */
+    lexgion_domain_default_trace_config[omp_idx].codeptr = NULL;
     parse_config_file("test_snapshot.txt");
 
     unsigned long events_0xCC0001 = 0, events_0xCC0002 = 0;
@@ -2506,6 +2515,90 @@ void test_python_config() {
       printf("[FAIL] PY10c: 'bar' max=%d rate=%d\n",
              lbar->max_num_traces, lbar->tracing_rate);
     num_lexgion_trace_configs = saved_n;
+    remove("test_py.txt");
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* PY10i: implicit inheritance from [Lexgion(Python).default]          */
+  /*   named section: events and rate keys; address section: events only */
+  /* ------------------------------------------------------------------ */
+  printf("\n  -- PY10i: Lexgion sections start from [Lexgion(Python).default] --\n");
+  {
+    int saved_n = num_lexgion_trace_configs;
+    unsigned long saved_ev = domain_trace_config[py_idx].events;
+    lexgion_trace_config_t saved_dd = lexgion_domain_default_trace_config[py_idx];
+    unsigned long c_bit = 1UL << PYSYSMON_EVENT_C_FUNC;
+    unsigned long f_bit = 1UL << PYSYSMON_EVENT_PY_FUNC;
+    /* what pinsight_load_config() does before each parse */
+    lexgion_domain_default_trace_config[py_idx].codeptr = NULL;
+
+    FILE *fp = fopen("test_py.txt", "w");
+    fprintf(fp, "[Python.tracing]\n");
+    fprintf(fp, "    pysysmon_py_func = on\n");
+    fprintf(fp, "    pysysmon_c_func = on\n");
+    fprintf(fp, "[Lexgion(Python:inh_before)]\n"); /* before the default */
+    fprintf(fp, "[Lexgion(Python).default]\n");
+    fprintf(fp, "    max_num_traces = 100\n");
+    fprintf(fp, "    tracing_rate = 10\n");
+    fprintf(fp, "    pysysmon_c_func = off\n");
+    fprintf(fp, "[Lexgion(Python:inh_a)]\n");
+    fprintf(fp, "[Lexgion(Python:inh_b)]\n");
+    fprintf(fp, "    max_num_traces = 5\n");
+    fprintf(fp, "    pysysmon_c_func = on\n");
+    fprintf(fp, "[Lexgion(0xB10E01)]\n");
+    fclose(fp);
+    parse_config_file("test_py.txt");
+
+    lexgion_trace_config_t *la = find_named_lexgion_config("inh_a", py_idx, NULL);
+    lexgion_trace_config_t *lb = find_named_lexgion_config("inh_b", py_idx, NULL);
+    lexgion_trace_config_t *l0 =
+        find_named_lexgion_config("inh_before", py_idx, NULL);
+    lexgion_trace_config_t *ladr = NULL;
+    for (int i = 0; i < num_lexgion_trace_configs; i++)
+      if (lexgion_trace_config[i].codeptr == (void *)0xB10E01)
+        ladr = &lexgion_trace_config[i];
+
+    if (la && la->max_num_traces == 100 && la->tracing_rate == 10)
+      printf("[PASS] PY10i-a: named section takes the rate keys\n");
+    else
+      printf("[FAIL] PY10i-a: max=%d rate=%d\n", la ? (int)la->max_num_traces : -1,
+             la ? (int)la->tracing_rate : -1);
+    if (la && !(la->domain_events[py_idx].events & c_bit) &&
+        (la->domain_events[py_idx].events & f_bit))
+      printf("[PASS] PY10i-b: named section takes the events (c_func off)\n");
+    else
+      printf("[FAIL] PY10i-b: events=%lx\n",
+             la ? la->domain_events[py_idx].events : 0UL);
+    if (lb && lb->max_num_traces == 5 && lb->tracing_rate == 10 &&
+        (lb->domain_events[py_idx].events & c_bit))
+      printf("[PASS] PY10i-c: own keys override (max=5, c_func on), rest kept\n");
+    else
+      printf("[FAIL] PY10i-c: max=%d rate=%d events=%lx\n",
+             lb ? (int)lb->max_num_traces : -1, lb ? (int)lb->tracing_rate : -1,
+             lb ? lb->domain_events[py_idx].events : 0UL);
+    if (ladr && !(ladr->domain_events[py_idx].events & c_bit))
+      printf("[PASS] PY10i-d: address section takes the events\n");
+    else
+      printf("[FAIL] PY10i-d: events=%lx\n",
+             ladr ? ladr->domain_events[py_idx].events : 0UL);
+    if (ladr && ladr->max_num_traces == lexgion_default_trace_config->max_num_traces &&
+        ladr->tracing_rate == lexgion_default_trace_config->tracing_rate)
+      printf("[PASS] PY10i-e: address section keeps [Lexgion.default] rate keys\n");
+    else
+      printf("[FAIL] PY10i-e: max=%d rate=%d\n",
+             ladr ? (int)ladr->max_num_traces : -1,
+             ladr ? (int)ladr->tracing_rate : -1);
+    if (l0 && l0->max_num_traces == lexgion_default_trace_config->max_num_traces &&
+        (l0->domain_events[py_idx].events & c_bit))
+      printf("[PASS] PY10i-f: a section before the default starts from the domain\n");
+    else
+      printf("[FAIL] PY10i-f: max=%d events=%lx\n",
+             l0 ? (int)l0->max_num_traces : -1,
+             l0 ? l0->domain_events[py_idx].events : 0UL);
+
+    num_lexgion_trace_configs = saved_n;
+    domain_trace_config[py_idx].events = saved_ev;
+    lexgion_domain_default_trace_config[py_idx] = saved_dd;
     remove("test_py.txt");
   }
 
