@@ -29,6 +29,9 @@ void exit_pinsight_func() __attribute__((destructor(200)));
 unsigned int pid;
 char hostname[48];
 
+#ifdef PINSIGHT_OPENMP
+extern void pinsight_openmp_finalize(void);
+#endif
 #ifdef PINSIGHT_CUDA
 extern void LTTNG_CUPTI_Init(void);
 extern void LTTNG_CUPTI_Fini(void);
@@ -103,6 +106,11 @@ void enter_pinsight_func() {
 
 void exit_pinsight_func() {
   // printf("exiting pinsight at host: %s by process: %d\n", hostname, pid);
+#ifdef PINSIGHT_OPENMP
+  /* Let the OpenMP runtime deliver its end-of-run events while the tracepoint
+   * providers are still registered (see pinsight_openmp_finalize). */
+  pinsight_openmp_finalize();
+#endif
   /* Final manifest burst precedes the app-end marker (mirrors init order). */
   pinsight_manifest_emit("fini");
   lttng_ust_tracepoint(pinsight_enter_exit_lttng_ust, exit_pinsight);

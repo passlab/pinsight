@@ -633,12 +633,13 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
       /* MONITOR mode: skip config resolution + rate decision.
        * Only lexgion_begin above (LRU + count) runs. */
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index)) {
-        lexgion_set_top_trace_bit_domain_event(lgp, CUDA_domain_index,
-                                               CUDA_EVENT_KERNEL_LAUNCH);
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) &&
+          lexgion_trace_decision_domain_event(lgp, CUDA_domain_index, CUDA_EVENT_KERNEL_LAUNCH)) {
+        record->trace_bit = 1; /* the end reads it from this instance */
+        lexgion_trace_commit(lgp);
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && record->trace_bit) {
         cudaStream_t stream;
         dim3 grid, block;
 #if CUDART_VERSION >= 11060
@@ -680,8 +681,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
                              kernelName, &ctxStreamId, &dim);
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
-      lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      unsigned int traced = 0; /* this instance's decision */
+      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         uint64_t timeStamp = cuda_fast_timestamp();
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaKernelLaunch_end,
                              devId, correlationId, timeStamp, codeptr,
@@ -715,12 +717,13 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         lgp->config_change_counter = (unsigned int)-1;
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index)) {
-        lexgion_set_top_trace_bit_domain_event(lgp, CUDA_domain_index,
-                                               event_id);
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) &&
+          lexgion_trace_decision_domain_event(lgp, CUDA_domain_index, event_id)) {
+        record->trace_bit = 1; /* the end reads it from this instance */
+        lexgion_trace_commit(lgp);
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && record->trace_bit) {
         const char *funName = cbInfo->functionName;
         void *dst = funcParams->dst;
         const void *src = funcParams->src;
@@ -734,8 +737,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
                              src, count, kind);
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
-      lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      unsigned int traced = 0; /* this instance's decision */
+      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         const char *funName = cbInfo->functionName;
         uint64_t timeStamp = cuda_fast_timestamp();
@@ -770,12 +774,13 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         lgp->config_change_counter = (unsigned int)-1;
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index)) {
-        lexgion_set_top_trace_bit_domain_event(lgp, CUDA_domain_index,
-                                               event_id);
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) &&
+          lexgion_trace_decision_domain_event(lgp, CUDA_domain_index, event_id)) {
+        record->trace_bit = 1; /* the end reads it from this instance */
+        lexgion_trace_commit(lgp);
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && record->trace_bit) {
         const char *funName = cbInfo->functionName;
         void *dst = p->dst;
         const void *src = p->src;
@@ -796,8 +801,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
                              dst, src, count, kind, &ctxStreamId);
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
-      lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      unsigned int traced = 0; /* this instance's decision */
+      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         const char *funName = cbInfo->functionName;
         uint64_t timeStamp = cuda_fast_timestamp();
@@ -832,12 +838,13 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         lgp->config_change_counter = (unsigned int)-1;
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index)) {
-        lexgion_set_top_trace_bit_domain_event(lgp, CUDA_domain_index,
-                                               CUDA_EVENT_MALLOC);
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) &&
+          lexgion_trace_decision_domain_event(lgp, CUDA_domain_index, CUDA_EVENT_MALLOC)) {
+        record->trace_bit = 1; /* the end reads it from this instance */
+        lexgion_trace_commit(lgp);
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && record->trace_bit) {
         size_t size = p->size;
         uint64_t timeStamp = cuda_fast_timestamp();
 #ifdef PINSIGHT_BACKTRACE
@@ -847,8 +854,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
                              correlationId, timeStamp, codeptr, funName, size);
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
-      lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      unsigned int traced = 0; /* this instance's decision */
+      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         /* At EXIT the device address has been written into *devPtr */
         void *dev_ptr = p->devPtr ? *(p->devPtr) : NULL;
         int return_val = *((int *)cbInfo->functionReturnValue);
@@ -883,12 +891,13 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         lgp->config_change_counter = (unsigned int)-1;
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index)) {
-        lexgion_set_top_trace_bit_domain_event(lgp, CUDA_domain_index,
-                                               CUDA_EVENT_FREE);
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) &&
+          lexgion_trace_decision_domain_event(lgp, CUDA_domain_index, CUDA_EVENT_FREE)) {
+        record->trace_bit = 1; /* the end reads it from this instance */
+        lexgion_trace_commit(lgp);
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && record->trace_bit) {
         void *dev_ptr = p->devPtr;
         uint64_t timeStamp = cuda_fast_timestamp();
 #ifdef PINSIGHT_BACKTRACE
@@ -899,8 +908,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
                              dev_ptr);
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
-      lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      unsigned int traced = 0; /* this instance's decision */
+      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         uint64_t timeStamp = cuda_fast_timestamp();
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaFree_end, devId,
@@ -932,12 +942,13 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         lgp->config_change_counter = (unsigned int)-1;
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index)) {
-        lexgion_set_top_trace_bit_domain_event(lgp, CUDA_domain_index,
-                                               CUDA_EVENT_DEVICE_SYNCHRONIZE);
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) &&
+          lexgion_trace_decision_domain_event(lgp, CUDA_domain_index, CUDA_EVENT_DEVICE_SYNCHRONIZE)) {
+        record->trace_bit = 1; /* the end reads it from this instance */
+        lexgion_trace_commit(lgp);
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && record->trace_bit) {
         uint64_t timeStamp = cuda_fast_timestamp();
 #ifdef PINSIGHT_BACKTRACE
         retrieve_backtrace();
@@ -946,8 +957,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
                              devId, correlationId, timeStamp, codeptr, funName);
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
-      lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      unsigned int traced = 0; /* this instance's decision */
+      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         uint64_t timeStamp = cuda_fast_timestamp();
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaDeviceSync_end,
@@ -989,12 +1001,13 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         lgp->config_change_counter = (unsigned int)-1;
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index)) {
-        lexgion_set_top_trace_bit_domain_event(lgp, CUDA_domain_index,
-                                               CUDA_EVENT_STREAM_SYNCHRONIZE);
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) &&
+          lexgion_trace_decision_domain_event(lgp, CUDA_domain_index, CUDA_EVENT_STREAM_SYNCHRONIZE)) {
+        record->trace_bit = 1; /* the end reads it from this instance */
+        lexgion_trace_commit(lgp);
       }
 
-      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      if (PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && record->trace_bit) {
         uint64_t timeStamp = cuda_fast_timestamp();
 #ifdef PINSIGHT_BACKTRACE
         retrieve_backtrace();
@@ -1004,8 +1017,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
                              &ctxStreamId);
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
-      lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && lgp->trace_bit) {
+      unsigned int traced = 0; /* this instance's decision */
+      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         uint64_t timeStamp = cuda_fast_timestamp();
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaStreamSync_end,

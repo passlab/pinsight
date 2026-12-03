@@ -82,7 +82,7 @@ void pinsight_fire_window_end(lexgion_trace_config_t *tc) {
  * This is NOT called per traced invocation. It runs only at a region's CAP EDGE
  * — the single call to lexgion_post_trace_update() where trace_counter first
  * reaches max_num_traces — because once trace_counter >= max the lexgion's
- * trace_bit goes 0 (set_top_trace_bit, pinsight.c) so the region stops tracing
+ * decision is 0 (lexgion_trace_decision_*, pinsight.c) so the region stops tracing
  * and stops calling post_trace_update until a cyclic generation reset. Hence the
  * scan fires exactly once per finite-cap region per window: O(N) per scan, O(N^2)
  * per window total (N = finite-cap lexgions this thread has seen, bounded by
@@ -261,7 +261,7 @@ lexgion_t *lexgion_enter(int class, int type, const void *codeptr_ra) {
     lgp->trace_counter = 0;
     lgp->num_exes_after_last_trace = 0;
     lgp->trace_config =
-        NULL; /* resolved lazily by lexgion_set_top_trace_bit_domain_event */
+        NULL; /* resolved lazily by lexgion_trace_decision_domain_event */
     lgp->config_change_counter =
         -1; /* force mismatch to trigger config resolution */
     lgp->name_resolved_gen =
@@ -359,16 +359,18 @@ lexgion_record_t *top_lexgion_type(int class, int type) {
 lexgion_record_t *top_lexgion() { return pinsight_thread_data.current_record; }
 
 /**
- * Set the trace bit for a lexgion based on domain and event, with 4-level
- * config resolution:
+ * Decide whether the instance of a lexgion that is beginning is traced for the
+ * given domain event, with 4-level config resolution:
  *   1. Search lexgion_trace_config by lgp->codeptr_ra
  *   2. Search lexgion_trace_config by lgp->name (named lexgion)
  *   3. Fall back to lexgion_domain_default_trace_config[domain]
  *   4. Fall back to lexgion_default_trace_config
- * @return 1 if the lexgion should be traced, 0 otherwise
+ * The caller stores the result in the instance's record (record->trace_bit)
+ * and, if it is 1, calls lexgion_trace_commit().
+ * @return 1 if the instance should be traced, 0 otherwise
  */
-int lexgion_set_top_trace_bit_domain_event(lexgion_t *lgp, int domain,
-                                           int event) {
+int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
+                                        int event) {
 
   /* SIGUSR1 config reload is deferred to the sequential post-join point
    * in on_ompt_callback_parallel_end, next to mode_change_requested.
@@ -440,21 +442,18 @@ int lexgion_set_top_trace_bit_domain_event(lexgion_t *lgp, int domain,
    * [Domain.tracing] is off for every lexgion, even one whose section turns
    * it on. */
   if (!((domain_trace_config[domain].events >> event) & 1)) {
-    lgp->trace_bit = 0;
     return 0;
   }
 
   /* Check whether the current domain event is enabled for this lexgion */
   if (trace_config->domain_events[domain].set &&
       !((trace_config->domain_events[domain].events >> event) & 1)) {
-    lgp->trace_bit = 0;
     return 0;
   }
 
   /* Check whether the punit set is enabled for tracing */
   if (trace_config->domain_punit_set_set) {
     if (!domain_punit_set_match(trace_config->domain_punits)) {
-      lgp->trace_bit = 0;
       return 0;
     }
   }
@@ -472,13 +471,11 @@ int lexgion_set_top_trace_bit_domain_event(lexgion_t *lgp, int domain,
     }
   }
 
-  /* Compute the rate-based trace bit */
-  lgp->trace_bit =
-      (trace_config->trace_starts_at <= (lgp->counter - 1) &&
-       ((trace_config->max_num_traces == -1) ||
-        (lgp->trace_counter < trace_config->max_num_traces)) &&
-       (lgp->num_exes_after_last_trace >= trace_config->tracing_rate));
-  return lgp->trace_bit;
+  /* The rate-based decision */
+  return (trace_config->trace_starts_at <= (lgp->counter - 1) &&
+          ((trace_config->max_num_traces == -1) ||
+           (lgp->trace_counter < trace_config->max_num_traces)) &&
+          (lgp->num_exes_after_last_trace >= trace_config->tracing_rate));
 }
 
 /**
@@ -544,14 +541,16 @@ lexgion_trace_config_t *lexgion_set_trace_config(lexgion_t *lgp, int domain) {
 }
 
 /**
- * Set the trace bit for a lexgion based on the rate configuration.
- * @return 1 if the event should be traced, 0 otherwise
+ * Decide from the rate configuration alone (lgp->trace_config must be set)
+ * whether the instance of a lexgion that is beginning is traced. The caller
+ * stores the result in the instance's record and commits it, as above.
+ * @return 1 if the instance should be traced, 0 otherwise
  */
-int lexgion_set_rate_trace_bit(lexgion_t *lgp) {
+int lexgion_trace_decision_rate(lexgion_t *lgp) {
   lexgion_trace_config_t *trace_config = lgp->trace_config;
 
   /* INTROSPECT cycling: reset trace_counter when the control thread has
-   * advanced the generation (same logic as lexgion_set_top_trace_bit_domain_event).
+   * advanced the generation (same logic as lexgion_trace_decision_domain_event).
    * Required for OpenMP/MPI domains that go through this function. */
   if (trace_config->max_num_traces != (unsigned int)-1) {
     unsigned int cur_gen = trace_config->end_action.generation;
@@ -561,12 +560,10 @@ int lexgion_set_rate_trace_bit(lexgion_t *lgp) {
     }
   }
 
-  lgp->trace_bit =
-      (trace_config->trace_starts_at <= (lgp->counter - 1) &&
-       ((trace_config->max_num_traces == -1) ||
-        (lgp->trace_counter < trace_config->max_num_traces)) &&
-       (lgp->num_exes_after_last_trace >= trace_config->tracing_rate));
-  return lgp->trace_bit;
+  return (trace_config->trace_starts_at <= (lgp->counter - 1) &&
+          ((trace_config->max_num_traces == -1) ||
+           (lgp->trace_counter < trace_config->max_num_traces)) &&
+          (lgp->num_exes_after_last_trace >= trace_config->tracing_rate));
 }
 
 /**

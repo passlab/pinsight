@@ -17,7 +17,7 @@
  *   - pinsight_check_pause()  for INTROSPECT cooperative pause
  *   - DOMAIN_TRACE_ACTIVE() for 4-mode domain check
  *   - lexgion_begin / lexgion_end_match_bit for the lexgion table + stack
- *   - lexgion_set_top_trace_bit_domain_event() for rate control
+ *   - lexgion_trace_decision_domain_event() for rate control
  *   - lexgion_post_trace_update() for auto-trigger mode changes
  *
  * Naming convention follows: ompt_callback.c, cupti_callback.c, pmpi_mpi.c
@@ -471,16 +471,19 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
    * traced. If function records are switched off but C-call records are on,
    * decide on the C-call switch instead, so C calls inside this function are
    * still traced (same punit filter and rate control). */
-  if (!lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
-                                              PYSYSMON_EVENT_PY_FUNC) &&
-      record != NULL && !pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC) &&
+  int traced = lexgion_trace_decision_domain_event(lgp, Python_domain_index,
+                                                   PYSYSMON_EVENT_PY_FUNC);
+  if (!traced && record != NULL &&
+      !pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC) &&
       pysysmon_event_on(lgp, PYSYSMON_EVENT_C_FUNC)) {
-    lexgion_set_top_trace_bit_domain_event(lgp, Python_domain_index,
-                                           PYSYSMON_EVENT_C_FUNC);
+    traced = lexgion_trace_decision_domain_event(lgp, Python_domain_index,
+                                                 PYSYSMON_EVENT_C_FUNC);
   }
-  /* Keep the decision with this instance: lgp->trace_bit is overwritten by a
-   * nested call of the same function before this one returns. */
-  int traced = (int)lgp->trace_bit;
+  /* The decision stays with this instance (its stack record), and the rate
+   * counters move now, so a nested call of the same function that begins
+   * before this one returns is decided on its own. */
+  if (traced)
+    lexgion_trace_commit(lgp);
   int emit = traced && pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC);
   if (record != NULL)
     record->trace_bit = (unsigned int)traced;

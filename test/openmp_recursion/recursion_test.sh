@@ -1,0 +1,65 @@
+#!/bin/bash
+# Rate control and begin/end balance when a parallel region nests in itself on
+# one thread (recursion), plus the end-of-run records of the OpenMP runtime.
+#
+# omp_recur.c: descend(4) called 30 times; every level opens the same parallel
+# region with 2 threads and thread 0 recurses. The compiler gives the region
+# two return addresses: one for the call from main (30 instances) and one for
+# the recursive calls (90 instances).
+#
+# Checks:
+#   R1  no limit: 120 regions (+1 initial region), every begin has its end,
+#       every thread has thread_begin and thread_end
+#   R2  max_num_traces = 10 on the recursive region: exactly 10 of its 90
+#       instances traced (not 10 + nesting depth), all pairs balanced
+#   R3  tracing_rate = 3 on the recursive region: exactly 30 of 90
+#
+# Usage: ./recursion_test.sh   (env: PINSIGHT_LIB, CLANG)
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
+PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
+CLANG=${CLANG:-clang}
+BT=$(command -v babeltrace2 || command -v babeltrace)
+[ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_OPENMP=TRUE)"; exit 1; }
+W=$(mktemp -d); trap 'lttng destroy omprec >/dev/null 2>&1; rm -rf "$W"' EXIT
+$CLANG -fopenmp -g -O1 -o "$W/omp_recur" "$HERE/omp_recur.c" || { echo "compile failed"; exit 1; }
+PASS=0; FAIL=0
+ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
+run() { # $1 = config file; trace text goes to $W/t.txt
+  rm -rf "$W/tr"; lttng destroy omprec >/dev/null 2>&1
+  lttng create omprec --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=4M >/dev/null &&
+    lttng enable-event -u -c ch 'ompt_pinsight_lttng_ust:*' >/dev/null && lttng start >/dev/null
+  # setarch -R: fixed load address, so the region's address can go in a config
+  PINSIGHT_CONFIG_FILE="$1" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" setarch -R "$W/omp_recur" >/dev/null 2>"$W/err"
+  lttng destroy omprec >/dev/null
+  "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"
+}
+n() { grep -c "ompt_pinsight_lttng_ust:$1:" "$W/t.txt"; }
+unbalanced() { # number of event kinds whose begin and end counts differ
+  sed -E 's/.*lttng_ust:([A-Za-z_0-9]+):.*/\1/' "$W/t.txt" | sort | uniq -c |
+    awk '{b[$2]=$1} END{bad=0; for(k in b) if(k ~ /_begin$/){e=k; sub(/_begin$/,"_end",e); if(b[e]!=b[k]) bad++} print bad}'
+}
+printf '[OpenMP.tracing]\n    trace_mode = TRACING\n' > "$W/all.cfg"
+echo "== R1: no limit =="
+run "$W/all.cfg"
+ok "parallel_begin" "$(n parallel_begin)" 121
+ok "begin/end kinds that differ" "$(unbalanced)" 0
+ok "thread_end == thread_begin" "$(n thread_end)" "$(n thread_begin)"
+# the recursive region = the parallel_codeptr with the most parallel_begin records
+CP=$(grep "parallel_begin:" "$W/t.txt" | grep -o "parallel_codeptr = 0x[0-9A-F]*" | sort | uniq -c | sort -rn | head -1 | awk '{print $4}')
+rec() { grep "parallel_$1:" "$W/t.txt" | grep -c "parallel_codeptr = $CP,"; }
+ok "recursive region instances" "$(rec begin)" 90
+echo "== R2: max_num_traces = 10 on the recursive region =="
+printf '[OpenMP.tracing]\n    trace_mode = TRACING\n[Lexgion(%s)]\n    max_num_traces = 10\n' "$CP" > "$W/max.cfg"
+run "$W/max.cfg"
+ok "recursive region traced" "$(rec begin)" 10
+ok "its ends" "$(rec end)" 10
+ok "begin/end kinds that differ" "$(unbalanced)" 0
+echo "== R3: tracing_rate = 3 on the recursive region =="
+printf '[OpenMP.tracing]\n    trace_mode = TRACING\n[Lexgion(%s)]\n    tracing_rate = 3\n' "$CP" > "$W/rate.cfg"
+run "$W/rate.cfg"
+ok "recursive region traced" "$(rec begin)" 30
+ok "its ends" "$(rec end)" 30
+ok "begin/end kinds that differ" "$(unbalanced)" 0
+echo; [ $FAIL -eq 0 ] && echo "ALL PASS ($PASS)" || echo "$FAIL FAILED, $PASS passed"
+exit $FAIL

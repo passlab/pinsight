@@ -120,7 +120,8 @@ typedef struct lexgion {
   lexgion_trace_config_t *trace_config;
   unsigned int config_change_counter; /* change counter when trace_config
                                                was resolved */
-  unsigned int trace_bit; // bit to indicate whether to trace or not
+  /* There is no trace bit here: the decision whether an execution is traced
+   * belongs to that execution, lexgion_record_t.trace_bit. */
 
   /* Runtime-resolved name for named lexgion config matching.
    * Set by domain callbacks on first encounter (or after each reload).
@@ -145,12 +146,14 @@ typedef struct lexgion_record_t {
   lexgion_t *lgp;
   unsigned int record_id; /* the record_id is the counter of lgp when an lexgion
                            * instance is created and pushed to the stack */
-  unsigned int trace_bit; /* trace decision of THIS instance (0 at push).
-                           * lgp->trace_bit is per lexgion and is overwritten
-                           * by a nested instance of the same lexgion
-                           * (recursion), so a domain whose regions can nest in
-                           * themselves keeps its decision here. Used by the
-                           * Python domain. */
+  unsigned int trace_bit; /* trace decision of THIS instance: 0 at push, set
+                           * by the domain when the instance begins and read
+                           * by every later event of the instance, including
+                           * its end. Kept per instance, not per lexgion,
+                           * because a lexgion can be open more than once on a
+                           * thread (recursion), and because threads of an
+                           * OpenMP team emit events of an instance after the
+                           * lexgion has started its next one. */
   struct lexgion_record_t *parent; /* link to enclosing record (parent in the
                                     * runtime stack) */
 } lexgion_record_t;
@@ -225,24 +228,40 @@ extern __thread pinsight_thread_data_t pinsight_thread_data;
 #define recent_lexgion()                                                       \
   (pinsight_thread_data.lexgions[pinsight_thread_data.lexgion_recent])
 
-static inline int get_trace_bit() {
-  return pinsight_thread_data.current_record->lgp->trace_bit;
-}
-
 // Forward declaration for auto-trigger (defined in pinsight.c)
 extern void pinsight_fire_window_end(lexgion_trace_config_t *tc);
 /* 'all' count-policy gate: 1 iff every finite-cap lexgion THIS THREAD has seen
  * has capped (defined in pinsight.c). */
 extern int pinsight_all_seen_lexgions_capped(void);
 
-static inline void lexgion_post_trace_update(lexgion_t *lgp) {
+/**
+ * Rate control has three steps per traced instance of a lexgion:
+ *   1. decide, when the instance begins: lexgion_trace_decision_rate() or
+ *      lexgion_trace_decision_domain_event(). Advances no counter (it only
+ *      restarts trace_counter when a new cyclic window has begun).
+ *   2. commit, right after a positive decision: lexgion_trace_commit() counts
+ *      the instance against max_num_traces and restarts the tracing_rate
+ *      interval.
+ *   3. lexgion_post_trace_update(), when the instance ends: fires the window
+ *      end action if the lexgion has reached max_num_traces.
+ * The counters move at the BEGIN of the instance so that instances which
+ * begin before an earlier one has ended (recursion) are rate-limited too.
+ * When they moved at the end, a recursive descent with tracing_rate = 3
+ * traced 601 of 605 calls and max_num_traces was overshot by the depth.
+ * A domain that deliberately does not rate-limit some instances (OpenMP:
+ * nested parallel regions without their own config, work constructs that
+ * borrow the parallel region's lexgion) skips steps 2 and 3 for them.
+ */
+static inline void lexgion_trace_commit(lexgion_t *lgp) {
   lgp->trace_counter++;
   if (lgp->trace_counter == 1) {
     lgp->first_trace_num = lgp->counter - 1;
   }
   lgp->num_exes_after_last_trace = 0;
   lgp->last_trace_num = lgp->counter - 1;
+}
 
+static inline void lexgion_post_trace_update(lexgion_t *lgp) {
   // Auto-trigger: fire mode changes when max_num_traces is reached
   lexgion_trace_config_t *tc = lgp->trace_config;
   if (tc && tc->max_num_traces != (unsigned int)-1) {
@@ -261,7 +280,7 @@ static inline void lexgion_post_trace_update(lexgion_t *lgp) {
       /* Do NOT reset trace_counter here. Keeping it at max_num_traces
        * permanently stops tracing when there is no window_end_action.
        * For INTROSPECT cycling, the counter is reset via the generation
-       * check in lexgion_set_top_trace_bit_domain_event when the
+       * check in lexgion_trace_decision_domain_event when the
        * control thread advances end_action.generation after each cycle. */
     }
   }
@@ -299,12 +318,12 @@ extern lexgion_record_t *top_lexgion_type(int class, int type);
 extern lexgion_record_t *lexgion_begin(int class, int type,
                                        const void *codeptr_ra);
 extern lexgion_t *lexgion_end(unsigned int *record_id);
-extern int lexgion_set_top_trace_bit_domain_event(lexgion_t *lgp, int domain,
-                                                  int event);
+extern int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
+                                               int event);
 
 // implemented in pinsight.c
 extern lexgion_trace_config_t *lexgion_set_trace_config(lexgion_t *lgp, int domain);
-extern int lexgion_set_rate_trace_bit(lexgion_t *lgp);
+extern int lexgion_trace_decision_rate(lexgion_t *lgp);
 extern int lexgion_check_event_enabled(lexgion_t *lgp, int domain, int event);
 
 // implemented in lexgion_trace_cnofig.c

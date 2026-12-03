@@ -99,7 +99,7 @@ domain_trace_config_t *MPI_trace_config;
  * Values MUST equal the native_id of the same event in trace_domain_MPI.h:
  * the MPI domain registers with TRACE_EVENT_ID_NATIVE, so this value is used
  * directly as the event_table index (name resolution) and as the bit index in
- * per-event enable masks (lexgion_set_top_trace_bit_domain_event). Events
+ * per-event enable masks (lexgion_trace_decision_domain_event). Events
  * declared in the DSL without a wrapper (e.g. MPI_Test, native_id 10) still
  * occupy their id — hence the explicit values.
  */
@@ -161,7 +161,7 @@ int MPI_get_rank(void) {
  * Pattern mirrors the OMPT and CUDA callback designs:
  *   1. Domain killswitch: if MPI domain is OFF, skip lexgion and tracepoint
  *      entirely (lgp stays NULL; epilogue guards on lgp).
- *   2. Rate control: lexgion_set_top_trace_bit_domain_event decides whether
+ *   2. Rate control: lexgion_trace_decision_domain_event decides whether
  *      to fire the tracepoint for this invocation.
  *
  * Configuration reloading and mode switching are handled by the dedicated
@@ -190,21 +190,22 @@ int MPI_get_rank(void) {
       lgp->config_change_counter = (unsigned int)-1;                    \
     }                                                                          \
     /* Rate decision and LTTng only in TRACING mode */                         \
-    if (PINSIGHT_SHOULD_TRACE(MPI_domain_index)) {                             \
-      lexgion_set_top_trace_bit_domain_event(lgp, MPI_domain_index,            \
-                                             MPI_FUNC##_LEXGION);              \
-      if (lgp->trace_bit) {                                                    \
-        lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_begin,        \
-                             __VA_ARGS__);                                     \
-      }                                                                        \
+    if (lgp && PINSIGHT_SHOULD_TRACE(MPI_domain_index) &&                      \
+        lexgion_trace_decision_domain_event(lgp, MPI_domain_index,             \
+                                            MPI_FUNC##_LEXGION)) {             \
+      _record->trace_bit = 1; /* the end reads it from this instance */        \
+      lexgion_trace_commit(lgp);                                               \
+      lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_begin,          \
+                           __VA_ARGS__);                                       \
     }                                                                          \
   }
 
 #define PMPI_CALL_EPILOGUE(MPI_FUNC, ...)                                      \
   if (lgp) {                                                                   \
-    lexgion_end_match(mpi_codeptr, NULL);                                      \
+    unsigned int _traced = 0;                                                  \
+    lexgion_end_match_bit(mpi_codeptr, NULL, &_traced);                        \
     lgp->end_codeptr_ra = mpi_codeptr;                                         \
-    if (PINSIGHT_SHOULD_TRACE(MPI_domain_index) && lgp->trace_bit) {           \
+    if (PINSIGHT_SHOULD_TRACE(MPI_domain_index) && _traced) {                  \
       lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_end,            \
                            __VA_ARGS__);                                       \
       lexgion_post_trace_update(lgp);                                          \

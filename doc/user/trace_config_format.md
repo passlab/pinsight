@@ -210,6 +210,8 @@ is a service like energy — plain section, one key:
 
 #### Lexgion Configuration (applies to `Lexgion.default`, `Lexgion(Domain).default`, and `Lexgion(Address)`)
 - **Tracing Rate**: `tracing_rate = N` (Trace 1 out of N executions)
+  - Executions are counted per region and per thread, when an execution begins. A region that is open several times at once on a thread (recursion) is limited like any other: each nested execution counts.
+  - OpenMP: a parallel region nested inside another one is counted on its own only if it has its own `[Lexgion(address)]` section; otherwise only the outermost parallel region is rate-limited.
 - **Max Traces**: `max_num_traces = N`
 - **Start Delay**: `trace_starts_at = N`
 

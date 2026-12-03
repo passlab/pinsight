@@ -444,12 +444,13 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 lgp->config_change_counter = (unsigned int)-1;
             }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index)) {
-                lexgion_set_top_trace_bit_domain_event(
-                    lgp, HIP_domain_index, HIP_EVENT_KERNEL_LAUNCH);
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) &&
+                lexgion_trace_decision_domain_event(lgp, HIP_domain_index, HIP_EVENT_KERNEL_LAUNCH)) {
+                record->trace_bit = 1; /* the end reads it from this instance */
+                lexgion_trace_commit(lgp);
             }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 dim3 grid  = api_data->args.hipLaunchKernel.numBlocks;
                 dim3 block = api_data->args.hipLaunchKernel.dimBlocks;
                 struct hip_dimension_t dim = {
@@ -467,8 +468,9 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                                      &dim);
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
-            lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            unsigned int traced = 0; /* this instance's decision */
+            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 uint64_t ts = hip_fast_timestamp();
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
                                      hipKernelLaunch_end,
@@ -504,11 +506,13 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 lgp->config_change_counter = (unsigned int)-1;
             }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index))
-                lexgion_set_top_trace_bit_domain_event(
-                    lgp, HIP_domain_index, event_id);
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) &&
+                lexgion_trace_decision_domain_event(lgp, HIP_domain_index, event_id)) {
+                record->trace_bit = 1; /* the end reads it from this instance */
+                lexgion_trace_commit(lgp);
+            }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 void *dst       = api_data->args.hipMemcpy.dst;
                 const void *src = api_data->args.hipMemcpy.src;
                 size_t count    = api_data->args.hipMemcpy.sizeBytes;
@@ -523,8 +527,9 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                                      dst, src, count, kind);
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
-            lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            unsigned int traced = 0; /* this instance's decision */
+            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
@@ -559,11 +564,13 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 lgp->config_change_counter = (unsigned int)-1;
             }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index))
-                lexgion_set_top_trace_bit_domain_event(
-                    lgp, HIP_domain_index, event_id);
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) &&
+                lexgion_trace_decision_domain_event(lgp, HIP_domain_index, event_id)) {
+                record->trace_bit = 1; /* the end reads it from this instance */
+                lexgion_trace_commit(lgp);
+            }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 void *dst       = api_data->args.hipMemcpyAsync.dst;
                 const void *src = api_data->args.hipMemcpyAsync.src;
                 size_t count    = api_data->args.hipMemcpyAsync.sizeBytes;
@@ -578,8 +585,9 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                                      dst, src, count, kind);
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
-            lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            unsigned int traced = 0; /* this instance's decision */
+            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
@@ -612,11 +620,13 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 lgp->config_change_counter = (unsigned int)-1;
             }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index))
-                lexgion_set_top_trace_bit_domain_event(
-                    lgp, HIP_domain_index, HIP_EVENT_MALLOC);
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) &&
+                lexgion_trace_decision_domain_event(lgp, HIP_domain_index, HIP_EVENT_MALLOC)) {
+                record->trace_bit = 1; /* the end reads it from this instance */
+                lexgion_trace_commit(lgp);
+            }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 size_t size = api_data->args.hipMalloc.size;
                 uint64_t ts = hip_fast_timestamp();
 #ifdef PINSIGHT_BACKTRACE
@@ -628,8 +638,9 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                                      codeptr, lgp->name, size);
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
-            lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            unsigned int traced = 0; /* this instance's decision */
+            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 /* At EXIT the device address has been written into *ptr */
                 void *dev_ptr = api_data->args.hipMalloc.ptr
                                     ? *(api_data->args.hipMalloc.ptr) : NULL;
@@ -665,11 +676,13 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 lgp->config_change_counter = (unsigned int)-1;
             }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index))
-                lexgion_set_top_trace_bit_domain_event(
-                    lgp, HIP_domain_index, HIP_EVENT_FREE);
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) &&
+                lexgion_trace_decision_domain_event(lgp, HIP_domain_index, HIP_EVENT_FREE)) {
+                record->trace_bit = 1; /* the end reads it from this instance */
+                lexgion_trace_commit(lgp);
+            }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 void *dev_ptr = api_data->args.hipFree.ptr;
                 uint64_t ts   = hip_fast_timestamp();
 #ifdef PINSIGHT_BACKTRACE
@@ -681,8 +694,9 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                                      codeptr, lgp->name, dev_ptr);
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
-            lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            unsigned int traced = 0; /* this instance's decision */
+            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
@@ -715,11 +729,13 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 lgp->config_change_counter = (unsigned int)-1;
             }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index))
-                lexgion_set_top_trace_bit_domain_event(
-                    lgp, HIP_domain_index, HIP_EVENT_DEVICE_SYNCHRONIZE);
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) &&
+                lexgion_trace_decision_domain_event(lgp, HIP_domain_index, HIP_EVENT_DEVICE_SYNCHRONIZE)) {
+                record->trace_bit = 1; /* the end reads it from this instance */
+                lexgion_trace_commit(lgp);
+            }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 uint64_t ts = hip_fast_timestamp();
 #ifdef PINSIGHT_BACKTRACE
                 retrieve_backtrace();
@@ -730,8 +746,9 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                                      codeptr, lgp->name);
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
-            lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            unsigned int traced = 0; /* this instance's decision */
+            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
@@ -764,11 +781,13 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 lgp->config_change_counter = (unsigned int)-1;
             }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index))
-                lexgion_set_top_trace_bit_domain_event(
-                    lgp, HIP_domain_index, HIP_EVENT_STREAM_SYNCHRONIZE);
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) &&
+                lexgion_trace_decision_domain_event(lgp, HIP_domain_index, HIP_EVENT_STREAM_SYNCHRONIZE)) {
+                record->trace_bit = 1; /* the end reads it from this instance */
+                lexgion_trace_commit(lgp);
+            }
 
-            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 /* hipStream_t is a pointer; use its numeric value as a queue ID */
                 unsigned int streamId =
                     (unsigned int)(uintptr_t)
@@ -783,8 +802,9 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                                      codeptr, lgp->name, streamId);
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
-            lexgion_t *lgp = lexgion_end_match(codeptr, NULL);
-            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && lgp->trace_bit) {
+            unsigned int traced = 0; /* this instance's decision */
+            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
