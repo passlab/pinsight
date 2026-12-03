@@ -68,11 +68,11 @@ sudo apt-get install lttng-tools liblttng-ust-dev babeltrace2
 ```bash
 git clone https://github.com/passlab/pinsight.git
 cd pinsight && mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
+cmake ..
 make -j$(nproc)
 ```
 
-This produces `build/libpinsight.so`.
+This produces `build/libpinsight.so`. The default build type is `RelWithDebInfo` (`-O2 -g`); pass `-DCMAKE_BUILD_TYPE=Debug` for an unoptimized build when debugging PInsight itself. Measure overhead only with an optimized build.
 
 ### Build Options
 

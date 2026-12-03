@@ -52,6 +52,8 @@ void pinsight_control_thread_stop(void);
 #define PINSIGHT_WAKEUP_CONFIG_RELOAD  0x01  /* Re-read config file */
 #define PINSIGHT_WAKEUP_MODE_CHANGE    0x02  /* Apply end_action changes */
 #define PINSIGHT_WAKEUP_INTROSPECT     0x04  /* Run introspection + pause */
+#define PINSIGHT_WAKEUP_DOMAIN_APPLY   0x08  /* Only re-apply the domains' callback
+                                             state (no config or mode change) */
 
 void pinsight_control_thread_wakeup(int reason);
 
@@ -107,7 +109,9 @@ extern int pinsight_control_hip_rotate_period_ms(void);
 
 #ifdef PINSIGHT_CUDA
 /**
- * Enable/disable all CUPTI callbacks based on current CUDA domain mode.
+ * Enable/disable the CUPTI callbacks based on the current CUDA domain mode
+ * and the event switches in [CUDA.tracing] (a callback whose events are all
+ * off is disabled).
  * Calls cuptiEnableCallback() — process-global, thread-safe.
  * Called by the control thread; pinsight_cuda_init() must have run first.
  */

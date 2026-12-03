@@ -177,6 +177,10 @@ static inline void cuda_cache_context_device(CUcontext ctx, unsigned int *cxtId,
  * rate, so the offset is constant for the process lifetime.
  * ================================================================ */
 static int64_t cupti_clock_offset_ns = 0; /* cupti_ts - monotonic_ns */
+/* Set once the first callback that has a CUDA context has run: the activity
+ * setup and the clock calibration, which both need a callback, are done.
+ * Until then every handled callback stays enabled (cupti_apply_callbacks). */
+static int cuda_bootstrap_done = 0;
 static int     clock_calibration_done = 0; /* plain int for __atomic builtins */
 
 static inline uint64_t cuda_fast_timestamp(void) {
@@ -553,6 +557,12 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
   if (cbInfo->context) /* cuptiActivityEnable needs a context */
     cupti_activity_init_once();
   cuda_calibrate_once();
+  if (__builtin_expect(!cuda_bootstrap_done, 0) && cbInfo->context &&
+      __atomic_exchange_n(&cuda_bootstrap_done, 1, __ATOMIC_SEQ_CST) == 0) {
+    /* Setup that needs a callback is done: let the control thread turn off
+     * the callbacks whose events are off (see cupti_apply_callbacks). */
+    pinsight_control_thread_wakeup(PINSIGHT_WAKEUP_DOMAIN_APPLY);
+  }
 
   /* ----------------------------------------------------------
    * 5. Extract common callback info
@@ -1115,41 +1125,64 @@ static void CUPTIAPI activity_bufferCompleted(CUcontext ctx, uint32_t streamId,
  * ================================================================ */
 
 /* ================================================================
- * Helper: enable/disable all CUPTI callbacks.
- * Called by control thread and LTTNG_CUPTI_Init.
- * cuptiEnableCallback is process-global and thread-safe.
+ * Which CUPTI callbacks are enabled.
  * ================================================================ */
-static void cupti_set_all_callbacks(int enable) {
-  /* Only enable the cbids the callback actually handles.  Deprecated/no-op
-   * cbids (cudaConfigureCall, cudaThreadSynchronize, cudaStreamCreate,
-   * cudaThreadExit) are intentionally left disabled so they never fire. */
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaLaunch_v3020);
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_v7000);
+/* The runtime callbacks PInsight handles, each with the CUDA events it serves.
+ * Deprecated/no-op cbids (cudaConfigureCall, cudaThreadSynchronize,
+ * cudaStreamCreate, cudaThreadExit) are never enabled.
+ * AMReX/Castro on Hopper+ launches many kernels via cudaLaunchKernelExC
+ * (launch attributes); without those cbids the launches are invisible
+ * host-side while their GPU activity records still appear. */
+#define CUDA_EV(e) (1UL << (e))
+#define CUDA_CB_ALWAYS (~0UL) /* needed whatever the event switches say */
+static const struct {
+  CUpti_CallbackId cbid;
+  unsigned long events;
+} cuda_cb_table[] = {
+    {CUPTI_RUNTIME_TRACE_CBID_cudaLaunch_v3020, CUDA_EV(CUDA_EVENT_KERNEL_LAUNCH)},
+    {CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_v7000, CUDA_EV(CUDA_EVENT_KERNEL_LAUNCH)},
 #if CUDART_VERSION >= 11060
-  /* AMReX/Castro on Hopper+ launches many kernels via cudaLaunchKernelExC
-   * (launch attributes); without these cbids those launches are invisible
-   * host-side while their GPU activity records still appear. */
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernelExC_v11060);
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernelExC_ptsz_v11060);
+    {CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernelExC_v11060, CUDA_EV(CUDA_EVENT_KERNEL_LAUNCH)},
+    {CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernelExC_ptsz_v11060, CUDA_EV(CUDA_EVENT_KERNEL_LAUNCH)},
 #endif
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaStreamSynchronize_v3020);
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaDeviceSynchronize_v3020);
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaMemcpy_v3020);
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaMemcpyAsync_v3020);
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaMalloc_v3020);
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaFree_v3020);
-  cuptiEnableCallback(enable, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
-                      CUPTI_RUNTIME_TRACE_CBID_cudaDeviceReset_v3020);
+    {CUPTI_RUNTIME_TRACE_CBID_cudaStreamSynchronize_v3020, CUDA_EV(CUDA_EVENT_STREAM_SYNCHRONIZE)},
+    {CUPTI_RUNTIME_TRACE_CBID_cudaDeviceSynchronize_v3020, CUDA_EV(CUDA_EVENT_DEVICE_SYNCHRONIZE)},
+    {CUPTI_RUNTIME_TRACE_CBID_cudaMemcpy_v3020,
+     CUDA_EV(CUDA_EVENT_MEMCPY_HTOD) | CUDA_EV(CUDA_EVENT_MEMCPY_DTOH) |
+         CUDA_EV(CUDA_EVENT_MEMCPY_DTOD) | CUDA_EV(CUDA_EVENT_MEMCPY_HTOH)},
+    {CUPTI_RUNTIME_TRACE_CBID_cudaMemcpyAsync_v3020, CUDA_EV(CUDA_EVENT_MEMCPY_ASYNC)},
+    {CUPTI_RUNTIME_TRACE_CBID_cudaMalloc_v3020, CUDA_EV(CUDA_EVENT_MALLOC)},
+    {CUPTI_RUNTIME_TRACE_CBID_cudaFree_v3020, CUDA_EV(CUDA_EVENT_FREE)},
+    /* flushes the activity buffers before the context is destroyed */
+    {CUPTI_RUNTIME_TRACE_CBID_cudaDeviceReset_v3020, CUDA_CB_ALWAYS},
+};
+#define CUDA_NUM_CB (sizeof(cuda_cb_table) / sizeof(cuda_cb_table[0]))
+static signed char cuda_cb_state[CUDA_NUM_CB]; /* last applied: 0 off, 1 on */
+
+/* Enable exactly the callbacks that are needed now, and disable the rest:
+ *   - none when the domain is not active (STANDBY: subscriber stays alive);
+ *   - otherwise those with at least one event on in [CUDA.tracing].  The
+ *     domain's event switch is the master switch (a Lexgion section cannot
+ *     turn on what the domain has off), so a callback whose events are all
+ *     off can never produce a record and is not worth its dispatch cost;
+ *   - all of them until the first callback with a context has run, because
+ *     the activity setup and clock calibration happen in a callback and must
+ *     not depend on which events the user left on.
+ * Idempotent: only state changes reach CUPTI.  Called at init, by the control
+ * thread on mode changes and config reloads, and once after the bootstrap.
+ * cuptiEnableCallback is process-global and thread-safe. */
+static void cupti_apply_callbacks(void) {
+  int active = DOMAIN_TRACE_ACTIVE(domain_trace_config[CUDA_domain_index].mode);
+  unsigned long events = domain_trace_config[CUDA_domain_index].events;
+  int bootstrap = !cuda_bootstrap_done;
+  for (unsigned i = 0; i < CUDA_NUM_CB; i++) {
+    int want = active && (bootstrap || (cuda_cb_table[i].events & events) != 0);
+    if (want == cuda_cb_state[i])
+      continue;
+    cuptiEnableCallback(want, subscriber, CUPTI_CB_DOMAIN_RUNTIME_API,
+                        cuda_cb_table[i].cbid);
+    cuda_cb_state[i] = (signed char)want;
+  }
 }
 
 /**
@@ -1186,8 +1219,7 @@ static void pinsight_cuda_init(void) {
 
   /* Clock calibration is deferred to the first callback (cuptiGetTimestamp and
    * the LTTng provider are not reliably ready at constructor time). */
-  if (DOMAIN_TRACE_ACTIVE(mode))
-    cupti_set_all_callbacks(1);
+  cupti_apply_callbacks();
   /* STANDBY: subscriber live, individual callbacks off */
 
   domain_trace_config[CUDA_domain_index].last_mode = mode;
@@ -1206,8 +1238,12 @@ void pinsight_control_cuda_apply_mode(void) {
   domain_trace_mode_t last =
       domain_trace_config[CUDA_domain_index].last_mode;
 
-  if (mode == last)
+  if (mode == last) {
+    /* No mode change, but a config reload may have changed the event
+     * switches, or the bootstrap may just have completed. */
+    cupti_apply_callbacks();
     return;
+  }
 
   /* Activity first: the live gate flushes + disables collection when the new
    * mode / collector selection says stop, and (re)enables when it says start
@@ -1222,14 +1258,11 @@ void pinsight_control_cuda_apply_mode(void) {
     cuda_permanently_off = 1;
     cuda_activity_emit = 0;
     fprintf(stderr, "PInsight: CUDA domain permanently OFF\n");
-  } else if (mode == PINSIGHT_TRACE_MODE_STANDBY) {
-    if (DOMAIN_TRACE_ACTIVE(last))
-      cupti_set_all_callbacks(0);
-  } else if (!DOMAIN_TRACE_ACTIVE(last)) {
-    /* STANDBY → MONITORING/TRACING: enable the host API callbacks. */
-    cupti_set_all_callbacks(1);
+  } else {
+    /* STANDBY: all host callbacks off.  MONITORING/TRACING: those whose
+     * events are on.  Activity handled above. */
+    cupti_apply_callbacks();
   }
-  /* MONITORING↔TRACING: host callbacks already on; activity handled above. */
 }
 
 void LTTNG_CUPTI_Init(void) {

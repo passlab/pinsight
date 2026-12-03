@@ -5,7 +5,17 @@ set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_VERBOSE_MAKEFILE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-set(CMAKE_BUILD_TYPE Debug)
+# Default to an optimized build with debug info (-O2 -g).  PInsight runs inside
+# the application on every traced event, so an unoptimized library inflates the
+# overhead it reports (measured 2026-12: its own per-event cost is roughly 1.4x
+# to 1.8x higher at -O0).  Until 2026-12 this file forced Debug, which also
+# made -DCMAKE_BUILD_TYPE on the command line have no effect.
+# For debugging: cmake -DCMAKE_BUILD_TYPE=Debug ..
+if (NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING
+        "Build type: RelWithDebInfo (default), Release, Debug, MinSizeRel" FORCE)
+endif()
+message(STATUS "PInsight build type: ${CMAKE_BUILD_TYPE}")
 
 set(PINSIGHT_VERSION_MAJOR 0)
 set(PINSIGHT_VERSION_MINOR 1)

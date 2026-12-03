@@ -93,6 +93,7 @@ Nothing is written in the header for this. The former inheritance field (`[Targe
 >
 > A lexgion therefore traces the same way with or without a section of its own, until a key in its section changes something. Two limits apply:
 > - A Lexgion section may turn **on** an event that `Lexgion(D).default` has off. It cannot turn on an event that `D.tracing` has off: the domain's switch is the master switch, the key has no effect and the parser prints a warning.
+> - **Cost of a switched-off event.** In the CUDA domain, a runtime call whose events are all off in `[CUDA.tracing]` is not intercepted at all, so it costs nothing (the CUPTI callback for it is disabled; this follows config reloads). In the Python domain the `sys.monitoring` event mask follows the switches in the same way. In OpenMP and MPI the event is still intercepted and then dropped.
 > - To give several lexgions the same settings, list them in one header (`[Lexgion(Python:foo, Python:bar)]`, `[Lexgion(0x400500, 0x400600)]`).
 >
 > Each domain reads only its own switches, so taking all domains never applies one domain's switches to another.

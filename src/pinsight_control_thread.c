@@ -544,6 +544,15 @@ static void *pinsight_control_loop(void *arg) {
             }
         }
 
+        /* A domain asked only for its callback state to be re-applied (CUDA:
+         * first callback done, callbacks of switched-off events can go).
+         * Nothing changed in the config or the modes, so no manifest burst. */
+        if ((reason & PINSIGHT_WAKEUP_DOMAIN_APPLY) &&
+            !(reason & (PINSIGHT_WAKEUP_CONFIG_RELOAD |
+                        PINSIGHT_WAKEUP_MODE_CHANGE |
+                        PINSIGHT_WAKEUP_INTROSPECT)))
+            control_apply_all_modes();
+
         /* 4. Apply domain-specific changes (enable/disable callbacks) */
         if (reason & (PINSIGHT_WAKEUP_CONFIG_RELOAD |
                       PINSIGHT_WAKEUP_MODE_CHANGE |
