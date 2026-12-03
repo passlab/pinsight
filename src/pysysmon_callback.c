@@ -305,32 +305,44 @@ static inline void pysysmon_sync_mask_gen(void) {
 
 /* ================================================================
  * Helper: extract code info from PyCodeObject
+ *
+ * Cost of a record nobody listens to: PInsight may decide to trace (TRACING
+ * mode, event on, rate control says yes) while no LTTng session records the
+ * event. The tracepoint macro evaluates its arguments only when the event is
+ * enabled, but anything prepared BEFORE the macro is paid regardless. So
+ * every record block below is guarded by PYSYSMON_TP_ENABLED(), and the
+ * fields are read straight from the code object (no attribute lookup by
+ * name, no new references).
  * ================================================================ */
+#define PYSYSMON_TP_ENABLED(event)                                             \
+  lttng_ust_tracepoint_enabled(pysysmon_pinsight_lttng_ust, event)
+
 typedef struct {
-  PyObject *qualname_obj;
-  PyObject *filename_obj;
-  PyObject *lineno_obj;
   const char *qualname;
   const char *filename;
   int lineno;
 } CodeInfo;
 
+/* The strings are owned by the code object (PyUnicode_AsUTF8 caches the
+ * UTF-8 form in the str object), valid while the code object is alive, which
+ * it is for the duration of the callback. */
 static void extract_code_info(PyObject *code, CodeInfo *info) {
-  info->qualname_obj = PyObject_GetAttrString(code, "co_qualname");
-  info->filename_obj = PyObject_GetAttrString(code, "co_filename");
-  info->lineno_obj = PyObject_GetAttrString(code, "co_firstlineno");
-
-  info->qualname =
-      info->qualname_obj ? PyUnicode_AsUTF8(info->qualname_obj) : "<unknown>";
-  info->filename =
-      info->filename_obj ? PyUnicode_AsUTF8(info->filename_obj) : "<unknown>";
-  info->lineno = info->lineno_obj ? (int)PyLong_AsLong(info->lineno_obj) : 0;
-}
-
-static void free_code_info(CodeInfo *info) {
-  Py_XDECREF(info->qualname_obj);
-  Py_XDECREF(info->filename_obj);
-  Py_XDECREF(info->lineno_obj);
+  info->qualname = "<unknown>";
+  info->filename = "<unknown>";
+  info->lineno = 0;
+  if (!PyCode_Check(code))
+    return;
+  PyCodeObject *co = (PyCodeObject *)code;
+  const char *s;
+  if (co->co_qualname && (s = PyUnicode_AsUTF8(co->co_qualname)) != NULL)
+    info->qualname = s;
+  else
+    PyErr_Clear();
+  if (co->co_filename && (s = PyUnicode_AsUTF8(co->co_filename)) != NULL)
+    info->filename = s;
+  else
+    PyErr_Clear();
+  info->lineno = co->co_firstlineno;
 }
 
 /* ================================================================
@@ -472,7 +484,7 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
     emit = 0; /* beyond the bitmap: the end could not be paired */
 
   /* 8. Emit function_begin */
-  if (emit) {
+  if (emit && PYSYSMON_TP_ENABLED(function_begin)) {
     CodeInfo info;
     extract_code_info(code, &info);
     unsigned long code_id = (unsigned long)code;
@@ -481,7 +493,6 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
                          info.qualname, info.filename, info.lineno, code_id,
                          pysysmon_thread_id, kind);
 
-    free_code_info(&info);
   }
 
   Py_RETURN_NONE;
@@ -539,12 +550,13 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
     if (pysysmon_overflow_get(level) &&
         DOMAIN_TRACE_ACTIVE(domain_trace_config[Python_domain_index].mode) &&
         PINSIGHT_SHOULD_TRACE(Python_domain_index)) {
-      CodeInfo info;
-      extract_code_info(code, &info);
-      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
-                           info.qualname, info.filename, info.lineno,
-                           (unsigned long)code, pysysmon_thread_id, kind);
-      free_code_info(&info);
+      if (PYSYSMON_TP_ENABLED(function_end)) {
+        CodeInfo info;
+        extract_code_info(code, &info);
+        lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
+                             info.qualname, info.filename, info.lineno,
+                             (unsigned long)code, pysysmon_thread_id, kind);
+      }
       int index;
       lexgion_t *olgp = find_lexgion(PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC,
                                      (const void *)code, &index);
@@ -571,7 +583,8 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
    * kept in its stack record. */
   if (PINSIGHT_SHOULD_TRACE(Python_domain_index) && traced) {
     /* function_end follows function_begin's switch (pysysmon_py_func). */
-    if (pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC)) {
+    if (pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC) &&
+        PYSYSMON_TP_ENABLED(function_end)) {
       CodeInfo info;
       extract_code_info(code, &info);
       unsigned long code_id = (unsigned long)code;
@@ -579,7 +592,6 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
       lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
                            info.qualname, info.filename, info.lineno, code_id,
                            pysysmon_thread_id, kind);
-      free_code_info(&info);
     }
 
     /* Rate-limit update + auto-trigger check. This must run for every traced
@@ -637,7 +649,8 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
     lexgion_record_t *parent = pinsight_thread_data.current_record;
     if (parent && parent->lgp && pysysmon_overflow_depth == 0 &&
         PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->trace_bit &&
-        pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC)) {
+        pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC) &&
+        PYSYSMON_TP_ENABLED(c_call_begin)) {
 
       PyObject *code = args[0];
       CodeInfo info;
@@ -651,7 +664,6 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
                            info.qualname, callee_name, info.filename,
                            info.lineno, code_id, pysysmon_thread_id);
 
-      free_code_info(&info);
       Py_XDECREF(nameobj);
     }
   }
@@ -689,7 +701,8 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
     lexgion_record_t *parent = pinsight_thread_data.current_record;
     if (parent && parent->lgp && pysysmon_overflow_depth == 0 &&
         PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->trace_bit &&
-        pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC)) {
+        pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC) &&
+        PYSYSMON_TP_ENABLED(c_call_end)) {
 
       PyObject *code = args[0];
       CodeInfo info;
@@ -703,7 +716,6 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
                            info.qualname, callee_name, info.filename,
                            info.lineno, code_id, pysysmon_thread_id, kind);
 
-      free_code_info(&info);
       Py_XDECREF(nameobj);
     }
   }
