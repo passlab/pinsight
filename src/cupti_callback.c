@@ -501,8 +501,31 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
    *    module/kernel registration at startup (before any user CUDA call).
    *    These have no valid callbackSite, context, or function name.
    *    Skip them immediately to prevent crashes in multi-GPU MPI runs.
+   *
+   *    One callback without a context is a real user call and is kept: the
+   *    ENTER of the first CUDA runtime call of the process.  The runtime
+   *    creates the context inside that call, so ENTER has none and EXIT has
+   *    one.  It is told apart from the internal callbacks by being an ENTER
+   *    with a function name.  Dropping it lost the first call of every
+   *    process (its EXIT then had no begin to match).
+   *
+   *    Kernel launches are excluded: when a launch is the first call, its
+   *    symbolName is not a valid pointer yet (0x100000001 seen with CUDA 13,
+   *    at ENTER and at EXIT), and the launch cbids are the ones the internal
+   *    registration callbacks use.  A launch that is the first CUDA call of
+   *    the process is therefore still not recorded.
    * ---------------------------------------------------------- */
-  if (!cbInfo || !cbInfo->context)
+  if (!cbInfo)
+    return;
+  if (!cbInfo->context &&
+      (cbInfo->callbackSite != CUPTI_API_ENTER || !cbInfo->functionName ||
+       cbid == CUPTI_RUNTIME_TRACE_CBID_cudaLaunch_v3020 ||
+       cbid == CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_v7000
+#if CUDART_VERSION >= 11060
+       || cbid == CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernelExC_v11060 ||
+       cbid == CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernelExC_ptsz_v11060
+#endif
+       ))
     return;
 
   /* ----------------------------------------------------------
@@ -527,7 +550,8 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
    *    cupti_activity_init_once() is safe here: a CUDA context exists
    *    (this is a CUDA API callback), making cuptiActivityEnable valid. */
   cuda_ensure_thread_init();
-  cupti_activity_init_once();
+  if (cbInfo->context) /* cuptiActivityEnable needs a context */
+    cupti_activity_init_once();
   cuda_calibrate_once();
 
   /* ----------------------------------------------------------
@@ -536,7 +560,18 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
    * ---------------------------------------------------------- */
   const CUcontext context = cbInfo->context;
   unsigned int cxtId, devId;
-  cuda_cache_context_device(context, &cxtId, &devId);
+  if (__builtin_expect(context != NULL, 1)) {
+    cuda_cache_context_device(context, &cxtId, &devId);
+  } else if (cuda_tls_cached) {
+    cxtId = cuda_tls_cxtId;
+    devId = cuda_tls_devId;
+  } else {
+    /* First call of the process, context not created yet: the call will use
+     * the default device (ordinal 0).  The context id is not known; the end
+     * record of this call carries the real device id. */
+    cxtId = 0;
+    devId = cuda_physical_devId(0);
+  }
   unsigned int correlationId = cbInfo->correlationId;
 
   /* ----------------------------------------------------------
@@ -613,8 +648,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
           grid = p->gridDim;
           block = p->blockDim;
         }
-        unsigned int streamId;
-        cuptiGetStreamIdEx(context, stream, 0, &streamId);
+        unsigned int streamId = 0;
+        if (context)
+          cuptiGetStreamIdEx(context, stream, 0, &streamId);
         struct contextStreamId_t ctxStreamId;
         ctxStreamId.contextId = cxtId;
         ctxStreamId.streamId = streamId;
@@ -735,8 +771,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         const void *src = p->src;
         unsigned int count = p->count;
         cudaStream_t stream = p->stream;
-        unsigned int streamId;
-        cuptiGetStreamIdEx(context, stream, 0, &streamId);
+        unsigned int streamId = 0;
+        if (context)
+          cuptiGetStreamIdEx(context, stream, 0, &streamId);
         struct contextStreamId_t ctxStreamId;
         ctxStreamId.contextId = cxtId;
         ctxStreamId.streamId = streamId;
@@ -921,8 +958,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       cudaStreamSynchronize_v3020_params *p =
           (cudaStreamSynchronize_v3020_params *)cbInfo->functionParams;
       cudaStream_t stream = p->stream;
-      unsigned int streamId;
-      cuptiGetStreamIdEx(context, stream, 0, &streamId);
+      unsigned int streamId = 0;
+      if (context)
+        cuptiGetStreamIdEx(context, stream, 0, &streamId);
       struct contextStreamId_t ctxStreamId;
       ctxStreamId.contextId = cxtId;
       ctxStreamId.streamId = streamId;
