@@ -1,6 +1,6 @@
 # Python Trace Configuration
 
-> **Status**: Fully implemented — domain-level, event-level, named lexgion matching, and thread/punit filtering are all ready to use.
+> **Status**: domain-level and event-level control, named lexgion matching, and thread filtering on a Lexgion section header are implemented. Not yet effective at run time: the domain-wide `Python.thread = (...)` scope (§1.2) and standalone `[Python.thread(...)]` sections (§1.4).
 
 This document covers how to configure PInsight's Python tracing domain
 (`pysysmon_pinsight_lttng_ust`) using the standard PInsight config file and
@@ -55,6 +55,13 @@ export PINSIGHT_WINDOW=0:100:1:0:Python:MONITORING
 ```
 
 ### 1.2 Domain-Wide Mode and Punit Scope
+
+> **Punit scope is not yet effective.** The `Python.thread = (...)` key is
+> parsed, printed in the config dump and used as the valid range for thread
+> sets written elsewhere, but the runtime does not filter on it: all threads
+> are still traced (checked 2026-12-02). To restrict tracing to specific
+> threads today, put the thread set on a Lexgion section header, see
+> [Part 3 — Thread/Punit Filtering](#part-3--threadpunit-filtering).
 
 Control the Python domain globally and restrict which Python threads are traced:
 

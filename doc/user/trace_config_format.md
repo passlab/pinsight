@@ -99,6 +99,8 @@ Nothing is written in the header for this. The former inheritance field (`[Targe
 
 > **Note:** The starting values are taken at parse time as a **snapshot copy**. If a default section is modified later in the configuration file, sections that already inherited from it (earlier in the file) are **not** retroactively updated. Only sections defined after the change will see the new defaults. Write the sections in this order: `Domain.tracing`, then `Lexgion.default`, then `Lexgion(Domain).default`, then the named and address sections.
 
+> **Punit filtering: what works today.** A punit set on a Lexgion section header (`[Lexgion(0x4010bd)] : OpenMP.thread(0-3)`, `[Lexgion(Python:worker)] : Python.thread(1-2)`) is honoured at run time. A standalone `[Domain.PunitKind(Set)]` section and the domain-wide punit scope key in `[Domain.tracing]` are parsed and printed but have no run-time effect yet.
+
 #### 4. PunitSet (Optional)
 Additional punit constraints from other domains, separated by commas. **Only applies to `Domain.PunitKind(Set)` and `Lexgion(Address)` sections** — Lexgion default sections do not use PunitSet.
 - Format: `Domain.PunitKind(PunitSet)`
@@ -108,7 +110,7 @@ Additional punit constraints from other domains, separated by commas. **Only app
 
 #### Domain Tracing Configuration (`Domain.tracing`)
 - **Trace Mode**: `trace_mode = OFF|STANDBY|MONITORING|TRACING` — the domain-wide operating mode. Domain-wide only: not valid in `Domain.PunitKind(Set)` sections (a punit subset cannot have its own mode).
-- **Punit Scope**: `Domain.PunitKind = (Range)` (e.g., `OpenMP.thread = (0-15)`) — which parallel units are traced. Domain-wide only. (Event names never contain a dot, so a dotted key is always a punit-scope key.)
+- **Punit Scope**: `Domain.PunitKind = (Range)` (e.g., `OpenMP.thread = (0-15)`) — which parallel units are traced. Domain-wide only. **Not yet effective at run time** (all domains, checked 2026-12-02 on OpenMP and Python): the range is parsed, printed and used to validate punit sets written elsewhere, but threads outside it are still traced. (Event names never contain a dot, so a dotted key is always a punit-scope key.)
 - **Event Control**: `EventName = on|off`
 - **GPU activity node-policy** (HIP/CUDA only): `device_activity = off | on | anyone_per_node | leader_per_node | rotate_per_node:<ms>` — controls *which ranks* open the GPU activity pool (ROCTracer/CUPTI). Default **`off`**. See **Node-Policy Keys** below.
 

@@ -2,7 +2,7 @@
 [OpenMP.tracing]
     trace_mode = TRACING
     OpenMP.team = (0-4)
-    OpenMP.thread = (0, 15)
+    OpenMP.thread = (0-15)
 	OpenMP.device = (0-3)
 	omp_task_create = off
 	omp_task_schedule = off
@@ -15,7 +15,8 @@
     trace_mode = TRACING
 	CUDA.device = (0-3)
 	CUDA_kernel_launch  = on
-	CUDA_memcpy = on
+	CUDA_memcpy_HtoD = on
+	CUDA_memcpy_DtoH = on
 
 [Lexgion.default]
 	trace_starts_at = 0
@@ -24,7 +25,7 @@
 
 [OpenMP.thread(0-3)] : MPI.rank(0), CUDA.device(0)
 
-[OpenMP.thread(4, 6, 8-12, 14-16, 20-22)] : MPI.rank(0), CUDA.device(0)
+[OpenMP.thread(4, 6, 8-12, 14-15)] : MPI.rank(0), CUDA.device(0)
 
 [OpenMP.team(0-4), OpenMP.thread(0-15)] : MPI.rank(0), CUDA.device(0)
     
@@ -34,12 +35,12 @@
 
 [CUDA.device(0)]
 
-# defining OpenMP lexgion default trace config
+# OpenMP regions without a section of their own. An event that is off in
+# [OpenMP.tracing] (omp_task_create, omp_task_schedule above) cannot be turned
+# on here: the domain's switch is the master switch.
 [Lexgion(OpenMP).default]
 	omp_thread_begin = on
 	omp_thread_end = on
-	omp_task_create = on
-	omp_task_schedule = on
 	trace_starts_at = 0
 	max_num_traces = 200
 	tracing_rate = 1
@@ -51,7 +52,7 @@
 	tracing_rate = 10
 	OpenMP.omp_thread_begin = on
 	OpenMP.omp_thread_end = on
-	MPI.MPI_rank_begin = on
-	MPI.MPI_rank_end = on
+	MPI.MPI_Send = on
+	MPI.MPI_Recv = on
 	CUDA.CUDA_kernel_launch = on
-	CUDA.CUDA_memcpy = on
+	CUDA.CUDA_memcpy_HtoD = on

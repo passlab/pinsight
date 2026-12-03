@@ -35,6 +35,7 @@
 /* pysysmon_sampler.c (S1): thread registration table + probe lifecycle */
 extern void pysysmon_sampler_register_thread(PyThreadState *ts, int py_tid,
                                              int gtid);
+extern int pysysmon_sampler_adopt_thread_id(PyThreadState *ts);
 extern int pysysmon_sampler_start(void);
 extern void pysysmon_sampler_stop(void);
 
@@ -73,6 +74,11 @@ static inline void pysysmon_ensure_thread_init(void) {
   if (__builtin_expect(!pysysmon_tls_inited, 0)) {
     /* The only atomic step: take the next domain-specific ID (idempotent
      * per thread; stores it in the thread-local pysysmon_thread_id). */
+    /* If the stack sampler saw this thread first it already gave it an id:
+     * take that one, so samples and trace records agree. */
+    int adopted = pysysmon_sampler_adopt_thread_id(PyThreadState_Get());
+    if (adopted >= 0 && pysysmon_thread_id < 0)
+      pysysmon_thread_id = adopted;
     int py_tid = pysysmon_get_thread_id();
     int tid = PYSYSMON_GLOBAL_THREAD_NUM_BASE + py_tid;
     init_thread_data(tid);
@@ -793,6 +799,9 @@ static PyObject *start_sampler(PyObject *self, PyObject *args) {
   /* Registers the Python stack probe with the framework (bookkeeping only;
    * a thread spawns lazily when interval_us > 0 — possibly later, via
    * SIGUSR1/window reload). Idempotent. */
+  /* The calling thread is the main Python thread: give it its id (0) now,
+   * before the probe can see any other thread. */
+  pysysmon_ensure_thread_init();
   if (pysysmon_sampler_start() != 0) {
     PyErr_SetString(PyExc_RuntimeError, "PInsight sampler start failed");
     return NULL;

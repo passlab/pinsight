@@ -17,11 +17,18 @@
  * entire walk; official C-API strong refs only; never carry frame pointers
  * across a GIL release.
  *
- * Thread identity (D3): the sampler cannot read another thread's TLS, so
- * sys.monitoring callbacks register (PyThreadState*, python_thread_id,
- * gtid) here at their once-per-thread init; the probe resolves walked
- * tstates against the table. Never-registered threads emit
- * python_thread_id = -1 with the tstate pointer as the join key.
+ * Thread identity (D3): the sampler cannot read another thread's TLS, so a
+ * table maps PyThreadState* to (python_thread_id, gtid). An entry is made by
+ * whichever sees the thread first:
+ *   - the thread's own first sys.monitoring callback (once-per-thread init),
+ *   - or the probe: a walked tstate with no entry gets the next Python thread
+ *     id from the same counter. When that thread later runs its first
+ *     callback it ADOPTS the id (pysysmon_sampler_adopt_thread_id), so a
+ *     thread has one id for samples and trace records, whether or not
+ *     tracing callbacks ever fire (pure-sampler and STANDBY runs).
+ * The launcher's start_sampler() registers the calling (main) thread first,
+ * so the main thread is always id 0. Each tick the probe drops entries whose
+ * tstate is gone, so a recycled tstate pointer does not inherit an id.
  *
  * Sampling is INDEPENDENT of the trace-mode ladder (REV 10): this file
  * never consults domain modes; the framework's enable predicate
@@ -53,7 +60,15 @@ typedef struct {
   PyThreadState *tstate;
   int python_thread_id;
   int gtid;
+  int from_probe; /* id given by the probe, not yet adopted by the thread */
+  int seen;       /* tstate found in the current walk (pruning) */
 } pysysmon_thread_entry_t;
+
+/* Python thread id counter and gtid base (pysysmon_globals.c /
+ * pysysmon_callback.c): the probe draws from the same counter as
+ * pysysmon_get_thread_id(). */
+extern _Atomic int pysysmon_thread_counter;
+#define PYSYSMON_GTID_BASE 3000
 
 static pysysmon_thread_entry_t thread_table[PYSYSMON_MAX_THREADS];
 static int thread_table_count = 0;
@@ -68,6 +83,7 @@ void pysysmon_sampler_register_thread(PyThreadState *ts, int py_tid,
     if (thread_table[i].tstate == ts) { /* recycled tstate ptr: update */
       thread_table[i].python_thread_id = py_tid;
       thread_table[i].gtid = gtid;
+      thread_table[i].from_probe = 0;
       pthread_mutex_unlock(&thread_table_mtx);
       return;
     }
@@ -76,22 +92,69 @@ void pysysmon_sampler_register_thread(PyThreadState *ts, int py_tid,
     thread_table[thread_table_count].tstate = ts;
     thread_table[thread_table_count].python_thread_id = py_tid;
     thread_table[thread_table_count].gtid = gtid;
+    thread_table[thread_table_count].from_probe = 0;
+    thread_table[thread_table_count].seen = 1;
     thread_table_count++;
   }
   pthread_mutex_unlock(&thread_table_mtx);
 }
 
-static int lookup_python_thread_id(PyThreadState *ts) {
+/* Called from pysysmon_ensure_thread_init BEFORE the thread takes an id of
+ * its own: the id the probe gave this thread, or -1. */
+int pysysmon_sampler_adopt_thread_id(PyThreadState *ts) {
+  int id = -1;
+  pthread_mutex_lock(&thread_table_mtx);
+  for (int i = 0; i < thread_table_count; i++) {
+    if (thread_table[i].tstate == ts && thread_table[i].from_probe) {
+      id = thread_table[i].python_thread_id;
+      thread_table[i].from_probe = 0;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&thread_table_mtx);
+  return id;
+}
+
+/* Probe side (GIL held): the id of a walked tstate, giving it one on first
+ * sight; marks the entry as seen in this walk. -1 only if the table is
+ * full. */
+static int probe_thread_id(PyThreadState *ts) {
+  int id = -1;
   pthread_mutex_lock(&thread_table_mtx);
   for (int i = 0; i < thread_table_count; i++) {
     if (thread_table[i].tstate == ts) {
-      int id = thread_table[i].python_thread_id;
+      thread_table[i].seen = 1;
+      id = thread_table[i].python_thread_id;
       pthread_mutex_unlock(&thread_table_mtx);
       return id;
     }
   }
+  if (thread_table_count < PYSYSMON_MAX_THREADS) {
+    id = __atomic_fetch_add(&pysysmon_thread_counter, 1, __ATOMIC_RELAXED);
+    pysysmon_thread_entry_t *e = &thread_table[thread_table_count++];
+    e->tstate = ts;
+    e->python_thread_id = id;
+    e->gtid = PYSYSMON_GTID_BASE + id;
+    e->from_probe = 1;
+    e->seen = 1;
+  }
   pthread_mutex_unlock(&thread_table_mtx);
-  return -1;
+  return id;
+}
+
+/* Probe side (GIL held), after a complete walk: drop the entries whose
+ * tstate was not in the interpreter's thread list. */
+static void prune_thread_table(void) {
+  pthread_mutex_lock(&thread_table_mtx);
+  int n = 0;
+  for (int i = 0; i < thread_table_count; i++) {
+    if (thread_table[i].seen) {
+      thread_table[i].seen = 0;
+      thread_table[n++] = thread_table[i];
+    }
+  }
+  thread_table_count = n;
+  pthread_mutex_unlock(&thread_table_mtx);
 }
 
 /* ================================================================
@@ -177,6 +240,7 @@ static void pysysmon_stack_probe(void *arg) {
     max_depth = MAX_SUPPORTED_DEPTH;
 
   int nrec = 0;
+  int complete_walk = 1;
 
   unsigned long long t_req = mono_ns();
   PyGILState_STATE g = PyGILState_Ensure();
@@ -190,8 +254,12 @@ static void pysysmon_stack_probe(void *arg) {
       continue; /* the sampler's own GILState tstate */
     if (nrec >= MAX_SAMPLED_THREADS) {
       trunc_ticks++; /* review F4: count the tick, don't silently drop */
+      complete_walk = 0;
       break;
     }
+    /* every live thread, with or without a Python frame: keeps its table
+     * entry alive and gives it an id on first sight */
+    int py_tid = probe_thread_id(ts);
 
     PyFrameObject *frame = PyThreadState_GetFrame(ts); /* strong ref | NULL */
     if (!frame)
@@ -237,11 +305,13 @@ static void pysysmon_stack_probe(void *arg) {
 
     if (depth > 0) {
       rec->tstate = (unsigned long)ts;
-      rec->python_thread_id = lookup_python_thread_id(ts);
+      rec->python_thread_id = py_tid;
       rec->depth = depth;
       nrec++;
     }
   }
+  if (complete_walk)
+    prune_thread_table();
   PyGILState_Release(g);
   unsigned long long t_done = mono_ns();
   probe_ticks++;

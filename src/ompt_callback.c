@@ -686,9 +686,14 @@ void on_ompt_callback_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
       lgp = lexgion_end(&record_id);
       lgp->end_codeptr_ra = codeptr_ra;
     } else {
-      /* Piggybacked on enclosing region, no lexgion to pop */
-      lgp = top->lgp;
-      record_id = top->record_id;
+      /* Piggybacked on the enclosing parallel region, no lexgion to pop.
+       * Use the SAME record as the begin branch above. The stack top is not
+       * it: inside a parallel region the top is the implicit task's record,
+       * whose lexgion never gets a trace decision (trace_bit 0), so reading
+       * the top dropped every work_end record. */
+      lexgion_record_t *prec = enclosing_parallel_lexgion_record;
+      lgp = prec->lgp;
+      record_id = prec->record_id;
     }
     if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index) && lgp->trace_bit &&
         lexgion_check_event_enabled(lgp, OpenMP_domain_index,

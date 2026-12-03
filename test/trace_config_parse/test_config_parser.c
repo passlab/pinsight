@@ -116,7 +116,12 @@ void test_parsing() {
   int ret =
       system("cp doc/trace_config_example.txt trace_config.txt 2>/dev/null");
   if (ret != 0) {
-    ret = system("cp ../doc/trace_config_example.txt trace_config.txt");
+    ret = system(
+        "cp ../doc/trace_config_example.txt trace_config.txt 2>/dev/null");
+  }
+  if (ret != 0) {
+    /* running from test/trace_config_parse (the documented way) */
+    ret = system("cp ../../doc/trace_config_example.txt trace_config.txt");
   }
   if (ret != 0) {
     printf("[WARN] Could not copy trace_config_example.txt, trying local "
@@ -247,7 +252,7 @@ void test_parsing() {
     for (int k = 0; k < d->num_events; k++) {
       if (strcmp(d->event_table[k].name, "CUDA_kernel_launch") == 0)
         id_kernel = k;
-      if (strcmp(d->event_table[k].name, "CUDA_memcpy") == 0)
+      if (strcmp(d->event_table[k].name, "CUDA_memcpy_HtoD") == 0)
         id_memcpy = k; // Check if it exists
     }
 
@@ -267,13 +272,13 @@ void test_parsing() {
     if (id_memcpy != -1) {
       int memcpy_on = (events >> id_memcpy) & 1;
       if (memcpy_on)
-        printf("[PASS] CUDA.tracing: CUDA_memcpy is ON\n");
+        printf("[PASS] CUDA.tracing: CUDA_memcpy_HtoD is ON\n");
       else
-        printf("[FAIL] CUDA.tracing: CUDA_memcpy is OFF\n");
+        printf("[FAIL] CUDA.tracing: CUDA_memcpy_HtoD is OFF\n");
     } else {
       // Note: If the event name in config doesn't match any event, the parser
       // ignores it (or should warn).
-      printf("[WARN] CUDA_memcpy event not found in domain definition. Example "
+      printf("[WARN] CUDA_memcpy_HtoD event not found in domain definition. Example "
              "config might refer to non-existent event or subdomain setting "
              "not supported yet.\n");
     }
