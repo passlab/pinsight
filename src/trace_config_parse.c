@@ -1061,7 +1061,7 @@ static void parse_key_value(char *line) {
       sc->process_fraction = f;
     } else if (strcmp(key, "clock") == 0) {
       fprintf(stderr, "PInsight Warning: sampling 'clock' is not supported "
-                      "yet (G4, [Host.sampling] only). Ignoring.\n");
+                      "yet (G4, [Process.sampling] only). Ignoring.\n");
     } else {
       fprintf(stderr, "PInsight Warning: unknown [%s.sampling] key '%s'. "
                       "Ignoring.\n",
