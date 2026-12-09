@@ -34,7 +34,8 @@ extern int mpirank;
 #include "common_tp_fields_global_lttng_ust_tracepoint.h"
 #endif
 #ifdef PINSIGHT_OPENMP
-extern __thread int global_thread_num;
+#include "pinsight.h" /* pinsight_thread: the thread's object, whose tid
+                       * the records carry */
 extern __thread int omp_team_num;
 extern __thread int omp_thread_num;
 #endif
@@ -74,7 +75,7 @@ struct dimension_t {
     COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \
     LTTNG_UST_TP_FIELDS_BACKTRACE \
     lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
-    lttng_ust_field_integer(unsigned int, global_thread_num, global_thread_num) \
+    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
     lttng_ust_field_integer(unsigned int, omp_team_num, omp_team_num) \
     lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num) \
     lttng_ust_field_integer(unsigned int, devId, devId) \
@@ -95,7 +96,7 @@ struct dimension_t {
 #elif !defined(PINSIGHT_MPI) && defined(PINSIGHT_OPENMP)
 #define COMMON_LTTNG_UST_TP_FIELDS_MPI_OMP \
     LTTNG_UST_TP_FIELDS_BACKTRACE \
-    lttng_ust_field_integer(unsigned int, global_thread_num, global_thread_num) \
+    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
     lttng_ust_field_integer(unsigned int, omp_team_num, omp_team_num) \
     lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num) \
     lttng_ust_field_integer(unsigned int, devId, devId) \

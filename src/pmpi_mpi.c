@@ -172,11 +172,15 @@ int MPI_get_rank(void) {
   pinsight_check_pause(); /* cooperative pause for introspection */            \
   /* OFF/STANDBY killswitch: lgp = NULL signals epilogue to skip entirely */   \
   lexgion_t *lgp = NULL;                                                       \
+  /* the calling thread's object (registers the thread on its first call); \
+   * set whenever lgp is */                                                    \
+  pinsight_thread_t *_pt = NULL;                                               \
   if (DOMAIN_TRACE_ACTIVE(                                                  \
           domain_trace_config[MPI_domain_index].mode)) {               \
+    _pt = pinsight_thread_self();                                              \
     mpi_codeptr = __builtin_return_address(0);                                 \
     lexgion_record_t *_record =                                                \
-        lexgion_begin(MPI_LEXGION, MPI_FUNC##_LEXGION, mpi_codeptr);           \
+        lexgion_begin(_pt, MPI_LEXGION, MPI_FUNC##_LEXGION, mpi_codeptr);      \
     /* NULL on lexgion-table overflow: lgp stays NULL, epilogue skips */       \
     lgp = _record ? _record->lgp : NULL;                                       \
     /* Name resolution for named lexgion config matching. Runs once per        \
@@ -203,7 +207,7 @@ int MPI_get_rank(void) {
 #define PMPI_CALL_EPILOGUE(MPI_FUNC, ...)                                      \
   if (lgp) {                                                                   \
     unsigned int _traced = 0;                                                  \
-    lexgion_end_match_bit(mpi_codeptr, NULL, &_traced);                        \
+    lexgion_end_match_bit(_pt, mpi_codeptr, NULL, &_traced);                   \
     lgp->end_codeptr_ra = mpi_codeptr;                                         \
     if (PINSIGHT_SHOULD_TRACE(MPI_domain_index) && _traced) {                  \
       lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_end,            \

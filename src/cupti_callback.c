@@ -68,12 +68,6 @@ static inline int cuda_memcpy_event_id(int kind) {
   }
 }
 
-/* Atomic counter for assigning unique IDs to non-OpenMP threads
- * (pure CUDA host threads, CUDA driver internal threads).
- * Starts at 2000 to avoid colliding with OpenMP thread IDs (0..N-1).
- * Each OS thread has its own TLS copy of pinsight_thread_data, so
- * the only shared state is this counter — hence the atomic. */
-static _Atomic int cuda_thread_id_counter = 2000;
 
 /* ================================================================
  * Physical device mapping (CUDA counterpart of the ROCm fix in
@@ -192,13 +186,13 @@ static inline uint64_t cuda_fast_timestamp(void) {
 }
 
 /**
- * Ensure pinsight_thread_data is initialized for the calling thread.
+ * The calling thread's object, bound to CUDA on its first CUDA callback.
+ * CUDA has no number of its own for a thread (local_id -1).
  */
-static inline void cuda_ensure_thread_init(void) {
-  if (!pinsight_thread_data.initialized) {
-    int tid = __atomic_fetch_add(&cuda_thread_id_counter, 1, __ATOMIC_RELAXED);
-    init_thread_data(tid);
-  }
+static inline pinsight_thread_t *cuda_thread(void) {
+  pinsight_thread_t *t = pinsight_thread_self();
+  pinsight_thread_bind(t, CUDA_domain_index, -1);
+  return t;
 }
 
 /* ================================================================
@@ -553,7 +547,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
    *    one-shot clock calibration (first callback only).
    *    cupti_activity_init_once() is safe here: a CUDA context exists
    *    (this is a CUDA API callback), making cuptiActivityEnable valid. */
-  cuda_ensure_thread_init();
+  pinsight_thread_t *t = cuda_thread();
   if (cbInfo->context) /* cuptiActivityEnable needs a context */
     cupti_activity_init_once();
   cuda_calibrate_once();
@@ -617,7 +611,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(CUDA_LEXGION, CUDA_EVENT_KERNEL_LAUNCH, codeptr);
+          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_KERNEL_LAUNCH, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -682,7 +676,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
       unsigned int traced = 0; /* this instance's decision */
-      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
       if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         uint64_t timeStamp = cuda_fast_timestamp();
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaKernelLaunch_end,
@@ -703,7 +697,8 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
     int event_id = cuda_memcpy_event_id(kind);
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
-      lexgion_record_t *record = lexgion_begin(CUDA_LEXGION, event_id, codeptr);
+      lexgion_record_t *record =
+          lexgion_begin(t, CUDA_LEXGION, event_id, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -738,7 +733,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
       unsigned int traced = 0; /* this instance's decision */
-      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
       if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         const char *funName = cbInfo->functionName;
@@ -762,7 +757,8 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       int kind = p->kind;
       int event_id = CUDA_EVENT_MEMCPY_ASYNC;
 
-      lexgion_record_t *record = lexgion_begin(CUDA_LEXGION, event_id, codeptr);
+      lexgion_record_t *record =
+          lexgion_begin(t, CUDA_LEXGION, event_id, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -802,7 +798,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
       unsigned int traced = 0; /* this instance's decision */
-      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
       if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         const char *funName = cbInfo->functionName;
@@ -825,7 +821,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(CUDA_LEXGION, CUDA_EVENT_MALLOC, codeptr);
+          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_MALLOC, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -855,7 +851,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
       unsigned int traced = 0; /* this instance's decision */
-      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
       if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         /* At EXIT the device address has been written into *devPtr */
         void *dev_ptr = p->devPtr ? *(p->devPtr) : NULL;
@@ -878,7 +874,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(CUDA_LEXGION, CUDA_EVENT_FREE, codeptr);
+          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_FREE, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -909,7 +905,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
       unsigned int traced = 0; /* this instance's decision */
-      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
       if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         uint64_t timeStamp = cuda_fast_timestamp();
@@ -929,7 +925,8 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(CUDA_LEXGION, CUDA_EVENT_DEVICE_SYNCHRONIZE, codeptr);
+          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_DEVICE_SYNCHRONIZE,
+                        codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -958,7 +955,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
       unsigned int traced = 0; /* this instance's decision */
-      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
       if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         uint64_t timeStamp = cuda_fast_timestamp();
@@ -988,7 +985,8 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       ctxStreamId.streamId = streamId;
 
       lexgion_record_t *record =
-          lexgion_begin(CUDA_LEXGION, CUDA_EVENT_STREAM_SYNCHRONIZE, codeptr);
+          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_STREAM_SYNCHRONIZE,
+                        codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -1018,7 +1016,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       }
     } else if (cbInfo->callbackSite == CUPTI_API_EXIT) {
       unsigned int traced = 0; /* this instance's decision */
-      lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+      lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
       if (lgp && PINSIGHT_SHOULD_TRACE(CUDA_domain_index) && traced) {
         int return_val = *((int *)cbInfo->functionReturnValue);
         uint64_t timeStamp = cuda_fast_timestamp();

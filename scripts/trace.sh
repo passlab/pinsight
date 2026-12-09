@@ -182,6 +182,6 @@ fi
 #do
 #   echo "=================== Thread $i events ============================================="
    # only dump the first 20 matching records
-#   babeltrace ${TRACING_OUTPUT_DEST} | grep -m 20 "global_thread_num = $i,"
+#   babeltrace ${TRACING_OUTPUT_DEST} | grep -m 20 "tid = $i,"
 #done
 

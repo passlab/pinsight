@@ -1,18 +1,19 @@
 #!/bin/bash
-# One thread, one number: PInsight's thread identity when more than one domain
-# uses a thread, and when a domain's runtime starts late on a thread that
-# another domain already uses.
+# One thread, one identity: PInsight's thread identity when more than one
+# domain uses a thread, and when a domain's runtime starts late on a thread
+# that another domain already uses.
 #
 # Every session adds the LTTng `vpid` and `vtid` contexts, so each record
-# carries the process and OS thread ids, and PInsight's number
-# (global_thread_num) can be compared with them.
+# carries the process and OS thread ids. PInsight's own field for the thread,
+# `tid`, is the OS thread id (design D34/D35): it must equal `vtid` in every
+# record, and each OS thread must have one.
 #
 #   T1  Python calls an OpenMP library (the OpenMP runtime starts late)
 #   T2  OpenMP first, then CUDA on the same threads
 #   T3  CUDA first, then OpenMP starts late on the same thread
 #   T4  Python threads: stack samples and function records name the same thread
-#   T5  plain OpenMP program: thread numbers are 0..N-1; a nested parallel
-#       region started by a worker thread
+#   T5  plain OpenMP program; a nested parallel region started by a worker
+#       thread
 #   T6  MPI + OpenMP, two ranks; MPI also on a plain pthread
 #   T7  Python + MPI + OpenMP (+ CUDA when there is a GPU), two ranks
 #   T8  native MPI + OpenMP + CUDA, two ranks
@@ -74,12 +75,12 @@ T1)
   session $PY $OMP; pyrun "$HERE/py_omp.py" "$W/libompwork.so"; finish
   ok "program output" "$(grep -x '[0-9]*' "$W/out" | head -1)" 4995000
   ok "OS threads that ran both Python and OpenMP" "$(st threads python openmp)" 2
-  xfail "function_end == function_begin" "$(st count python function_end)" "$(st count python function_begin)" \
-    "the OpenMP runtime's thread start resets the thread's open regions"
+  ok "function_end == function_begin" "$(st count python function_end)" "$(st count python function_begin)"
   ok "OpenMP records: OS threads without one number" "$(st threads_not_one_number openmp)" 0
   ok "OpenMP records: numbers shared by two OS threads" "$(st numbers_shared openmp)" 0
+  ok "OpenMP records: tid is not the OS thread id" "$(st tid_not_vtid openmp)" 0
   xfail "Python and OpenMP records: OS threads without one number" "$(st threads_not_one_number python openmp)" 0 \
-    "Python records carry no global_thread_num (plan step 3)"
+    "Python records carry no tid (plan step 3)"
   ;;
 T2)
   echo "== T2: OpenMP first, then CUDA on the same threads =="
@@ -90,6 +91,7 @@ T2)
   ok "OS threads that ran both OpenMP and CUDA" "$(st threads openmp cuda)" 2
   ok "OpenMP and CUDA records: OS threads without one number" "$(st threads_not_one_number openmp cuda)" 0
   ok "numbers shared by two OS threads" "$(st numbers_shared openmp cuda)" 0
+  ok "OpenMP and CUDA records: tid is not the OS thread id" "$(st tid_not_vtid openmp cuda)" 0
   ok "CUDA begin/end difference" "$(st begin_end_diff cuda)" 0
   ;;
 T3)
@@ -100,8 +102,8 @@ T3)
   session $OMP $CUDA; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/cuda_omp" "$W/libompwork.so" >"$W/out" 2>"$W/err"; finish
   ok "program output" "$(head -1 "$W/out")" "cuda_omp 999000"
   ok "OS threads that ran both CUDA and OpenMP" "$(st threads cuda openmp)" 1
-  xfail "CUDA and OpenMP records: OS threads without one number" "$(st threads_not_one_number cuda openmp)" 0 \
-    "the OpenMP runtime's thread start renumbers a thread CUDA already numbered"
+  ok "CUDA and OpenMP records: OS threads without one number" "$(st threads_not_one_number cuda openmp)" 0
+  ok "CUDA and OpenMP records: tid is not the OS thread id" "$(st tid_not_vtid cuda openmp)" 0
   ok "CUDA begin/end difference" "$(st begin_end_diff cuda)" 0
   ;;
 T4)
@@ -126,16 +128,13 @@ T5)
   ok "four threads: OS threads" "$(st threads openmp)" 4
   ok "four threads: OS threads without one number" "$(st threads_not_one_number openmp)" 0
   ok "four threads: numbers shared by two OS threads" "$(st numbers_shared openmp)" 0
-  ok "four threads: records of an unregistered thread (-1)" "$(st unregistered)" 0
+  ok "four threads: tid is not the OS thread id" "$(st tid_not_vtid openmp)" 0
   ok "four threads: begin/end difference" "$(st begin_end_diff openmp)" 0
-  xfail "four threads: thread numbers are not 0..N-1 (0 = they are)" "$(st numbers_not_dense openmp)" 0 \
-    "numbers are the OpenMP runtime's internal ids: $(st numbers openmp)"
   session $OMP
   # in a subshell, so that the shell's own report of a crash stays out of the log
   RC=$( (PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" "$W/omp_threads" nested >"$W/out" 2>"$W/err"; echo $?) 2>/dev/null )
   finish
-  xfail "nested region from a worker: exit status" "$RC" 0 \
-    "parallel_end on a worker takes the enclosing region from the worker's stack, which does not hold it"
+  ok "nested region from a worker: exit status" "$RC" 0
   if [ "$RC" = 0 ]; then
     ok "nested region from a worker: program output" "$(head -1 "$W/out")" "omp_threads 39990002"
     ok "nested region from a worker: begin/end difference" "$(st begin_end_diff openmp)" 0
@@ -154,8 +153,8 @@ T6)
   ok "OS threads with MPI records (main, worker, pthread per rank)" "$(st threads mpi)" 6
   ok "OS threads that ran both MPI and OpenMP" "$(st threads mpi openmp)" 4
   ok "MPI and OpenMP records: OS threads without one number" "$(st threads_not_one_number mpi openmp)" 0
-  xfail "numbers shared by two OS threads of one process" "$(st numbers_shared mpi openmp)" 0 \
-    "a thread no domain has numbered writes MPI records with 0, the main thread's number"
+  ok "numbers shared by two OS threads of one process" "$(st numbers_shared mpi openmp)" 0
+  ok "MPI and OpenMP records: tid is not the OS thread id" "$(st tid_not_vtid mpi openmp)" 0
   ok "MPI begin/end difference" "$(st begin_end_diff mpi)" 0
   ok "OpenMP begin/end difference" "$(st begin_end_diff openmp)" 0
   ;;
@@ -174,12 +173,11 @@ T7)
   ok "ranks that finished" "$(grep -c '^py_mix rank [01]: 39 46 2$' "$W/out")" 2
   ok "processes with records of every domain" "$(st processes python $DOMS)" 2
   ok "OS threads that ran every domain (two Python threads per rank)" "$(st threads python $DOMS)" 4
-  xfail "function_end == function_begin" "$(st count python function_end)" "$(st count python function_begin)" \
-    "the OpenMP runtime's thread start resets the thread's open regions"
-  xfail "$DOMS records: OS threads without one number" "$(st threads_not_one_number $DOMS)" 0 \
-    "the OpenMP runtime's thread start renumbers a thread Python already numbered"
+  ok "function_end == function_begin" "$(st count python function_end)" "$(st count python function_begin)"
+  ok "$DOMS records: OS threads without one number" "$(st threads_not_one_number $DOMS)" 0
+  ok "$DOMS records: tid is not the OS thread id" "$(st tid_not_vtid $DOMS)" 0
   xfail "all domains: OS threads without one number" "$(st threads_not_one_number python $DOMS)" 0 \
-    "Python records carry no global_thread_num (plan step 3)"
+    "Python records carry no tid (plan step 3)"
   ok "MPI begin/end difference" "$(st begin_end_diff mpi)" 0
   ;;
 T8)
@@ -196,6 +194,7 @@ T8)
   ok "OS threads that ran all three (main and worker per rank)" "$(st threads mpi openmp cuda)" 4
   ok "MPI, OpenMP and CUDA records: OS threads without one number" "$(st threads_not_one_number mpi openmp cuda)" 0
   ok "numbers shared by two OS threads of one process" "$(st numbers_shared mpi openmp cuda)" 0
+  ok "MPI, OpenMP and CUDA records: tid is not the OS thread id" "$(st tid_not_vtid mpi openmp cuda)" 0
   ok "MPI begin/end difference" "$(st begin_end_diff mpi)" 0
   ok "OpenMP begin/end difference" "$(st begin_end_diff openmp)" 0
   ok "CUDA begin/end difference" "$(st begin_end_diff cuda)" 0

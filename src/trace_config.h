@@ -261,12 +261,6 @@ extern domain_sampling_config_t domain_sampling_config[MAX_NUM_DOMAINS];
 extern void domain_sampling_config_seed_defaults(void);
 #define PINSIGHT_SAMPLING_DEFAULT_MAX_DEPTH 128
 
-/* Reserved gtid block for PInsight-internal threads (thread-numbering D3,
- * 2026-08-31): never assigned to app threads, never renumbered by any
- * domain init path. 5000 = control thread (future wiring), 5001+ = sampler
- * threads. */
-#define PINSIGHT_UTILITY_GTID_BASE 5000
-
 /**
  * The domain trace config that specifies the events on/off for the
  * domain

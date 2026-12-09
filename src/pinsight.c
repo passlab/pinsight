@@ -8,12 +8,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-__thread pinsight_thread_data_t pinsight_thread_data;
-/* Referenced by every domain's tracepoints (CUDA, Python, MPI, enter/exit),
- * so it must live here in the always-compiled core, not in ompt_callback.c —
- * a PINSIGHT_OPENMP=FALSE build otherwise ships an unresolved symbol that
- * kills LD_PRELOAD at load time. */
-__thread int global_thread_num = 0;
 
 /**
  * Fire auto-trigger mode changes when a lexgion reaches max_num_traces.
@@ -94,7 +88,9 @@ void pinsight_fire_window_end(lexgion_trace_config_t *tc) {
  * (num_finite_seen / num_finite_capped, the latter reset on the generation bump)
  * for an O(1) gate. */
 int pinsight_all_seen_lexgions_capped(void) {
-  pinsight_thread_data_t *td = &pinsight_thread_data;
+  /* reached only at a region's cap edge (see above), so it looks the thread
+   * up itself rather than making lexgion_post_trace_update() take it */
+  pinsight_thread_t *td = pinsight_thread_self();
   int seen_finite = 0;
   for (int i = 0; i < td->num_lexgions; i++) {
     lexgion_t *lg = &td->lexgions[i];
@@ -112,50 +108,34 @@ int pinsight_all_seen_lexgions_capped(void) {
  * have been moved to pinsight_control_thread.c. The control thread now
  * handles introspection, pause/resume, and callback re-registration. */
 
-/** init thread data
- */
-pinsight_thread_data_t *init_thread_data(int _thread_num) {
-  global_thread_num = _thread_num;
-  //    pinsight_thread_data.thread_type = thread_type;
-  pinsight_thread_data.stack_top = -1;
-  pinsight_thread_data.current_record = NULL;
-  pinsight_thread_data.num_lexgions = 0;
-  pinsight_thread_data.recent_lexgion = -1;
-
-  pinsight_thread_data.initialized = 1;
-
-  return &pinsight_thread_data;
-}
-
 /**
  * push the encounting lexgion instance to the stack
  * @param lgp
  * @param record_id
  */
-lexgion_record_t *push_lexgion(lexgion_t *lgp, unsigned int record_id) {
-  int top = pinsight_thread_data.stack_top + 1;
+lexgion_record_t *push_lexgion(pinsight_thread_t *t, lexgion_t *lgp,
+                               unsigned int record_id) {
+  int top = t->stack_top + 1;
   if (top == MAX_LEXGION_STACK_DEPTH) {
     /* warn once per thread: this fires per skipped push and deep Python
      * call chains would otherwise flood stderr (and the flood itself is a
      * bigger perturbation than the skipped records) */
-    static __thread int stack_overflow_warned = 0;
-    if (!stack_overflow_warned) {
-      stack_overflow_warned = 1;
+    if (!t->stack_overflow_warned) {
+      t->stack_overflow_warned = 1;
       fprintf(stderr,
               "PInsight WARNING: thread %d lexgion stack overflow (depth %d); "
               "deeper nested regions on this thread are not tracked. Rebuild "
               "with -DMAX_LEXGION_STACK_DEPTH=<n> if deeper nesting matters.\n",
-              global_thread_num, MAX_LEXGION_STACK_DEPTH);
+              t->tid, MAX_LEXGION_STACK_DEPTH);
     }
     return NULL;
   }
-  lexgion_record_t *record = &pinsight_thread_data.lexgion_stack[top];
+  lexgion_record_t *record = &t->lexgion_stack[top];
   record->lgp = lgp;
   record->record_id = record_id;
   record->trace_bit = 0;
-  record->parent = pinsight_thread_data.current_record;
-  pinsight_thread_data.current_record = record;
-  pinsight_thread_data.stack_top = top;
+  record->link = NULL;
+  t->stack_top = top;
 
   return record;
 }
@@ -166,16 +146,14 @@ lexgion_record_t *push_lexgion(lexgion_t *lgp, unsigned int record_id) {
  * @param record_id
  * @return
  */
-lexgion_t *pop_lexgion(unsigned int *record_id) {
-  lexgion_record_t *record = pinsight_thread_data.current_record;
-  if (record == NULL)
+lexgion_t *pop_lexgion(pinsight_thread_t *t, unsigned int *record_id) {
+  if (t->stack_top < 0)
     return NULL;
-  lexgion_t *lgp = record->lgp;
+  lexgion_record_t *record = &t->lexgion_stack[t->stack_top];
   if (record_id != NULL)
     *record_id = record->record_id;
-  pinsight_thread_data.current_record = record->parent;
-  pinsight_thread_data.stack_top--;
-  return lgp;
+  t->stack_top--;
+  return record->lgp;
 }
 
 /**
@@ -185,34 +163,28 @@ lexgion_t *pop_lexgion(unsigned int *record_id) {
  * @param index  out: the lexgion's index in the table
  * @return the lexgion, or NULL if this thread has not seen it
  */
-lexgion_t *find_lexgion(int class, int type, const void *codeptr_ra,
-                        int *index) {
+lexgion_t *find_lexgion(pinsight_thread_t *t, int class, int type,
+                        const void *codeptr_ra, int *index) {
   /* play it safe for dealing with data race */
-  if (pinsight_thread_data.recent_lexgion < 0 ||
-      pinsight_thread_data.num_lexgions <= 0)
+  if (t->recent_lexgion < 0 || t->num_lexgions <= 0)
     return NULL;
   int i;
-  lexgion_t *lgp;
+  lexgion_t *lexgions = t->lexgions;
 
   /* search forward from the most recent one */
-  for (i = pinsight_thread_data.recent_lexgion;
-       i < pinsight_thread_data.num_lexgions; i++) {
-    if (class == pinsight_thread_data.lexgions[i].class &&
-        type == pinsight_thread_data.lexgions[i].type &&
-        pinsight_thread_data.lexgions[i].codeptr_ra == codeptr_ra) {
+  for (i = t->recent_lexgion; i < t->num_lexgions; i++) {
+    if (class == lexgions[i].class && type == lexgions[i].type &&
+        lexgions[i].codeptr_ra == codeptr_ra) {
       *index = i;
-      lgp = &pinsight_thread_data.lexgions[i];
-      return lgp;
+      return &lexgions[i];
     }
   }
   /* search from 0 to most recent one */
-  for (i = 0; i < pinsight_thread_data.recent_lexgion; i++) {
-    if (class == pinsight_thread_data.lexgions[i].class &&
-        pinsight_thread_data.lexgions[i].codeptr_ra == codeptr_ra &&
-        type == pinsight_thread_data.lexgions[i].type) {
+  for (i = 0; i < t->recent_lexgion; i++) {
+    if (class == lexgions[i].class && lexgions[i].codeptr_ra == codeptr_ra &&
+        type == lexgions[i].type) {
       *index = i;
-      lgp = &pinsight_thread_data.lexgions[i];
-      return lgp;
+      return &lexgions[i];
     }
   }
   return NULL;
@@ -224,12 +196,13 @@ lexgion_t *find_lexgion(int class, int type, const void *codeptr_ra,
  * calls this directly for an instance it cannot push (stack full).
  * This is a thread-specific call.
  */
-lexgion_t *lexgion_enter(int class, int type, const void *codeptr_ra) {
+lexgion_t *lexgion_enter(pinsight_thread_t *t, int class, int type,
+                         const void *codeptr_ra) {
   int index;
 
-  lexgion_t *lgp = find_lexgion(class, type, codeptr_ra, &index);
+  lexgion_t *lgp = find_lexgion(t, class, type, codeptr_ra, &index);
   if (lgp == NULL) {
-    if (pinsight_thread_data.num_lexgions == MAX_NUM_LEXGIONS) {
+    if (t->num_lexgions == MAX_NUM_LEXGIONS) {
       /* Table full and this is a NEW lexgion: warn once per thread and make
        * the caller skip this region. The cap must only gate new entries —
        * known lexgions (found above) keep resolving, so one domain flooding
@@ -237,21 +210,20 @@ lexgion_t *lexgion_enter(int class, int type, const void *codeptr_ra) {
        * down the other domains. Callers must tolerate NULL, and their
        * region-end paths must use lexgion_end_match() so a skipped begin
        * never unbalances the record stack. */
-      static __thread int lexgion_overflow_warned = 0;
-      if (!lexgion_overflow_warned) {
-        lexgion_overflow_warned = 1;
+      if (!t->lexgion_overflow_warned) {
+        t->lexgion_overflow_warned = 1;
         fprintf(stderr,
                 "PInsight WARNING: thread %d reached the max number of "
                 "lexgions (%d); further new lexgions on this thread are not "
                 "tracked. Rebuild with -DMAX_NUM_LEXGIONS=<n> or restrict "
                 "traced regions (named lexgions / event filters).\n",
-                global_thread_num, MAX_NUM_LEXGIONS);
+                t->tid, MAX_NUM_LEXGIONS);
       }
       return NULL;
     }
-    index = pinsight_thread_data.num_lexgions;
-    lgp = &pinsight_thread_data.lexgions[index];
-    pinsight_thread_data.num_lexgions++;
+    index = t->num_lexgions;
+    lgp = &t->lexgions[index];
+    t->num_lexgions++;
     lgp->codeptr_ra = codeptr_ra;
     lgp->type = type;
     lgp->class = class;
@@ -266,9 +238,11 @@ lexgion_t *lexgion_enter(int class, int type, const void *codeptr_ra) {
         -1; /* force mismatch to trigger config resolution */
     lgp->name_resolved_gen =
         (unsigned int)-1; /* force name resolution on first callback */
-    /* lgp->name and lgp->filename_hint are NULL from TLS zero-init */
+    /* lgp->name and lgp->filename_hint are NULL: an unused entry of the
+     * table is zero (fresh mapping, or pages given back when an earlier
+     * thread that owned the object exited) */
   }
-  pinsight_thread_data.recent_lexgion = index; /* cache it for future search */
+  t->recent_lexgion = index; /* cache it for future search */
 
   lgp->num_exes_after_last_trace++;
   lgp->counter++; // counter only increment
@@ -285,11 +259,12 @@ lexgion_t *lexgion_enter(int class, int type, const void *codeptr_ra) {
  * @return NULL if the lexgion table or the stack is full.
  * This is a thread-specific call.
  */
-lexgion_record_t *lexgion_begin(int class, int type, const void *codeptr_ra) {
-  lexgion_t *lgp = lexgion_enter(class, type, codeptr_ra);
+lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int class, int type,
+                                const void *codeptr_ra) {
+  lexgion_t *lgp = lexgion_enter(t, class, type, codeptr_ra);
   if (lgp == NULL)
     return NULL;
-  return push_lexgion(lgp, lgp->counter);
+  return push_lexgion(t, lgp, lgp->counter);
 }
 
 /**
@@ -298,8 +273,8 @@ lexgion_record_t *lexgion_begin(int class, int type, const void *codeptr_ra) {
  * @param record_id: record_id of the lexgion instance that is just ended.
  * @return
  */
-lexgion_t *lexgion_end(unsigned int *record_id) {
-  return pop_lexgion(record_id);
+lexgion_t *lexgion_end(pinsight_thread_t *t, unsigned int *record_id) {
+  return pop_lexgion(t, record_id);
 }
 
 /**
@@ -314,49 +289,30 @@ lexgion_t *lexgion_end(unsigned int *record_id) {
  *     sweep the stale records away or the stack fills up.
  * Records above the match are stale by construction (their frames are gone).
  */
-lexgion_t *lexgion_end_match(const void *codeptr_ra, unsigned int *record_id) {
-  return lexgion_end_match_bit(codeptr_ra, record_id, NULL);
+lexgion_t *lexgion_end_match(pinsight_thread_t *t, const void *codeptr_ra,
+                             unsigned int *record_id) {
+  return lexgion_end_match_bit(t, codeptr_ra, record_id, NULL);
 }
 
 /** lexgion_end_match() that also returns the matched instance's trace_bit
  * (the per-instance decision stored in its stack record). */
-lexgion_t *lexgion_end_match_bit(const void *codeptr_ra,
+lexgion_t *lexgion_end_match_bit(pinsight_thread_t *t, const void *codeptr_ra,
                                  unsigned int *record_id,
                                  unsigned int *trace_bit) {
-  lexgion_record_t *record = pinsight_thread_data.current_record;
-  while (record != NULL &&
-         (record->lgp == NULL || record->lgp->codeptr_ra != codeptr_ra))
-    record = record->parent;
-  if (record == NULL)
+  int i = t->stack_top;
+  while (i >= 0 && (t->lexgion_stack[i].lgp == NULL ||
+                    t->lexgion_stack[i].lgp->codeptr_ra != codeptr_ra))
+    i--;
+  if (i < 0)
     return NULL; /* no matching begin on the stack: pop nothing */
+  lexgion_record_t *record = &t->lexgion_stack[i];
   if (trace_bit != NULL)
     *trace_bit = record->trace_bit;
-  lexgion_record_t *stop = record->parent;
-  lexgion_t *lgp = NULL;
-  while (pinsight_thread_data.current_record != stop)
-    lgp = pop_lexgion(record_id);
-  return lgp; /* the matching lexgion (last one popped) */
+  if (record_id != NULL)
+    *record_id = record->record_id;
+  t->stack_top = i - 1; /* pop the match and every record above it */
+  return record->lgp;
 }
-
-/**
- * search the lexgion stack to find the topmost lexgion record in the stack of
- * the specified type.
- * @param type
- * @return
- */
-lexgion_record_t *top_lexgion_type(int class, int type) {
-  lexgion_record_t *record = pinsight_thread_data.current_record;
-  while (record != NULL) {
-    lexgion_t *lgp = record->lgp;
-    if (lgp->class == class && lgp->type == type) {
-      return record;
-    }
-    record = record->parent;
-  }
-  return NULL;
-}
-
-lexgion_record_t *top_lexgion() { return pinsight_thread_data.current_record; }
 
 /**
  * Decide whether the instance of a lexgion that is beginning is traced for the

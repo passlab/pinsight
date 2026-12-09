@@ -25,10 +25,11 @@ extern int mpirank;
 #endif
 
 #if defined(PINSIGHT_OPENMP)
-extern __thread int global_thread_num;
+#include "pinsight.h" /* pinsight_thread: the thread's object, whose tid
+                       * the records carry */
 extern __thread int omp_thread_num;
 #define COMMON_LTTNG_UST_TP_FIELDS_OMP \
-    lttng_ust_field_integer(unsigned int, global_thread_num, global_thread_num) \
+    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
     lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num)
 #else
 #define COMMON_LTTNG_UST_TP_FIELDS_OMP

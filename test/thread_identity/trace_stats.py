@@ -4,9 +4,10 @@
 usage: trace_stats.py TRACE.txt METRIC [ARG...]
 
 Every record line carries the process id and the OS thread id as the LTTng
-contexts `vpid` and `vtid`; a thread is the pair of the two. PInsight's
-thread number is the field `global_thread_num`; Python records also carry
-`python_thread_id`.
+contexts `vpid` and `vtid`; a thread is the pair of the two. PInsight's own
+record of the thread is the field `tid`, which must equal `vtid` (design
+D34/D35); Python records carry `python_thread_id` (and `tid` from plan
+step 3).
 """
 import collections
 import re
@@ -15,10 +16,9 @@ import sys
 EV = re.compile(r' (\w+_lttng_ust):(\w+): ')
 VTID = re.compile(r'\bvtid = (\d+)')
 VPID = re.compile(r'\bvpid = (\d+)')
-GTN = re.compile(r'\bglobal_thread_num = (-?\d+)')
+TID = re.compile(r'\btid = (-?\d+)')   # not vtid: no word boundary inside it
 PYTID = re.compile(r'\bpython_thread_id = (-?\d+)')
 QUAL = re.compile(r'\bqualname = "([^"]*)"')
-UNREGISTERED = {-1, 4294967295}
 # Records that are not written by an application thread about itself: a
 # process-level record, or one written by PInsight's own thread about
 # another thread. They are left out of the per-thread checks.
@@ -41,7 +41,7 @@ def records(path):
         if v:
             pid = VPID.search(line)
             v = (int(pid.group(1)) if pid else 0, int(v.group(1)))
-        g = GTN.search(line)
+        g = TID.search(line)
         yield (m.group(1), m.group(2), v,
                int(g.group(1)) if g else None, line)
 
@@ -51,7 +51,7 @@ def count(path, provider, event):
 
 
 def numbers_by_thread(path, providers):
-    """OS thread (pid, tid) -> set of global_thread_num, over the given providers.
+    """OS thread (pid, vtid) -> set of the records' tid, over the given providers.
     A record without the field contributes None."""
     want = {PROVIDER[p] for p in providers}
     by = collections.defaultdict(set)
@@ -90,19 +90,13 @@ def main():
                 if g is not None:
                     owner[(v[0], g)].add(v)
         print(sum(1 for vs in owner.values() if len(vs) > 1))
-    elif metric == 'numbers_not_dense':       # processes whose numbers are not exactly 0..N-1 for their N OS threads
-        by, _, _ = numbers_by_thread(path, args)
-        nums = collections.defaultdict(set)
-        threads = collections.Counter()
-        for v, s in by.items():
-            threads[v[0]] += 1
-            nums[v[0]] |= {g for g in s if g is not None}
-        print(sum(1 for p in threads if nums[p] != set(range(threads[p]))))
     elif metric == 'numbers':                 # the numbers themselves, for the log
         by, _, _ = numbers_by_thread(path, args)
         print(','.join(str(g) for g in sorted({g for s in by.values() for g in s if g is not None})))
-    elif metric == 'unregistered':            # records whose number is -1
-        print(sum(1 for _, e, _, g, _ in records(path) if g in UNREGISTERED and thread_record(e)))
+    elif metric == 'tid_not_vtid':            # records of the given providers whose tid is not their vtid
+        want = {PROVIDER[p] for p in args}
+        print(sum(1 for p, e, v, g, _ in records(path)
+                  if p in want and thread_record(e) and v is not None and g != v[1]))
     elif metric in ('sample_ids_per_tstate_bad', 'sample_function_id_mismatch', 'sample_count'):
         samples = [l for p, e, _, _, l in records(path) if e == 'stack_sample']
         if metric == 'sample_count':

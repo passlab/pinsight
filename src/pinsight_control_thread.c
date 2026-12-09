@@ -290,6 +290,9 @@ static void control_apply_all_modes(void) {
  * ================================================================ */
 static void *pinsight_control_loop(void *arg) {
     (void)arg;
+    /* One of PInsight's own threads (it may write records, e.g. manifest
+     * bursts and mode switches). */
+    pinsight_thread_register(PINSIGHT_THREAD_UTILITY);
 
     /* Block SIGUSR1 on the control thread — the signal should be
      * delivered to an app thread that runs our handler.

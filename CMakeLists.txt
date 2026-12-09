@@ -45,6 +45,8 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/pinsight_config.h.cmake.in
 set(SOURCE_FILES
         src/pinsight.h
         src/pinsight.c
+        src/pinsight_thread.h
+        src/pinsight_thread.c
         src/pinsight_control_thread.h
         src/pinsight_control_thread.c
         src/backtrace.c

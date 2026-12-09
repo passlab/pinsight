@@ -108,17 +108,12 @@ static inline int hip_memcpy_event_id(int kind) {
     }
 }
 
-/* Thread IDs for pure HIP host threads start at 4000 to avoid collisions:
- *   OpenMP: 0+, CUDA: 2000+, Python: 3000+, HIP: 4000+
- * Plain int + __atomic builtins: clang rejects __atomic_* on _Atomic-qualified
- * objects (GCC accepts both). */
-static int hip_thread_id_counter = 4000;
-
-static inline void hip_ensure_thread_init(void) {
-    if (!pinsight_thread_data.initialized) {
-        int tid = __atomic_fetch_add(&hip_thread_id_counter, 1, __ATOMIC_RELAXED);
-        init_thread_data(tid);
-    }
+/* The calling thread's object, bound to HIP on its first HIP callback. HIP
+ * has no number of its own for a thread (local_id -1). */
+static inline pinsight_thread_t *hip_thread(void) {
+    pinsight_thread_t *t = pinsight_thread_self();
+    pinsight_thread_bind(t, HIP_domain_index, -1);
+    return t;
 }
 
 /* ================================================================
@@ -410,7 +405,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
     }
 
     /* 4. Thread init + one-shot clock calibration (first callback only) */
-    hip_ensure_thread_init();
+    pinsight_thread_t *t = hip_thread();
     hip_calibrate_once();
 
     int devId = hip_get_cached_device();
@@ -432,7 +427,8 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(ROCL_LEXGION, HIP_EVENT_KERNEL_LAUNCH, codeptr);
+                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_KERNEL_LAUNCH,
+                              codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -469,7 +465,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
             unsigned int traced = 0; /* this instance's decision */
-            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
             if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 uint64_t ts = hip_fast_timestamp();
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
@@ -493,7 +489,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(ROCL_LEXGION, event_id, codeptr);
+                lexgion_begin(t, ROCL_LEXGION, event_id, codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -528,7 +524,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
             unsigned int traced = 0; /* this instance's decision */
-            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
             if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
@@ -551,7 +547,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(ROCL_LEXGION, event_id, codeptr);
+                lexgion_begin(t, ROCL_LEXGION, event_id, codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -586,7 +582,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
             unsigned int traced = 0; /* this instance's decision */
-            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
             if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
@@ -607,7 +603,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(ROCL_LEXGION, HIP_EVENT_MALLOC, codeptr);
+                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_MALLOC, codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -639,7 +635,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
             unsigned int traced = 0; /* this instance's decision */
-            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
             if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 /* At EXIT the device address has been written into *ptr */
                 void *dev_ptr = api_data->args.hipMalloc.ptr
@@ -663,7 +659,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(ROCL_LEXGION, HIP_EVENT_FREE, codeptr);
+                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_FREE, codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -695,7 +691,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
             unsigned int traced = 0; /* this instance's decision */
-            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
             if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
@@ -716,7 +712,8 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(ROCL_LEXGION, HIP_EVENT_DEVICE_SYNCHRONIZE, codeptr);
+                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_DEVICE_SYNCHRONIZE,
+                              codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -747,7 +744,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
             unsigned int traced = 0; /* this instance's decision */
-            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
             if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();
@@ -768,7 +765,8 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(ROCL_LEXGION, HIP_EVENT_STREAM_SYNCHRONIZE, codeptr);
+                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_STREAM_SYNCHRONIZE,
+                              codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -803,7 +801,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             }
         } else if (api_data->phase == ACTIVITY_API_PHASE_EXIT) {
             unsigned int traced = 0; /* this instance's decision */
-            lexgion_t *lgp = lexgion_end_match_bit(codeptr, NULL, &traced);
+            lexgion_t *lgp = lexgion_end_match_bit(t, codeptr, NULL, &traced);
             if (lgp && PINSIGHT_SHOULD_TRACE(HIP_domain_index) && traced) {
                 int rv      = 0; /* hip_api_data_t has no retval field */
                 uint64_t ts = hip_fast_timestamp();

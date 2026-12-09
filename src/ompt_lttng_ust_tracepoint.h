@@ -24,7 +24,8 @@ extern int mpirank ;
 #else
 #define LTTNG_UST_TP_FIELDS_BACKTRACE
 #endif
-extern __thread int global_thread_num;
+#include "pinsight.h" /* pinsight_thread: the thread's object, whose tid
+                       * the records carry */
 extern __thread int omp_team_num;
 extern __thread int omp_thread_num;
 extern __thread int omp_device_num;
@@ -41,7 +42,7 @@ extern __thread unsigned int task_record_id;
     COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \
 	LTTNG_UST_TP_FIELDS_BACKTRACE \
     lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
-    lttng_ust_field_integer(unsigned int, global_thread_num, global_thread_num) \
+    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
     lttng_ust_field_integer(unsigned int, omp_team_num, omp_team_num) \
     lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num) \
     lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(parallel_codeptr)) \
@@ -49,7 +50,7 @@ extern __thread unsigned int task_record_id;
 #else
 #define COMMON_LTTNG_UST_TP_FIELDS_OMPT \
 	LTTNG_UST_TP_FIELDS_BACKTRACE \
-    lttng_ust_field_integer(unsigned int, global_thread_num, global_thread_num) \
+    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
     lttng_ust_field_integer(unsigned int, omp_team_num, omp_team_num) \
     lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num) \
     lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(parallel_codeptr)) \

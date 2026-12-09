@@ -22,10 +22,8 @@
  *    counted in missed_ticks and the deadline jumps to now+interval —
  *    the sample stream is self-honest about its gaps.
  *
- *  - Framework threads take reserved utility gtids (5001+, base in
- *    trace_config.h) via init_thread_data() and set the utility_thread
- *    flag — never renumbered, never confusable with app threads
- *    (thread-numbering D3).
+ *  - Framework threads register with the thread registry as PInsight's own
+ *    (utility) threads, so they are never taken for application threads.
  */
 #include "pinsight_sampler.h"
 #include "pinsight.h"
@@ -52,10 +50,6 @@ typedef struct pinsight_sampler_sched {
   pthread_t thread;
   int created;
   int stop;
-  int gtid; /* reserved utility gtid, assigned in sched_spawn_locked BEFORE
-             * pthread_create so the new thread never takes registry_mtx —
-             * review F1: unregister holds registry_mtx across pthread_join,
-             * so a startup lock there could deadlock */
   pthread_mutex_t mtx;
   pthread_cond_t cv; /* CLOCK_MONOTONIC condvar */
   int cv_initialized;
@@ -66,7 +60,6 @@ typedef struct pinsight_sampler_sched {
 static sampler_sched_t scheds[MAX_SCHEDS];
 static pthread_mutex_t registry_mtx = PTHREAD_MUTEX_INITIALIZER;
 static int num_registered = 0;
-static int utility_gtid_counter = PINSIGHT_UTILITY_GTID_BASE + 1;
 static unsigned short fraction_xsub[3];
 static int fraction_seeded = 0;
 
@@ -134,11 +127,10 @@ static void check_latched(pinsight_probe_t *p) {
 static void *sampler_thread_fn(void *arg) {
   sampler_sched_t *sd = (sampler_sched_t *)arg;
 
-  /* Reserved utility gtid (5001+, assigned by sched_spawn_locked): never
-   * collides with app threads, never renumbered (thread-numbering D3).
-   * Deliberately NO registry_mtx here (review F1). */
-  init_thread_data(sd->gtid);
-  pinsight_thread_data.utility_thread = 1;
+  /* One of PInsight's own threads. The thread registry takes no lock
+   * (deliberately no registry_mtx here either: review F1, unregister holds
+   * registry_mtx across pthread_join). */
+  pinsight_thread_register(PINSIGHT_THREAD_UTILITY);
 
   pthread_mutex_lock(&sd->mtx);
   while (!sd->stop) {
@@ -246,7 +238,6 @@ static void sched_spawn_locked(sampler_sched_t *sd) {
   if (sd->created)
     return;
   sd->stop = 0;
-  sd->gtid = utility_gtid_counter++; /* registry_mtx held (F1) */
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, SAMPLER_STACK_SIZE);

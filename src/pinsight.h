@@ -138,9 +138,9 @@ typedef struct lexgion {
 } lexgion_t;
 
 /**
- * The runtime instance/frame/record of a lexgion of a thread.
- * Records form a linked list via the `parent` pointer, replacing
- * the traditional array-indexed stack with a pointer-based stack.
+ * The runtime instance/frame/record of a lexgion of a thread. The records of
+ * the open instances of a thread are kept in the array lexgion_stack[] of its
+ * pinsight_thread_t: the record below record r is r - 1.
  */
 typedef struct lexgion_record_t {
   lexgion_t *lgp;
@@ -154,8 +154,12 @@ typedef struct lexgion_record_t {
                            * thread (recursion), and because threads of an
                            * OpenMP team emit events of an instance after the
                            * lexgion has started its next one. */
-  struct lexgion_record_t *parent; /* link to enclosing record (parent in the
-                                    * runtime stack) */
+  struct lexgion_record_t *link; /* a record this one belongs to that is not
+                                  * the one below it on the stack; set by the
+                                  * domain, NULL at push. OpenMP: an implicit
+                                  * task's record links to its parallel
+                                  * region's record, which may be on another
+                                  * thread's stack. */
 } lexgion_record_t;
 
 extern domain_trace_config_t domain_trace_config[];
@@ -169,50 +173,15 @@ extern domain_trace_config_t domain_trace_config[];
 #ifndef MAX_LEXGION_STACK_DEPTH
 #define MAX_LEXGION_STACK_DEPTH 256
 #endif
-/* true when the calling thread's lexgion stack has no free slot */
-#define LEXGION_STACK_FULL()                                                   \
-  (pinsight_thread_data.stack_top + 1 >= MAX_LEXGION_STACK_DEPTH)
-/**
- * the thread-local object that store data for each thread
- */
-typedef struct pinsight_thread_data {
-  int initialized; // flag to indicate whether the thread data is initialized or
-                   // not
-  int utility_thread; /* 1 = PInsight-internal thread (control/sampler; gtid
-                       * from the reserved 5000+ block) — domain init paths
-                       * must never renumber it (thread-numbering D3) */
-  int initial_parallel_task_initialized_flag; // flag to indicate whether the
-                                              // initial parallel region and
-                                              // task are initialized or not,
-                                              // only for the initial thread
-  int initial_thread; // flag to indicate whether this is initial thread or not
+/* Everything PInsight keeps per OS thread, including the lexgion stack and
+ * the lexgion table: pinsight_thread_t, see pinsight_thread.h. */
+#include "pinsight_thread.h"
 
-  /* the runtime stack for lexgion instances — records are stored in the
-   * lexgion_stack array (for pre-allocated storage) and linked via parent
-   * pointers (for traversal). stack_top tracks the next free slot;
-   * current_record points to the top of the linked stack. */
-  struct lexgion_record_t lexgion_stack[MAX_LEXGION_STACK_DEPTH];
-  int stack_top;
-  struct lexgion_record_t *current_record; /* head of parent-pointer chain */
+/* true when the lexgion stack of thread t has no free slot */
+#define LEXGION_STACK_FULL(t) ((t)->stack_top + 1 >= MAX_LEXGION_STACK_DEPTH)
 
-  /* this is the lexgion cache runtime stores, a lexgion is added to the array
-   * when the runtime encounters it. The lexgion counter is updated when the
-   * lexgion is instantiated at the runtime */
-  lexgion_t
-      lexgions[MAX_NUM_LEXGIONS]; /* the array to store all the lexgions */
-  int num_lexgions;               /* the last lexgion in the lexgion array */
-  int recent_lexgion; /* the most-recently used lexgion in the lexgion array */
-
-  // thread local
-  int global_thread_num;
-  int omp_team_num;
-  int omp_thread_num;
-  lexgion_record_t *enclosing_parallel_lexgion_record;
-  lexgion_record_t *enclosing_task_lexgion_record;
-} pinsight_thread_data_t;
-
-/* information to put in the event records */
-extern __thread int global_thread_num;
+/* information to put in the event records (OpenMP; move into the OpenMP
+ * state object in step 1c) */
 extern __thread int omp_thread_num;
 extern __thread lexgion_record_t *enclosing_parallel_lexgion_record;
 extern __thread lexgion_record_t *enclosing_task_lexgion_record;
@@ -222,11 +191,6 @@ extern __thread const void *parallel_codeptr;
 extern __thread unsigned int parallel_record_id;
 extern __thread const void *task_codeptr;
 extern __thread unsigned int task_record_id;
-
-extern __thread pinsight_thread_data_t pinsight_thread_data;
-
-#define recent_lexgion()                                                       \
-  (pinsight_thread_data.lexgions[pinsight_thread_data.lexgion_recent])
 
 // Forward declaration for auto-trigger (defined in pinsight.c)
 extern void pinsight_fire_window_end(lexgion_trace_config_t *tc);
@@ -301,23 +265,36 @@ static inline int lexgion_has_address_specific_config(lexgion_t *lgp) {
 extern "C" {
 #endif
 
-extern pinsight_thread_data_t *init_thread_data(int _thread_num);
-extern lexgion_record_t *push_lexgion(lexgion_t *lexgion,
+/* The lexgion functions work on the lexgion stack and table of thread `t`,
+ * which must be the calling thread's own object (pinsight_thread_self()).
+ * A domain callback gets it once and passes it to every call. */
+extern lexgion_record_t *push_lexgion(pinsight_thread_t *t, lexgion_t *lexgion,
                                       unsigned int record_id);
-extern lexgion_t *pop_lexgion(unsigned int *record_id);
-extern lexgion_t *lexgion_end_match(const void *codeptr_ra,
+extern lexgion_t *pop_lexgion(pinsight_thread_t *t, unsigned int *record_id);
+extern lexgion_t *lexgion_end_match(pinsight_thread_t *t,
+                                    const void *codeptr_ra,
                                     unsigned int *record_id);
-extern lexgion_t *lexgion_end_match_bit(const void *codeptr_ra,
+extern lexgion_t *lexgion_end_match_bit(pinsight_thread_t *t,
+                                        const void *codeptr_ra,
                                         unsigned int *record_id,
                                         unsigned int *trace_bit);
-extern lexgion_t *lexgion_enter(int class, int type, const void *codeptr_ra);
-extern lexgion_t *find_lexgion(int class, int type, const void *codeptr_ra,
-                               int *index);
-extern lexgion_record_t *top_lexgion();
-extern lexgion_record_t *top_lexgion_type(int class, int type);
-extern lexgion_record_t *lexgion_begin(int class, int type,
-                                       const void *codeptr_ra);
-extern lexgion_t *lexgion_end(unsigned int *record_id);
+extern lexgion_t *lexgion_enter(pinsight_thread_t *t, int class, int type,
+                                const void *codeptr_ra);
+extern lexgion_t *find_lexgion(pinsight_thread_t *t, int class, int type,
+                               const void *codeptr_ra, int *index);
+extern lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int class,
+                                       int type, const void *codeptr_ra);
+extern lexgion_t *lexgion_end(pinsight_thread_t *t, unsigned int *record_id);
+
+/* The top record of t's lexgion stack, NULL if the stack is empty. */
+static inline lexgion_record_t *top_lexgion(pinsight_thread_t *t) {
+  return (t->stack_top >= 0) ? &t->lexgion_stack[t->stack_top] : NULL;
+}
+/* The record below r on t's stack, NULL if r is the bottom one. */
+static inline lexgion_record_t *lexgion_record_below(pinsight_thread_t *t,
+                                                     lexgion_record_t *r) {
+  return (r > t->lexgion_stack) ? r - 1 : NULL;
+}
 extern int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
                                                int event);
 

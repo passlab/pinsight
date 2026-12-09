@@ -68,7 +68,7 @@
 	
 		<location id="OMPGlobalThread">
 			<stateAttribute type="constant" value="OMP Global Thread" />
-			<stateAttribute type="eventField" value="global_thread_num" />
+			<stateAttribute type="eventField" value="tid" />
 		</location>
 
 		<location id="OMPTeamThread">
@@ -1303,7 +1303,7 @@
 		<!-- =============================================================================================== -->
 		<!-- Per-RANK -> per-THREAD timeline keyed on the "MPI Rank" top-level grouping
 		     so a multi-rank run shows one sub-tree per rank. Schema verified vs
-		     src/pmpi_lttng_ust_tracepoint.h (mpirank, global_thread_num).
+		     src/pmpi_lttng_ust_tracepoint.h (mpirank, tid).
 		     begin -> call category state ; end -> NOT_IN_MPI. -->
 		<definedValue name="MPI_STATE_NOT_IN_MPI"      value="10900" />
 		<definedValue name="MPI_STATE_IN_INIT"         value="10901" />
@@ -1338,7 +1338,7 @@
 		<location id="MPIRankThread">
 			<stateAttribute type="location" value="MPIRank" />
 			<stateAttribute type="constant" value="Thread" />
-			<stateAttribute type="eventField" value="global_thread_num" />
+			<stateAttribute type="eventField" value="tid" />
 		</location>
 
 		<!-- Init / Finalize -->
@@ -1695,7 +1695,7 @@
 						<entry path="*" displayText="true"><display type="self" /> <!-- OSThread state value  -->
 						</entry>
 						<entry path="*" displayText="true"><display type="self" /> <!--  OMP Global Thread -->
-							<entry path="*" displayText="true"><display type="self" /> <!-- omp_get_global_thread_num attribute  -->
+							<entry path="*" displayText="true"><display type="self" /> <!-- tid attribute (OS thread id)  -->
 								<entry path="*" displayText="true"><display type="self" /> <!-- OMPGlobalThread state value  -->
 								</entry>
 								<entry path="*" displayText="true"><display type="self" /> <!--  OMP Team -->
@@ -1808,7 +1808,7 @@
 		<entry path="MPI Rank"><display type="self" />
 			<entry path="*" displayText="true"><display type="self" /> <!-- mpirank -->
 				<entry path="*" displayText="true"><display type="self" /> <!-- "Thread" constant -->
-					<entry path="*" displayText="true"><display type="self" /> <!-- global_thread_num -->
+					<entry path="*" displayText="true"><display type="self" /> <!-- tid (OS thread id) -->
 						<entry path="*" displayText="true"><display type="self" /> <!-- thread MPI state -->
 						</entry>
 					</entry>

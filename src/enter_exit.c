@@ -66,6 +66,8 @@ static void pinsight_early_rank_init(void) {
  * situation that this is not true
  */
 void enter_pinsight_func() {
+  /* Register the main thread first: its records read pinsight_thread->tid. */
+  pinsight_thread_self();
   pid = getpid();
   gethostname(hostname, 48);
   // printf("entering pinsight at host: %s by process: %d\n", hostname, pid);
@@ -106,6 +108,8 @@ void enter_pinsight_func() {
 
 void exit_pinsight_func() {
   // printf("exiting pinsight at host: %s by process: %d\n", hostname, pid);
+  /* The thread that calls exit() need not be one that has registered. */
+  pinsight_thread_self();
 #ifdef PINSIGHT_OPENMP
   /* Let the OpenMP runtime deliver its end-of-run events while the tracepoint
    * providers are still registered (see pinsight_openmp_finalize). */
