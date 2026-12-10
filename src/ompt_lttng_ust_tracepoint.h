@@ -24,41 +24,41 @@ extern int mpirank ;
 #else
 #define LTTNG_UST_TP_FIELDS_BACKTRACE
 #endif
-#include "pinsight.h" /* pinsight_thread: the thread's object, whose tid
-                       * the records carry */
-extern __thread int omp_team_num;
-extern __thread int omp_thread_num;
-extern __thread int omp_device_num;
-extern __thread const void * parallel_codeptr;
-extern __thread unsigned int parallel_record_id;
-extern __thread const void * task_codeptr;
-extern __thread unsigned int task_record_id;
+#include "pinsight.h"
+/* The OpenMP state of a thread; defined in ompt_callback.c, before it includes
+ * this file. */
+struct pinsight_openmp_thread;
 #endif
 
 /** Macros used to simplify the definition of LTTNG_UST_TRACEPOINT_EVENT */
-//COMMON_LTTNG_UST_TP_FIELDS_OMPT are those fields in the thread-local storage. These fields will be added to all the trace records
+/* Every OpenMP event takes the calling thread's object `t` and its OpenMP
+ * state `s` as its first two arguments, and the fields that are in every
+ * record read from them. An argument is a register, where a thread-local
+ * variable read in a field expression is a call to __tls_get_addr (5 per
+ * record before). */
+#define COMMON_LTTNG_UST_TP_ARGS_OMPT \
+    const pinsight_thread_t *, t, \
+    const struct pinsight_openmp_thread *, s
+#define COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD \
+    lttng_ust_field_integer(int, tid, t->tid) \
+    lttng_ust_field_integer(int, omp_team_num, s->pub.team_num) \
+    lttng_ust_field_integer(int, omp_thread_num, s->pub.thread_num) \
+    lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(s->parallel_codeptr)) \
+    lttng_ust_field_integer(unsigned int, parallel_record_id, s->parallel_record_id)
 #if defined(PINSIGHT_MPI)
 #define COMMON_LTTNG_UST_TP_FIELDS_OMPT \
     COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \
 	LTTNG_UST_TP_FIELDS_BACKTRACE \
     lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
-    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
-    lttng_ust_field_integer(unsigned int, omp_team_num, omp_team_num) \
-    lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num) \
-    lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(parallel_codeptr)) \
-    lttng_ust_field_integer(unsigned int, parallel_record_id, parallel_record_id)
+    COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD
 #else
 #define COMMON_LTTNG_UST_TP_FIELDS_OMPT \
 	LTTNG_UST_TP_FIELDS_BACKTRACE \
-    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
-    lttng_ust_field_integer(unsigned int, omp_team_num, omp_team_num) \
-    lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num) \
-    lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(parallel_codeptr)) \
-    lttng_ust_field_integer(unsigned int, parallel_record_id, parallel_record_id)
+    COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD
 #endif
 // For future tasking extension of OpenMP
-//    lttng_ust_field_integer_hex(long int, task_codeptr, task_codeptr) \
-//    lttng_ust_field_integer(unsigned int, task_record_id, task_record_id)
+//    lttng_ust_field_integer_hex(long int, task_codeptr, s->task_codeptr) \
+//    lttng_ust_field_integer(unsigned int, task_record_id, s->task_record_id)
 
 /* Energy/power tracing has its own dedicated provider (energy_pinsight_lttng_ust);
  * it is no longer piggy-backed onto OMPT tracepoints. The old ENERGY_LTTNG_UST_TP_*
@@ -72,6 +72,7 @@ extern __thread unsigned int task_record_id;
     LTTNG_UST_TRACEPOINT_EVENT(                                                          \
         ompt_pinsight_lttng_ust, event_name,                                            \
         LTTNG_UST_TP_ARGS(                                                               \
+            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
             unsigned short,    thread_type                                     \
         ),                                                                     \
         LTTNG_UST_TP_FIELDS(                                                             \
@@ -91,6 +92,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
     ompt_pinsight_lttng_ust,
     parallel_begin,
     LTTNG_UST_TP_ARGS(
+        COMMON_LTTNG_UST_TP_ARGS_OMPT,
         unsigned int,         requested_team_size,
         int,                  flag,
         const void *,         parent_task_frame
@@ -107,6 +109,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
     ompt_pinsight_lttng_ust,
     parallel_end,
     LTTNG_UST_TP_ARGS(
+        COMMON_LTTNG_UST_TP_ARGS_OMPT,
         int,           flag
     ),
     LTTNG_UST_TP_FIELDS(
@@ -122,6 +125,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
     LTTNG_UST_TRACEPOINT_EVENT(                                                          \
         ompt_pinsight_lttng_ust, event_name,                                            \
         LTTNG_UST_TP_ARGS(                                                               \
+            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
             unsigned int,    team_size                                     \
         ),                                                                     \
         LTTNG_UST_TP_FIELDS(                                                             \
@@ -140,6 +144,7 @@ LTTNG_UST_TRACEPOINT_EVENT_OMPT_IMPLICIT_TASK(implicit_task_end)
     LTTNG_UST_TRACEPOINT_EVENT(                                                          \
         ompt_pinsight_lttng_ust, event_name,                                            \
         LTTNG_UST_TP_ARGS(                                                               \
+            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
             unsigned short,    wstype,                                     \
             const void *,  work_begin_codeptr,                                          \
             const void *,  work_end_codeptr,                                          \
@@ -166,6 +171,7 @@ LTTNG_UST_TRACEPOINT_EVENT_OMPT_WORK(work_end)
     LTTNG_UST_TRACEPOINT_EVENT(                                               \
         ompt_pinsight_lttng_ust, event_name,                                            \
         LTTNG_UST_TP_ARGS(                                                               \
+            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
             const void *,  masked_begin_codeptr,                                          \
             const void *,  masked_end_codeptr,                                          \
             unsigned int,  record_id            \
@@ -186,6 +192,7 @@ LTTNG_UST_TRACEPOINT_EVENT_OMPT_MASKED(masked_end)
     LTTNG_UST_TRACEPOINT_EVENT(                                                          \
         ompt_pinsight_lttng_ust, event_name,                                            \
         LTTNG_UST_TP_ARGS(                                                               \
+            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
             unsigned short,    kind,                                     \
             const void *,  sync_codeptr                                          \
         ),                                                                     \
@@ -206,6 +213,7 @@ LTTNG_UST_TRACEPOINT_EVENT_OMPT_BARRIER_EXPLICIT_SYNC(barrier_explicit_sync_wait
     LTTNG_UST_TRACEPOINT_EVENT(                                                          \
         ompt_pinsight_lttng_ust, event_name,                                            \
         LTTNG_UST_TP_ARGS(                                                               \
+            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
             unsigned short,    kind,                                     \
             const void *,  sync_codeptr                                          \
         ),                                                                     \
@@ -232,6 +240,7 @@ LTTNG_UST_TRACEPOINT_EVENT_OMPT_BARRIER_IMPLICIT_SYNC(barrier_implicit_sync_wait
     LTTNG_UST_TRACEPOINT_EVENT(                                                          \
         ompt_pinsight_lttng_ust, event_name,                                            \
         LTTNG_UST_TP_ARGS(                                                               \
+            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
             unsigned short,    useless                                     \
         ),                                                                     \
         LTTNG_UST_TP_FIELDS(                                                             \

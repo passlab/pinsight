@@ -165,17 +165,28 @@ extern domain_trace_config_t domain_trace_config[];
 /* true when the lexgion stack of thread t has no free slot */
 #define LEXGION_STACK_FULL(t) ((t)->stack_top + 1 >= MAX_LEXGION_STACK_DEPTH)
 
-/* information to put in the event records (OpenMP; move into the OpenMP
- * state object in step 1c) */
-extern __thread int omp_thread_num;
-extern __thread lexgion_record_t *enclosing_parallel_lexgion_record;
-extern __thread lexgion_record_t *enclosing_task_lexgion_record;
+/* The OpenMP numbers of a thread that the records of the other domains carry
+ * (CUDA, HIP, MPI, enter/exit). It is the first member of the OpenMP domain's
+ * per-thread state (pinsight_openmp_thread_t, ompt_callback.c), so the other
+ * domains read it through pinsight_openmp_public() and need no OMPT type and
+ * no thread-local variable of the OpenMP domain. */
+typedef struct pinsight_openmp_public {
+  int team_num;   /* never set so far: 0 on every OpenMP thread */
+  int thread_num; /* the thread's number in its team */
+} pinsight_openmp_public_t;
 
-// These are used for lttng to copy to the trace record, they are redundant
-extern __thread const void *parallel_codeptr;
-extern __thread unsigned int parallel_record_id;
-extern __thread const void *task_codeptr;
-extern __thread unsigned int task_record_id;
+#ifdef PINSIGHT_OPENMP
+extern int OpenMP_domain_index;
+/* what a thread that OpenMP has not used reports: -1, -1 */
+extern const pinsight_openmp_public_t pinsight_openmp_public_none;
+/* The OpenMP numbers of thread t; t is the calling thread's own object. */
+static inline const pinsight_openmp_public_t *
+pinsight_openmp_public(const pinsight_thread_t *t) {
+  const pinsight_openmp_public_t *p =
+      (const pinsight_openmp_public_t *)t->domain[OpenMP_domain_index].data;
+  return (p != NULL) ? p : &pinsight_openmp_public_none;
+}
+#endif
 
 // Forward declaration for auto-trigger (defined in pinsight.c)
 extern void pinsight_fire_window_end(lexgion_trace_config_t *tc);

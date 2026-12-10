@@ -34,10 +34,9 @@ extern int mpirank;
 #include "common_tp_fields_global_lttng_ust_tracepoint.h"
 #endif
 #ifdef PINSIGHT_OPENMP
-#include "pinsight.h" /* pinsight_thread: the thread's object, whose tid
-                       * the records carry */
-extern __thread int omp_team_num;
-extern __thread int omp_thread_num;
+#include "pinsight.h" /* pinsight_thread: the thread's object. The records
+                       * carry its tid, and its OpenMP numbers, which are
+                       * -1 on a thread that OpenMP has not used */
 #endif
 #ifdef PINSIGHT_BACKTRACE
 #include <backtrace.h>
@@ -76,8 +75,8 @@ struct dimension_t {
     LTTNG_UST_TP_FIELDS_BACKTRACE \
     lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
     lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
-    lttng_ust_field_integer(unsigned int, omp_team_num, omp_team_num) \
-    lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num) \
+    lttng_ust_field_integer(int, omp_team_num, pinsight_openmp_public(pinsight_thread)->team_num) \
+    lttng_ust_field_integer(int, omp_thread_num, pinsight_openmp_public(pinsight_thread)->thread_num) \
     lttng_ust_field_integer(unsigned int, devId, devId) \
     lttng_ust_field_integer(unsigned int, correlationId, correlationId) \
     lttng_ust_field_integer(unsigned long int, cupti_timeStamp, cupti_timeStamp) \
@@ -97,8 +96,8 @@ struct dimension_t {
 #define COMMON_LTTNG_UST_TP_FIELDS_MPI_OMP \
     LTTNG_UST_TP_FIELDS_BACKTRACE \
     lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
-    lttng_ust_field_integer(unsigned int, omp_team_num, omp_team_num) \
-    lttng_ust_field_integer(unsigned int, omp_thread_num, omp_thread_num) \
+    lttng_ust_field_integer(int, omp_team_num, pinsight_openmp_public(pinsight_thread)->team_num) \
+    lttng_ust_field_integer(int, omp_thread_num, pinsight_openmp_public(pinsight_thread)->thread_num) \
     lttng_ust_field_integer(unsigned int, devId, devId) \
     lttng_ust_field_integer(unsigned int, correlationId, correlationId) \
     lttng_ust_field_integer(unsigned long int, cupti_timeStamp, cupti_timeStamp) \

@@ -1,7 +1,7 @@
 #!/bin/bash
 # OpenMP callbacks whose other half PInsight does not see, or cannot record:
 # the mode is switched while a parallel region is open, or more regions are
-# open than the lexgion stack holds. (mode_switch.c describes the three runs.)
+# open than the lexgion stack holds. (mode_switch.c describes the six runs.)
 #
 # Checks:
 #   M1  TRACING is switched on inside a region: no crash; the region and its
@@ -14,6 +14,15 @@
 #   M3  140 parallel regions nested in each other (2 records each): the
 #       stack fills, the deeper regions are not tracked, no crash, and
 #       tracing goes on afterwards
+#   M4  TRACING is switched on inside a taskloop that is inside a single: the
+#       end record of the taskloop, whose begin was not seen, does not report
+#       the single's begin address as its own, and the single's end record
+#       reports the single's; without a switch, a parallel region nested in a
+#       single leaves the single's begin address in place
+#   M5  STANDBY is switched on inside a masked construct, 20 times: the begin
+#       addresses of the constructs whose end is not seen do not pile up (the
+#       thread keeps 16), and the end records of a later region report where
+#       their constructs began
 #
 # Usage: ./mode_switch_test.sh   (env: PINSIGHT_LIB, CLANG)
 set -u
@@ -37,6 +46,8 @@ run() { # $@ = arguments of mode_switch; trace text in $W/t.txt, exit status in 
   "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"
 }
 n() { grep -c "ompt_pinsight_lttng_ust:$1:" "$W/t.txt"; }
+# end records of work and masked constructs by their begin address: right,null,wrong
+addr() { python3 "$HERE/begin_address.py" "$W/t.txt"; }
 overflow() { grep -c "lexgion stack overflow" "$W/err"; }
 
 echo "== M1: TRACING switched on inside a parallel region =="
@@ -67,6 +78,27 @@ ok "lexgion stack overflow warnings" "$(overflow)" 1
 ok "parallel_begin == parallel_end" "$(n parallel_begin)" "$(n parallel_end)"
 # the last region, after the nest: its for construct on 4 threads
 ok "work_begin, work_end" "$(n work_begin),$(n work_end)" "4,4"
+
+echo "== M4: TRACING switched on inside a taskloop inside a single =="
+run inside
+ok "exit status" "$RC" 0
+ok "program output" "$(head -1 "$W/out")" "mode_switch 79806"
+# right: the single on 2 threads and the for construct of the last region on 4;
+# null: the taskloop, whose begin was not seen
+ok "begin address in end records: right, unknown, wrong" "$(addr)" "6,1,0"
+
+run nested
+ok "no switch, parallel region in a single: exit status" "$RC" 0
+# right: the single on 2 threads, the for construct of the nested region on 2
+# and of the last region on 4
+ok "no switch: begin address in end records: right, unknown, wrong" "$(addr)" "8,0,0"
+
+echo "== M5: STANDBY switched on inside a masked construct, 20 times =="
+run stale 20
+ok "exit status" "$RC" 0
+ok "program output" "$(head -1 "$W/out")" "mode_switch 79840"
+# the for construct of the last region on 4 threads
+ok "begin address in end records: right, unknown, wrong" "$(addr)" "4,0,0"
 
 echo; [ $FAIL -eq 0 ] && echo "ALL PASS ($PASS)" || echo "$FAIL FAILED, $PASS passed"
 exit $FAIL

@@ -15,6 +15,20 @@
  *                         other, with for and masked constructs in the
  *                         innermost: more open regions than the lexgion stack
  *                         holds.
+ *   mode_switch inside    a single with a taskloop in it; STANDBY is switched
+ *                         on after the single has begun and TRACING again
+ *                         inside the taskloop. PInsight sees the end of the
+ *                         taskloop, whose begin it did not see, while the
+ *                         single is open.
+ *   mode_switch nested    no switch: a single with a parallel region and a for
+ *                         construct in it. The single is open on its thread
+ *                         while the thread begins and ends the implicit task
+ *                         of the nested region.
+ *   mode_switch stale N   N times: a region with a masked construct in which
+ *                         STANDBY is switched on, TRACING again after the
+ *                         region; then one more region. PInsight sees N
+ *                         construct begins on the first thread whose end it
+ *                         does not see.
  *
  * The mode is switched by rewriting the config file and sending SIGUSR1 to
  * the process; PInsight's control thread applies it, and the program waits
@@ -98,6 +112,42 @@ int main(int argc, char **argv) {
       set_mode("TRACING");
       s += region();
     }
+  } else if (strcmp(what, "inside") == 0) {
+#pragma omp parallel num_threads(2) reduction(+ : s)
+#pragma omp single
+    {
+      set_mode("STANDBY");
+#pragma omp taskloop if (0) num_tasks(1) reduction(+ : s)
+      for (int i = 0; i < 4; i++) {
+        if (i == 0)
+          set_mode("TRACING");
+        s += i;
+      }
+    }
+    s += region();
+  } else if (strcmp(what, "nested") == 0) {
+    omp_set_max_active_levels(2);
+#pragma omp parallel num_threads(2) reduction(+ : s)
+#pragma omp single
+    {
+#pragma omp parallel num_threads(2) reduction(+ : s)
+      {
+#pragma omp for
+        for (int i = 0; i < 4; i++) s += i;
+      }
+    }
+    s += region();
+  } else if (strcmp(what, "stale") == 0) {
+    for (int k = 0; k < n; k++) {
+#pragma omp parallel num_threads(2) reduction(+ : s)
+      {
+#pragma omp masked
+        set_mode("STANDBY");
+        s += 1;
+      }
+      set_mode("TRACING");
+    }
+    s += region();
   } else if (strcmp(what, "deep") == 0) {
     s += deep(n);
     s += region(); /* tracing goes on after the stack was full */
