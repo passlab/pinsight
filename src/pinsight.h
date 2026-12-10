@@ -154,12 +154,18 @@ typedef struct lexgion_record_t {
                            * thread (recursion), and because threads of an
                            * OpenMP team emit events of an instance after the
                            * lexgion has started its next one. */
-  struct lexgion_record_t *link; /* a record this one belongs to that is not
-                                  * the one below it on the stack; set by the
-                                  * domain, NULL at push. OpenMP: an implicit
-                                  * task's record links to its parallel
-                                  * region's record, which may be on another
-                                  * thread's stack. */
+  struct lexgion_record_t *enclosing; /* the record of the region instance
+                           * that encloses this one, where that is not the
+                           * record below it on the stack; set by the domain,
+                           * NULL at push. OpenMP: an implicit task's record
+                           * points to the record of the parallel region it
+                           * belongs to (on another thread's stack for a
+                           * worker; the thread's initial region for an
+                           * initial task); a parallel region's record points
+                           * to the record of the parallel region it is
+                           * nested in, NULL for an outermost region. The
+                           * target must stay open longer than the record
+                           * that points to it. */
 } lexgion_record_t;
 
 extern domain_trace_config_t domain_trace_config[];
@@ -214,7 +220,8 @@ extern int pinsight_all_seen_lexgions_capped(void);
  * traced 601 of 605 calls and max_num_traces was overshot by the depth.
  * A domain that deliberately does not rate-limit some instances (OpenMP:
  * nested parallel regions without their own config, work constructs that
- * borrow the parallel region's lexgion) skips steps 2 and 3 for them.
+ * borrow the parallel region's lexgion) skips all three steps for them: such
+ * an instance takes the decision of the instance that encloses it.
  */
 static inline void lexgion_trace_commit(lexgion_t *lgp) {
   lgp->trace_counter++;
@@ -284,16 +291,15 @@ extern lexgion_t *find_lexgion(pinsight_thread_t *t, int class, int type,
                                const void *codeptr_ra, int *index);
 extern lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int class,
                                        int type, const void *codeptr_ra);
+extern lexgion_record_t *lexgion_begin_detached(pinsight_thread_t *t,
+                                                lexgion_record_t *record,
+                                                int class, int type,
+                                                const void *codeptr_ra);
 extern lexgion_t *lexgion_end(pinsight_thread_t *t, unsigned int *record_id);
 
 /* The top record of t's lexgion stack, NULL if the stack is empty. */
 static inline lexgion_record_t *top_lexgion(pinsight_thread_t *t) {
   return (t->stack_top >= 0) ? &t->lexgion_stack[t->stack_top] : NULL;
-}
-/* The record below r on t's stack, NULL if r is the bottom one. */
-static inline lexgion_record_t *lexgion_record_below(pinsight_thread_t *t,
-                                                     lexgion_record_t *r) {
-  return (r > t->lexgion_stack) ? r - 1 : NULL;
 }
 extern int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
                                                int event);

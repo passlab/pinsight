@@ -140,6 +140,32 @@ T5)
     ok "nested region from a worker: begin/end difference" "$(st begin_end_diff openmp)" 0
     ok "nested region from a worker: OS threads without one number" "$(st threads_not_one_number openmp)" 0
   fi
+  # Constructs outside any parallel region belong to the initial parallel
+  # region, whose records are not on the lexgion stack.
+  session $OMP
+  RC=$( (PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" "$W/omp_threads" serial >"$W/out" 2>"$W/err"; echo $?) 2>/dev/null )
+  finish
+  ok "constructs outside a parallel region: exit status" "$RC" 0
+  if [ "$RC" = 0 ]; then
+    ok "constructs outside a parallel region: program output" "$(head -1 "$W/out")" "omp_threads 39990020"
+    ok "constructs outside a parallel region: begin/end difference" "$(st begin_end_diff openmp)" 0
+  fi
+  # A nested region without a config of its own takes the trace decision of
+  # the instance it is nested in, on the thread that started the outer region
+  # and on a worker alike: with max_num_traces = 5 the outer region is traced
+  # 5 times of 20, and so is the nested region on each of the two threads.
+  cfg '[OpenMP.tracing]' '    trace_mode = TRACING' '[Lexgion(OpenMP).default]' '    max_num_traces = 5'
+  session $OMP
+  RC=$( (PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" setarch -R "$W/omp_threads" nested 20 >"$W/out" 2>"$W/err"; echo $?) 2>/dev/null )
+  finish
+  ok "nested region, rate control: exit status" "$RC" 0
+  if [ "$RC" = 0 ]; then
+    # the nested region = the region that more than one thread starts
+    CP=$(grep "$OMP:parallel_begin:" "$W/t.txt" | grep -o 'vtid = [0-9]*.*parallel_codeptr = 0x[0-9A-F]*' | sed -E 's/vtid = ([0-9]+).*(parallel_codeptr = .*)/\2 \1/' | sort -u | awk '{print $1,$2,$3}' | uniq -c | awk '$1 > 1 {print $2,$3,$4}')
+    ok "nested region, rate control: starts per thread" "$(st count_per_thread openmp parallel_begin "$CP")" "5,5"
+    ok "nested region, rate control: parallel regions traced" "$(st count openmp parallel_begin)" 21   # 1 initial + the 5 four-thread regions + 5 outer + 2 x 5 nested
+    ok "nested region, rate control: begin/end difference" "$(st begin_end_diff openmp)" 0
+  fi
   ;;
 T6)
   echo "== T6: MPI + OpenMP, two ranks; MPI on a plain pthread =="

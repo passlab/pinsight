@@ -67,6 +67,10 @@ def main():
     path, metric, args = sys.argv[1], sys.argv[2], sys.argv[3:]
     if metric == 'count':                     # count PROVIDER EVENT
         print(count(path, args[0], args[1]))
+    elif metric == 'count_per_thread':        # count_per_thread PROVIDER EVENT FIELD=VALUE: the counts, one per OS thread, sorted
+        c = collections.Counter(v for p, e, v, _, l in records(path)
+                                if p == PROVIDER[args[0]] and e == args[1] and (args[2] + ',') in l)
+        print(','.join(str(n) for n in sorted(c.values())))
     elif metric == 'begin_end_diff':          # sum over event kinds of |begins - ends|, one provider
         c = collections.Counter(e for p, e, _, _, _ in records(path) if p == PROVIDER[args[0]])
         print(sum(abs(n - c.get(k[:-6] + '_end', 0)) for k, n in c.items() if k.endswith('_begin')))

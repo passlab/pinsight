@@ -134,7 +134,7 @@ lexgion_record_t *push_lexgion(pinsight_thread_t *t, lexgion_t *lgp,
   record->lgp = lgp;
   record->record_id = record_id;
   record->trace_bit = 0;
-  record->link = NULL;
+  record->enclosing = NULL;
   t->stack_top = top;
 
   return record;
@@ -265,6 +265,28 @@ lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int class, int type,
   if (lgp == NULL)
     return NULL;
   return push_lexgion(t, lgp, lgp->counter);
+}
+
+/**
+ * Begin an instance of a lexgion WITHOUT pushing it on the stack: count it and
+ * fill `record`, which is storage owned by the caller. For an instance that
+ * does not nest with the other regions of the thread and so must not be on
+ * the stack, where the end of a region of another domain could remove it
+ * (OpenMP: the initial parallel region and the initial task of a thread). The
+ * caller ends the instance itself; there is nothing to pop.
+ * @return record, or NULL if the lexgion table is full.
+ */
+lexgion_record_t *lexgion_begin_detached(pinsight_thread_t *t,
+                                         lexgion_record_t *record, int class,
+                                         int type, const void *codeptr_ra) {
+  lexgion_t *lgp = lexgion_enter(t, class, type, codeptr_ra);
+  if (lgp == NULL)
+    return NULL;
+  record->lgp = lgp;
+  record->record_id = lgp->counter;
+  record->trace_bit = 0;
+  record->enclosing = NULL;
+  return record;
 }
 
 /**
