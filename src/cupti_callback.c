@@ -611,7 +611,8 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_KERNEL_LAUNCH, codeptr);
+          lexgion_begin(t, CUDA_domain_index, CUDA_EVENT_KERNEL_LAUNCH,
+                        codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -698,7 +699,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(t, CUDA_LEXGION, event_id, codeptr);
+          lexgion_begin(t, CUDA_domain_index, event_id, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -758,7 +759,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       int event_id = CUDA_EVENT_MEMCPY_ASYNC;
 
       lexgion_record_t *record =
-          lexgion_begin(t, CUDA_LEXGION, event_id, codeptr);
+          lexgion_begin(t, CUDA_domain_index, event_id, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -821,7 +822,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_MALLOC, codeptr);
+          lexgion_begin(t, CUDA_domain_index, CUDA_EVENT_MALLOC, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -874,7 +875,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_FREE, codeptr);
+          lexgion_begin(t, CUDA_domain_index, CUDA_EVENT_FREE, codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
       lexgion_t *lgp = record->lgp;
@@ -925,7 +926,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
     if (cbInfo->callbackSite == CUPTI_API_ENTER) {
       lexgion_record_t *record =
-          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_DEVICE_SYNCHRONIZE,
+          lexgion_begin(t, CUDA_domain_index, CUDA_EVENT_DEVICE_SYNCHRONIZE,
                         codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;
@@ -985,7 +986,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       ctxStreamId.streamId = streamId;
 
       lexgion_record_t *record =
-          lexgion_begin(t, CUDA_LEXGION, CUDA_EVENT_STREAM_SYNCHRONIZE,
+          lexgion_begin(t, CUDA_domain_index, CUDA_EVENT_STREAM_SYNCHRONIZE,
                         codeptr);
       if (record == NULL) /* lexgion-table overflow: skip this region */
         return;

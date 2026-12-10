@@ -11,29 +11,6 @@
 /* For OpenMP, this is max number of code regions that use OpenMP directives */
 // #define MAX_NUM_LEXGIONS 256
 
-// TODO: rename it to domain, and use bit-operation to check domain. FOr that,
-// each domain will be numbered as 0, 2, 4, 8, 16, ...
-typedef enum LEXGION_CLASS {
-  OPENMP_LEXGION = 0, /* OMPT, www.openmp.org */
-  MPI_LEXGION,        /* P-MPI, e.g.
-                         https://www.open-mpi.org/faq/?category=perftools#PMPI */
-  CUDA_LEXGION, /* CUPTI based, https://docs.nvidia.com/cuda/cupti/index.html */
-  /* CUPTI callback already has four domains of APIs for callbacks, thus here we
-   * directly create alias for them so ...
-   */
-  CUDA_CUPTI_CB_DOMAIN_DRIVER_API,
-  CUDA_CUPTI_CB_DOMAIN_RUNTIME_API,
-  CUDA_CUPTI_CB_DOMAIN_RESOURCE,
-  CUDA_CUPTI_CB_DOMAIN_SYNCHRONIZE,
-  CUDA_CUPTI_CB_DOMAIN_NVTX, /* for Nvidia's own tools of profiling */
-  OPENCL_LEXGION,            /* check clSetEventCallback, check
-                                https://www.khronos.org/registry/OpenCL/sdk/1.2/docs/man/xhtml/clSetEventCallback.html
-                              */
-  ROCL_LEXGION, /* check https://github.com/ROCm-Developer-Tools/roctracer */
-  USER_LEXGION, /* user defined API for tracing */
-  PYTHON_LEXGION, /* Python tracing via sys.monitoring (PEP 669) */
-} LEXGION_CLASS_t;
-
 /**
  * A lexgion (lexical region) is a region in the source code that has its
  * footprint in the runtime, e.g. a parallel region, a worksharing region,
@@ -42,10 +19,8 @@ typedef enum LEXGION_CLASS {
  *
  * For MPI, each MPI method represents a lexgion
  *
- * There are so far six classes of lexgion, defined in LEXGION_CLASS_t enum. So
- * far, we aim to implement MPI_LEXGION, OPENMP_LEXGION, and CUDA_LEXGION
- *
- * A lexgion should be identified by the codeptr, the type and class together.
+ * A lexgion belongs to a domain (OpenMP, MPI, CUDA, HIP, Python) and is
+ * identified by the domain, the type and the codeptr together.
  * codeptr is the binary address of the first instruction of the lexgion (retun
  * address of the runtime call), e.g. codeptr_ra in OMPT, return address of an
  * MPI call, etc. end_codeptr_ra is the binary address at the end of the
@@ -90,12 +65,16 @@ typedef struct lexgion {
    * A code region may be entered from multiple callpath.
    */
   const void *codeptr_ra; /* the codeptr_ra at the beginning of the lexgion */
-  int class; /* the class of the lexgion, which could be OPENMP_LEXGION,
-                MPI_LEXGION, CUDA_LEXGION */
-  int type;  /* the type of a lexgion in the class: e.g. parallel, master,
-              * singer, barrier, task, section, etc for OPENMP.  For OpenMP, we
-              * use trace record event id as the type of each lexgion; For MPI,
-              * we define a macro for each MPI methods */
+  int domain; /* the domain the lexgion belongs to: the domain's index
+               * (OpenMP_domain_index, MPI_domain_index, ...), the number that
+               * also indexes domain_trace_config[] and domain_info_table[] */
+  int type;   /* the type of the region within its domain, defined by the
+               * domain. OpenMP: the construct (pinsight_openmp_region_t:
+               * parallel, teams, implicit task, loop, single, taskloop,
+               * masked, ...), not the callback that reports it: one callback
+               * reports several constructs. MPI, CUDA, HIP: one type per API
+               * function, the same number as the function's event id.
+               * Python: one type. */
   const void *end_codeptr_ra; /* the codeptr_ra at the end of the lexgion */
 
   // fields for logging purpose
@@ -285,21 +264,32 @@ extern lexgion_t *lexgion_end_match_bit(pinsight_thread_t *t,
                                         const void *codeptr_ra,
                                         unsigned int *record_id,
                                         unsigned int *trace_bit);
-extern lexgion_t *lexgion_enter(pinsight_thread_t *t, int class, int type,
+extern lexgion_t *lexgion_enter(pinsight_thread_t *t, int domain, int type,
                                 const void *codeptr_ra);
-extern lexgion_t *find_lexgion(pinsight_thread_t *t, int class, int type,
+extern lexgion_t *find_lexgion(pinsight_thread_t *t, int domain, int type,
                                const void *codeptr_ra, int *index);
-extern lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int class,
+extern lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int domain,
                                        int type, const void *codeptr_ra);
 extern lexgion_record_t *lexgion_begin_detached(pinsight_thread_t *t,
                                                 lexgion_record_t *record,
-                                                int class, int type,
+                                                int domain, int type,
                                                 const void *codeptr_ra);
 extern lexgion_t *lexgion_end(pinsight_thread_t *t, unsigned int *record_id);
+
+extern lexgion_t *lexgion_end_record(pinsight_thread_t *t,
+                                     lexgion_record_t *record);
 
 /* The top record of t's lexgion stack, NULL if the stack is empty. */
 static inline lexgion_record_t *top_lexgion(pinsight_thread_t *t) {
   return (t->stack_top >= 0) ? &t->lexgion_stack[t->stack_top] : NULL;
+}
+
+/* Is `record` one of the open records of t's lexgion stack? */
+static inline int lexgion_on_stack(pinsight_thread_t *t,
+                                   lexgion_record_t *record) {
+  return t->stack_top >= 0 &&
+         (uintptr_t)record >= (uintptr_t)&t->lexgion_stack[0] &&
+         (uintptr_t)record <= (uintptr_t)&t->lexgion_stack[t->stack_top];
 }
 extern int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
                                                int event);

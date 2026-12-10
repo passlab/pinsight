@@ -6,7 +6,9 @@
  *   omp_threads serial   the same, with worksharing, single, masked, sections
  *                        and barrier constructs outside any parallel region
  *                        before and after
- *   omp_threads nested N the five regions, then N times the nested case */
+ *   omp_threads nested N the five regions, then N times the nested case
+ *   omp_threads taskloop N  the five regions, then N parallel regions with
+ *                        two threads, each with a single around a taskloop */
 #include <omp.h>
 #include <stdio.h>
 
@@ -37,7 +39,8 @@ int main(int argc, char **argv) {
   long s = 0;
   int serial = argc > 1 && strcmp(argv[1], "serial") == 0;
   int nested = argc > 1 && strcmp(argv[1], "nested") == 0;
-  int repeat = (nested && argc > 2) ? atoi(argv[2]) : 1;
+  int taskloop = argc > 1 && strcmp(argv[1], "taskloop") == 0;
+  int repeat = ((nested || taskloop) && argc > 2) ? atoi(argv[2]) : 1;
   if (serial)
     s += outside_parallel();
   for (int r = 0; r < 5; r++) {
@@ -56,6 +59,20 @@ int main(int argc, char **argv) {
       {
 #pragma omp parallel num_threads(2) reduction(+ : s)
         s += omp_get_thread_num();
+      }
+    }
+  }
+  if (taskloop) {
+    /* Two work constructs open on one thread at the same time: the single,
+     * and inside it the taskloop, whose end comes first. */
+    for (int k = 0; k < repeat; k++) {
+#pragma omp parallel num_threads(2)
+      {
+#pragma omp single
+        {
+#pragma omp taskloop num_tasks(2) reduction(+ : s)
+          for (int i = 0; i < 4; i++) s += i;
+        }
       }
     }
   }

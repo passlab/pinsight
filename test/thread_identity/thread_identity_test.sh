@@ -166,6 +166,31 @@ T5)
     ok "nested region, rate control: parallel regions traced" "$(st count openmp parallel_begin)" 21   # 1 initial + the 5 four-thread regions + 5 outer + 2 x 5 nested
     ok "nested region, rate control: begin/end difference" "$(st begin_end_diff openmp)" 0
   fi
+  # A work construct has a record of its own on the lexgion stack only if it
+  # has an address config. Here the single has one and the taskloop inside it
+  # has none, so at the taskloop's end the single's record is on top; the
+  # taskloop must not take it for its own. With max_num_traces = 2 for the
+  # single and 3 parallel regions, each thread traces the single twice (once
+  # per region as the executing thread, wstype 3, or as another thread,
+  # wstype 4), and the taskloop (wstype 7) follows its parallel region, which
+  # is traced all 3 times.
+  cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
+  session $OMP
+  RC=$( (PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" setarch -R "$W/omp_threads" taskloop 3 >"$W/out" 2>"$W/err"; echo $?) 2>/dev/null )
+  finish
+  ok "taskloop in a single: exit status" "$RC" 0
+  ok "taskloop in a single: program output" "$(head -1 "$W/out")" "omp_threads 39990018"
+  SINGLE=$(grep "$OMP:work_begin:" "$W/t.txt" | grep 'wstype = 3,' | grep -o 'work_begin_codeptr = 0x[0-9A-F]*' | sort -u | sed 's/.* = //')
+  cfg '[OpenMP.tracing]' '    trace_mode = TRACING' "[Lexgion($SINGLE)]" '    max_num_traces = 2'
+  session $OMP
+  RC=$( (PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" setarch -R "$W/omp_threads" taskloop 3 >"$W/out" 2>"$W/err"; echo $?) 2>/dev/null )
+  finish
+  ok "taskloop in a single with its own config: exit status" "$RC" 0
+  if [ "$RC" = 0 ]; then
+    ok "taskloop in a single with its own config: taskloop begins, ends" "$(st count openmp work_begin 'wstype = 7'),$(st count openmp work_end 'wstype = 7')" "3,3"
+    ok "taskloop in a single with its own config: single begins, ends on the executing thread" "$(st count openmp work_begin 'wstype = 3'),$(st count openmp work_end 'wstype = 3')" "2,2"
+    ok "taskloop in a single with its own config: single begins, ends on the other thread" "$(st count openmp work_begin 'wstype = 4'),$(st count openmp work_end 'wstype = 4')" "2,2"
+  fi
   ;;
 T6)
   echo "== T6: MPI + OpenMP, two ranks; MPI on a plain pthread =="

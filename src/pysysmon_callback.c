@@ -297,7 +297,7 @@ static inline void pysysmon_sync_mask_gen(pinsight_thread_t *t) {
     pysysmon_seen_mask_gen = gen;
     lexgion_record_t *top;
     while ((top = top_lexgion(t)) != NULL && top->lgp != NULL &&
-           top->lgp->class == PYTHON_LEXGION)
+           top->lgp->domain == Python_domain_index)
       pop_lexgion(t, NULL);
     pysysmon_overflow_depth = 0;
     pysysmon_during_import_depth = 0;
@@ -433,9 +433,11 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
               pysysmon_thread_id, MAX_LEXGION_STACK_DEPTH,
               PYSYSMON_OVERFLOW_LEVELS);
     }
-    lgp = lexgion_enter(t, PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC, codeptr);
+    lgp = lexgion_enter(t, Python_domain_index, PYSYSMON_EVENT_PY_FUNC,
+                        codeptr);
   } else {
-    record = lexgion_begin(t, PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC, codeptr);
+    record = lexgion_begin(t, Python_domain_index, PYSYSMON_EVENT_PY_FUNC,
+                           codeptr);
     lgp = record ? record->lgp : NULL;
   }
   if (!lgp)   /* lexgion table full — skip this frame */
@@ -566,8 +568,9 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
                              (unsigned long)code, pysysmon_thread_id, kind);
       }
       int index;
-      lexgion_t *olgp = find_lexgion(t, PYTHON_LEXGION, PYSYSMON_EVENT_PY_FUNC,
-                                     (const void *)code, &index);
+      lexgion_t *olgp =
+          find_lexgion(t, Python_domain_index, PYSYSMON_EVENT_PY_FUNC,
+                       (const void *)code, &index);
       if (olgp)
         lexgion_post_trace_update(olgp);
     }

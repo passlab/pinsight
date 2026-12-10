@@ -38,6 +38,65 @@ extern int __kmpc_global_num_threads(void *);
 #define get_global_thread_num() __kmpc_global_thread_num(NULL)
 #define get_global_num_threads() __kmpc_global_num_threads(NULL)
 
+/* The type of an OpenMP lexgion (lexgion_t.type): the construct, not the OMPT
+ * callback that reports it. One callback reports several constructs: `work`
+ * every worksharing construct and taskloop, `parallel_begin` parallel and
+ * teams, `implicit_task` implicit and initial tasks. With the callback as the
+ * type, the end of a work construct that has no record of its own took the
+ * record of an enclosing work construct for its own (a taskloop inside a
+ * single that has an address config). The event id that the event switches
+ * use is still the callback's and is passed by the caller. */
+typedef enum pinsight_openmp_region {
+  OPENMP_REGION_PARALLEL = 1,
+  OPENMP_REGION_TEAMS,
+  OPENMP_REGION_IMPLICIT_PARALLEL, /* the region PInsight opens for a thread
+                                    * that is outside any parallel construct */
+  OPENMP_REGION_IMPLICIT_TASK,
+  OPENMP_REGION_INITIAL_TASK, /* of the implicit parallel region, or of a
+                               * teams construct */
+  OPENMP_REGION_LOOP,
+  OPENMP_REGION_SECTIONS,
+  OPENMP_REGION_SINGLE, /* on the executing thread and on the other threads */
+  OPENMP_REGION_WORKSHARE,
+  OPENMP_REGION_DISTRIBUTE,
+  OPENMP_REGION_TASKLOOP,
+  OPENMP_REGION_SCOPE,
+  OPENMP_REGION_WORK_OTHER, /* a work type this code does not know */
+  OPENMP_REGION_MASKED,
+} pinsight_openmp_region_t;
+
+/* The region type of the construct a `work` callback reports. The same at the
+ * construct's begin and end, so the end can compare it with the type of the
+ * record on top of the stack. A single reports ompt_work_single_executor on
+ * one thread and ompt_work_single_other on the rest: one type for both, the
+ * type names the construct and not the thread's part in it. Numbers and not
+ * names for the values that older omp-tools.h headers do not have. */
+static inline int pinsight_openmp_work_region(ompt_work_t wstype) {
+  switch ((int)wstype) {
+  case ompt_work_loop:
+  case 10: /* ompt_work_loop_static (OpenMP 5.2) */
+  case 11: /* ompt_work_loop_dynamic */
+  case 12: /* ompt_work_loop_guided */
+  case 13: /* ompt_work_loop_other */
+    return OPENMP_REGION_LOOP;
+  case ompt_work_sections:
+    return OPENMP_REGION_SECTIONS;
+  case ompt_work_single_executor:
+  case ompt_work_single_other:
+    return OPENMP_REGION_SINGLE;
+  case ompt_work_workshare:
+    return OPENMP_REGION_WORKSHARE;
+  case ompt_work_distribute:
+    return OPENMP_REGION_DISTRIBUTE;
+  case ompt_work_taskloop:
+    return OPENMP_REGION_TASKLOOP;
+  case 8: /* ompt_work_scope (OpenMP 5.1) */
+    return OPENMP_REGION_SCOPE;
+  default:
+    return OPENMP_REGION_WORK_OTHER;
+  }
+}
+
 /* What belongs to an OpenMP thread and not to one of its regions. One per
  * thread, in the OpenMP slot of the thread's object
  * (t->domain[OpenMP_domain_index].data); created on the first OpenMP callback
@@ -316,16 +375,16 @@ pinsight_openmp_encountering_task(pinsight_thread_t *t,
   pinsight_openmp_thread_t *s = pinsight_openmp_thread(t);
   if (r == &s->initial_task)
     return s->initial_task_open ? r : NULL;
-  if (t->stack_top >= 0 && r >= &t->lexgion_stack[0] &&
-      r <= &t->lexgion_stack[t->stack_top] && r->lgp != NULL &&
-      r->lgp->class == OPENMP_LEXGION &&
-      r->lgp->type == ompt_callback_implicit_task)
+  if (lexgion_on_stack(t, r) && r->lgp != NULL &&
+      r->lgp->domain == OpenMP_domain_index &&
+      (r->lgp->type == OPENMP_REGION_IMPLICIT_TASK ||
+       r->lgp->type == OPENMP_REGION_INITIAL_TASK))
     return r;
   return NULL; /* a record that was popped: not the encountering task */
 }
 
 /* The parallel region a region begun by `task` is nested in: the region the
- * task belongs to (the task record's `enclosing`), unless that is an initial
+ * task belongs to (the task record's `enclosing`), unless that is an implicit
  * parallel region. NULL for an outermost region. Read from the task's record
  * and not from the stack, so it is right on a worker thread too, whose stack holds no record
  * of the region it works in. */
@@ -333,9 +392,25 @@ static inline lexgion_record_t *
 pinsight_openmp_enclosing_parallel(lexgion_record_t *task) {
   lexgion_record_t *p = (task != NULL) ? task->enclosing : NULL;
   if (p == NULL || p->lgp == NULL ||
-      p->lgp->codeptr_ra == (void *)INITIAL_PARALLEL_CODEPTR)
+      p->lgp->type == OPENMP_REGION_IMPLICIT_PARALLEL)
     return NULL;
   return p;
+}
+
+/* Pop the records of parallel regions and implicit tasks from the top of the
+ * stack, down to `keep` (not popped). Called where the thread's innermost
+ * open OpenMP region or task is known to be `keep`, so that any such record
+ * above it is of an instance whose end was not seen: OpenMP's mode was
+ * switched off while the instance was open, and its end callback returned at
+ * once. Without this such records stay for good and fill the stack. A record
+ * of a work construct or of another domain stops the loop: it can be open. */
+static inline void pinsight_openmp_drop_stale(pinsight_thread_t *t,
+                                              lexgion_record_t *keep) {
+  lexgion_record_t *top;
+  while ((top = top_lexgion(t)) != NULL && top != keep && top->lgp != NULL &&
+         top->lgp->domain == OpenMP_domain_index &&
+         top->lgp->type <= OPENMP_REGION_INITIAL_TASK)
+    pop_lexgion(t, NULL);
 }
 
 /* A parallel region instance is rate-limited on its own (counted against
@@ -357,8 +432,8 @@ static void pinsight_openmp_open_initial(pinsight_thread_t *t,
                                          pinsight_openmp_thread_t *s) {
   if (s->has_initial)
     return;
-  if (lexgion_begin_detached(t, &s->initial_parallel, OPENMP_LEXGION,
-                             ompt_callback_parallel_begin,
+  if (lexgion_begin_detached(t, &s->initial_parallel, OpenMP_domain_index,
+                             OPENMP_REGION_IMPLICIT_PARALLEL,
                              (void *)INITIAL_PARALLEL_CODEPTR) == NULL)
     return; /* lexgion table full: the thread has no initial region */
   s->has_initial = 1;
@@ -503,47 +578,39 @@ void on_ompt_callback_thread_end(ompt_data_t *thread_data) {
 
     printf("-------------------------------------------------------------------"
            "---------------------\n");
-    printf("parallel lexgions (type %d) from thread 0\n",
-           ompt_callback_parallel_begin);
+    printf("parallel, teams and implicit parallel lexgions from thread 0\n");
     PRINTF_LEXGION_HEADER;
     count = 1;
     for (i = 0; i < t->num_lexgions; i++) {
       lexgion_t *lgp = &t->lexgions[i];
-      if (lgp->type == ompt_callback_parallel_begin)
+      if (lgp->domain == OpenMP_domain_index &&
+          lgp->type <= OPENMP_REGION_IMPLICIT_PARALLEL)
         PRINTF_LEXGION_INFO(count++, lgp);
     }
 
     printf("-------------------------------------------------------------------"
            "---------------------\n");
-    printf("sync lexgions (type %d) from thread 0\n",
-           ompt_callback_sync_region);
+    printf("work lexgions (types %d to %d) from thread 0\n", OPENMP_REGION_LOOP,
+           OPENMP_REGION_WORK_OTHER);
     PRINTF_LEXGION_HEADER;
     count = 1;
     for (i = 0; i < t->num_lexgions; i++) {
       lexgion_t *lgp = &t->lexgions[i];
-      if (lgp->type == ompt_callback_sync_region)
+      if (lgp->domain == OpenMP_domain_index &&
+          lgp->type >= OPENMP_REGION_LOOP &&
+          lgp->type <= OPENMP_REGION_WORK_OTHER)
         PRINTF_LEXGION_INFO(count++, lgp);
     }
 
     printf("-------------------------------------------------------------------"
            "---------------------\n");
-    printf("work lexgions (type %d) from thread 0\n", ompt_callback_work);
+    printf("masked lexgions (type %d) from thread 0\n", OPENMP_REGION_MASKED);
     PRINTF_LEXGION_HEADER;
     count = 1;
     for (i = 0; i < t->num_lexgions; i++) {
       lexgion_t *lgp = &t->lexgions[i];
-      if (lgp->type == ompt_callback_work)
-        PRINTF_LEXGION_INFO(count++, lgp);
-    }
-
-    printf("-------------------------------------------------------------------"
-           "---------------------\n");
-    printf("masked lexgions (type %d) from thread 0\n", ompt_callback_masked);
-    PRINTF_LEXGION_HEADER;
-    count = 1;
-    for (i = 0; i < t->num_lexgions; i++) {
-      lexgion_t *lgp = &t->lexgions[i];
-      if (lgp->type == ompt_callback_masked)
+      if (lgp->domain == OpenMP_domain_index &&
+          lgp->type == OPENMP_REGION_MASKED)
         PRINTF_LEXGION_INFO(count++, lgp);
     }
     printf("==================================================================="
@@ -581,11 +648,28 @@ void on_ompt_callback_parallel_begin(
 
   pinsight_thread_t *t = pinsight_thread_self_openmp();
   /* before the push and before the context below changes */
-  lexgion_record_t *nested_in = pinsight_openmp_enclosing_parallel(
-      pinsight_openmp_encountering_task(t, parent_task));
-  enclosing_parallel_lexgion_record =
-      lexgion_begin(t, OPENMP_LEXGION, ompt_callback_parallel_begin,
+  lexgion_record_t *enc = pinsight_openmp_encountering_task(t, parent_task);
+  lexgion_record_t *nested_in = pinsight_openmp_enclosing_parallel(enc);
+  /* The encountering task is the thread's innermost open task: the records
+   * of regions and tasks above it were left by ends that were not seen. Only
+   * if the task's record is known to be open: on this thread's stack, or the
+   * thread's initial task (then no region is open on this thread at all). */
+  if (enc != NULL && (lexgion_on_stack(t, enc) ||
+                      enc == &pinsight_openmp_thread(t)->initial_task))
+    pinsight_openmp_drop_stale(t, enc);
+  lexgion_record_t *record =
+      lexgion_begin(t, OpenMP_domain_index,
+                    (flag & ompt_parallel_league) ? OPENMP_REGION_TEAMS
+                                                  : OPENMP_REGION_PARALLEL,
                     codeptr_ra);
+  if (record == NULL) {
+    /* lexgion table or stack full: the region is not tracked. Its implicit
+     * tasks, its constructs and its end find no record in parallel_data and
+     * skip; the thread's context stays that of the enclosing region. */
+    parallel_data->ptr = NULL;
+    return;
+  }
+  enclosing_parallel_lexgion_record = record;
   lexgion_t *lgp = enclosing_parallel_lexgion_record->lgp;
   enclosing_parallel_lexgion_record->enclosing = nested_in;
   parallel_data->ptr = enclosing_parallel_lexgion_record;
@@ -641,15 +725,22 @@ void on_ompt_callback_parallel_end(ompt_data_t *parallel_data,
     return;
 
   pinsight_thread_t *t = pinsight_thread_self_openmp();
-  lexgion_record_t *prec = top_lexgion(t); /* this instance's record */
-  unsigned int traced = (prec != NULL) ? prec->trace_bit : 0;
+  /* This instance's record, as parallel_begin left it in the runtime's data.
+   * NULL: the begin was not seen (the mode was switched on while the region
+   * was open) or the region is not tracked; there is nothing to end, and the
+   * thread's context was not changed. Not "the record on top": that is
+   * another region's, or none, in those cases. */
+  lexgion_record_t *prec = (lexgion_record_t *)parallel_data->ptr;
+  if (prec == NULL)
+    return;
+  /* Pop the record and whatever is above it: records left by ends that were
+   * not seen. NULL if the record is no longer on the stack. */
+  lexgion_t *lgp = lexgion_end_record(t, prec);
+  unsigned int traced = (lgp != NULL) ? prec->trace_bit : 0;
   /* the same answer as at the instance's begin: both read record->enclosing */
-  int rate_limited =
-      (prec != NULL) && parallel_is_rate_limited(prec->lgp, prec);
-  lexgion_t *lgp =
-      lexgion_end(t, NULL); // pop up the current parallel lexgion record
-  assert(parallel_data->ptr == enclosing_parallel_lexgion_record);
-  lgp->end_codeptr_ra = codeptr_ra;
+  int rate_limited = (lgp != NULL) && parallel_is_rate_limited(lgp, prec);
+  if (lgp != NULL)
+    lgp->end_codeptr_ra = codeptr_ra;
   if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index) && traced) {
 
 #ifdef PINSIGHT_BACKTRACE
@@ -743,13 +834,28 @@ void on_ompt_callback_implicit_task(ompt_scope_endpoint_t endpoint,
     parallel_record_id = parallel_record->record_id;
 
     omp_thread_num = thread_num;
+    if (!(flags & ompt_task_initial) &&
+        !lexgion_on_stack(t, parallel_record)) {
+      /* The region's record is not on this thread's stack: the thread did not
+       * begin the region, it was taken from the runtime's pool and had
+       * nothing open. Whatever OpenMP left on its stack is of instances whose
+       * end was not seen. */
+      lexgion_record_t *top;
+      while ((top = top_lexgion(t)) != NULL && top->lgp != NULL &&
+             top->lgp->domain == OpenMP_domain_index)
+        pop_lexgion(t, NULL);
+      construct_begin_depth = 0;
+    }
     /// Here a new lexgion with the same codeptr as the parallel region is
-    /// created, but this lexgion has implicit_task type
+    /// created, but this lexgion has the type of an implicit or initial task
+    /// (the initial tasks of a teams construct are initial tasks too)
+    int task_type = (flags & ompt_task_initial) ? OPENMP_REGION_INITIAL_TASK
+                                                : OPENMP_REGION_IMPLICIT_TASK;
     lexgion_record_t *task_record =
-        initial ? lexgion_begin_detached(t, &s->initial_task, OPENMP_LEXGION,
-                                         ompt_callback_implicit_task,
+        initial ? lexgion_begin_detached(t, &s->initial_task,
+                                         OpenMP_domain_index, task_type,
                                          parallel_codeptr)
-                : lexgion_begin(t, OPENMP_LEXGION, ompt_callback_implicit_task,
+                : lexgion_begin(t, OpenMP_domain_index, task_type,
                                 parallel_codeptr);
     enclosing_task_lexgion_record = task_record;
     task_data->ptr = (void *)task_record;
@@ -796,14 +902,14 @@ void on_ompt_callback_implicit_task(ompt_scope_endpoint_t endpoint,
       traced = task_record->trace_bit;
       lgp = task_record->lgp;
     } else {
-      /* Pop only the task's own record. A safety check: OpenMP's regions on
-       * the stack nest with the regions of other domains, so the record is
-       * on top; if it is not (it was removed, or the pointer is from a state
-       * that is gone), leave the stack alone. */
-      if (top_lexgion(t) != task_record)
+      /* Pop the task's own record and whatever is above it: records of work
+       * constructs or nested regions whose end was not seen. If the record
+       * is not on this thread's stack (it was removed, or the pointer is from
+       * a state that is gone), leave the stack alone. */
+      lgp = lexgion_end_record(t, task_record);
+      if (lgp == NULL)
         break;
       traced = task_record->trace_bit;
-      lgp = lexgion_end(t, NULL); // This is the implicit task lexgion
     }
     lgp->end_codeptr_ra = (void *)
         UNKNOWN_END_CODEPTR; // Sadly, it is unknow at this point since
@@ -843,6 +949,14 @@ void on_ompt_callback_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
           domain_trace_config[OpenMP_domain_index].mode))
     return;
   pinsight_thread_t *t = pinsight_thread_self_openmp();
+  /* The record of the parallel region the construct binds to. NULL: the
+   * region is not tracked (its begin was not seen: the mode was switched on
+   * while it was open; or the lexgion table or stack was full), and so its
+   * constructs are not either, at their begin and at their end alike. */
+  lexgion_record_t *parallel_record =
+      (parallel_data != NULL) ? (lexgion_record_t *)parallel_data->ptr : NULL;
+  if (parallel_record == NULL)
+    return;
   lexgion_record_t *record;
   lexgion_t *lgp;
   unsigned int traced; /* decision of the instance this event belongs to */
@@ -850,15 +964,19 @@ void on_ompt_callback_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
   case ompt_scope_begin:
     construct_begin_push(codeptr_ra);
     traced = task_trace_bit(task_data); /* unless it has its own lexgion */
+    /* A work lexgion of its own only for a construct that has an
+     * address-specific config and is not combined with the parallel
+     * construct (Option C). NULL also if the lexgion table or the stack is
+     * full: the construct then follows the parallel region like one without
+     * a config. */
+    record = NULL;
     if (codeptr_ra != parallel_codeptr && codeptr_ra != task_codeptr) {
-      /* Option C: Only create a work lexgion if address-specific config exists
-       */
       lexgion_trace_config_t *addr_config =
           retrieve_lexgion_trace_config(codeptr_ra);
-      if (addr_config) {
-        /* Address-specific config exists: create full lexgion */
-        record =
-            lexgion_begin(t, OPENMP_LEXGION, ompt_callback_work, codeptr_ra);
+      if (addr_config)
+        record = lexgion_begin(t, OpenMP_domain_index,
+                               pinsight_openmp_work_region(wstype), codeptr_ra);
+      if (record != NULL) {
         lgp = record->lgp;
         lgp->trace_config = addr_config;
         traced = PINSIGHT_SHOULD_TRACE(OpenMP_domain_index) &&
@@ -869,19 +987,15 @@ void on_ompt_callback_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
         }
         enclosing_work_lgp = lgp; /* save for subsequent barrier */
         enclosing_work_trace_bit = traced;
-      } else {
-        /* No address-specific config: piggyback on enclosing parallel region */
-        record = enclosing_parallel_lexgion_record; // this should be the same
-                                                    // as paralle_data->ptr
-        lgp = record->lgp;
-        enclosing_work_lgp = NULL; /* no work lexgion created */
       }
-    } else { // combined construct with the parallel/task/team
-      record = enclosing_parallel_lexgion_record;
+    }
+    if (record == NULL) {
+      /* No lexgion of its own (no address-specific config, or a construct
+       * combined with the parallel/task/team): piggyback on the enclosing
+       * parallel region, also for the event switches */
+      record = parallel_record;
       lgp = record->lgp;
-      /* Piggyback: check event enable against enclosing parallel config */
-      enclosing_work_lgp =
-          NULL; /* combined construct, no separate work lexgion */
+      enclosing_work_lgp = NULL; /* no work lexgion created */
     }
 
     if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index) && traced &&
@@ -917,13 +1031,15 @@ void on_ompt_callback_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
     const void *begin_codeptr = construct_begin_pop();
     /* Check if a work lexgion was created at begin (address-specific config)
      * before popping.  Only rate-limit if work has its own lexgion. */
-    /* The stack may be empty (a construct outside any parallel region: the
-     * initial region's records are not on the stack) or have another
-     * domain's record on top. */
+    /* The top record is this construct's own if it is an OpenMP record of
+     * this construct's type. The stack may be empty (a construct outside any
+     * parallel region: the initial region's records are not on the stack),
+     * have another domain's record on top, or the record of an enclosing
+     * work construct of another type (a single around this taskloop). */
     lexgion_record_t *top = top_lexgion(t);
     int work_has_own_lexgion =
-        (top != NULL && top->lgp->class == OPENMP_LEXGION &&
-         top->lgp->type == ompt_callback_work);
+        (top != NULL && top->lgp->domain == OpenMP_domain_index &&
+         top->lgp->type == pinsight_openmp_work_region(wstype));
     if (work_has_own_lexgion) {
       /* A work lexgion was created at begin, pop it */
       traced = top->trace_bit;
@@ -935,9 +1051,8 @@ void on_ompt_callback_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
        * it: inside a parallel region the top is the implicit task's record,
        * whose lexgion never gets a trace decision (trace_bit 0), so reading
        * the top dropped every work_end record. */
-      lexgion_record_t *prec = enclosing_parallel_lexgion_record;
-      lgp = prec->lgp;
-      record_id = prec->record_id;
+      lgp = parallel_record->lgp;
+      record_id = parallel_record->record_id;
       traced = task_trace_bit(task_data);
     }
     if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index) && traced &&
@@ -966,6 +1081,11 @@ void on_ompt_callback_masked(ompt_scope_endpoint_t endpoint,
           domain_trace_config[OpenMP_domain_index].mode))
     return;
   pinsight_thread_t *t = pinsight_thread_self_openmp();
+  /* as in the work callback: no record, the region is not tracked */
+  lexgion_record_t *parallel_record =
+      (parallel_data != NULL) ? (lexgion_record_t *)parallel_data->ptr : NULL;
+  if (parallel_record == NULL)
+    return;
   lexgion_record_t *record;
   lexgion_t *lgp;
   unsigned int traced; /* decision of the instance this event belongs to */
@@ -973,13 +1093,14 @@ void on_ompt_callback_masked(ompt_scope_endpoint_t endpoint,
   case ompt_scope_begin:;
     construct_begin_push(codeptr_ra);
     traced = task_trace_bit(task_data); /* unless it has its own lexgion */
-    /* Option C: Only create a masked lexgion if address-specific config exists
-     */
+    /* Option C: Only create a masked lexgion if address-specific config
+     * exists; NULL also if the lexgion table or the stack is full */
     lexgion_trace_config_t *addr_config =
         retrieve_lexgion_trace_config(codeptr_ra);
-    if (addr_config) {
-      record =
-          lexgion_begin(t, OPENMP_LEXGION, ompt_callback_masked, codeptr_ra);
+    record = addr_config ? lexgion_begin(t, OpenMP_domain_index,
+                                         OPENMP_REGION_MASKED, codeptr_ra)
+                         : NULL;
+    if (record != NULL) {
       lgp = record->lgp;
       lgp->trace_config = addr_config;
       traced = PINSIGHT_SHOULD_TRACE(OpenMP_domain_index) &&
@@ -990,8 +1111,7 @@ void on_ompt_callback_masked(ompt_scope_endpoint_t endpoint,
       }
     } else {
       /* Piggyback on enclosing parallel region */
-      // this should be the same as enclosing_parallel_lexgion_record
-      record = (lexgion_record_t *)parallel_data->ptr;
+      record = parallel_record;
       lgp = record->lgp;
     }
     if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index) && traced &&
@@ -1012,8 +1132,8 @@ void on_ompt_callback_masked(ompt_scope_endpoint_t endpoint,
      * before popping.  Only rate-limit if masked has its own lexgion. */
     lexgion_record_t *top = top_lexgion(t);
     int masked_has_own_lexgion =
-        (top != NULL && top->lgp->class == OPENMP_LEXGION &&
-         top->lgp->type == ompt_callback_masked);
+        (top != NULL && top->lgp->domain == OpenMP_domain_index &&
+         top->lgp->type == OPENMP_REGION_MASKED);
     traced = task_trace_bit(task_data);
     if (masked_has_own_lexgion) {
       traced = top->trace_bit;
@@ -1021,10 +1141,8 @@ void on_ompt_callback_masked(ompt_scope_endpoint_t endpoint,
       lgp->end_codeptr_ra = codeptr_ra;
     } else {
       /* Piggybacked on enclosing region */
-      lexgion_record_t *record = (lexgion_record_t *)parallel_data->ptr;
-      // this should be the same as enclosing_parallel_lexgion_record->lgp
-      lgp = record->lgp;
-      record_id = record->record_id;
+      lgp = parallel_record->lgp;
+      record_id = parallel_record->record_id;
     }
     if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index) && traced &&
         lexgion_check_event_enabled(lgp, OpenMP_domain_index,

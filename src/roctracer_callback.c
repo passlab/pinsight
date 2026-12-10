@@ -427,7 +427,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_KERNEL_LAUNCH,
+                lexgion_begin(t, HIP_domain_index, HIP_EVENT_KERNEL_LAUNCH,
                               codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
@@ -489,7 +489,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(t, ROCL_LEXGION, event_id, codeptr);
+                lexgion_begin(t, HIP_domain_index, event_id, codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -547,7 +547,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(t, ROCL_LEXGION, event_id, codeptr);
+                lexgion_begin(t, HIP_domain_index, event_id, codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -603,7 +603,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_MALLOC, codeptr);
+                lexgion_begin(t, HIP_domain_index, HIP_EVENT_MALLOC, codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -659,7 +659,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_FREE, codeptr);
+                lexgion_begin(t, HIP_domain_index, HIP_EVENT_FREE, codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
             lexgion_t *lgp = record->lgp;
@@ -712,7 +712,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_DEVICE_SYNCHRONIZE,
+                lexgion_begin(t, HIP_domain_index, HIP_EVENT_DEVICE_SYNCHRONIZE,
                               codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;
@@ -765,7 +765,7 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
         if (api_data->phase == ACTIVITY_API_PHASE_ENTER) {
             lexgion_record_t *record =
-                lexgion_begin(t, ROCL_LEXGION, HIP_EVENT_STREAM_SYNCHRONIZE,
+                lexgion_begin(t, HIP_domain_index, HIP_EVENT_STREAM_SYNCHRONIZE,
                               codeptr);
             if (record == NULL) /* lexgion-table overflow: skip this region */
                 return;

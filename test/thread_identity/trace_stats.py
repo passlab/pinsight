@@ -65,7 +65,10 @@ def numbers_by_thread(path, providers):
 
 def main():
     path, metric, args = sys.argv[1], sys.argv[2], sys.argv[3:]
-    if metric == 'count':                     # count PROVIDER EVENT
+    if metric == 'count' and len(args) > 2:   # count PROVIDER EVENT FIELD=VALUE
+        print(sum(1 for p, e, _, _, l in records(path)
+                  if p == PROVIDER[args[0]] and e == args[1] and (args[2] + ',') in l))
+    elif metric == 'count':                   # count PROVIDER EVENT
         print(count(path, args[0], args[1]))
     elif metric == 'count_per_thread':        # count_per_thread PROVIDER EVENT FIELD=VALUE: the counts, one per OS thread, sorted
         c = collections.Counter(v for p, e, v, _, l in records(path)

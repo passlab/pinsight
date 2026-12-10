@@ -243,5 +243,5 @@ Uses a flag-based async-signal-safe mechanism: the signal handler sets `config_r
 | **HIP/ROCm tracing** | Config template exists; runtime backend not implemented |
 | **MPI coverage** | 8 of 40+ defined events have PMPI wrappers (Init, Send, Recv, Barrier, Reduce, Allreduce, Finalize) |
 | **CUDA mode deregistration** | `pinsight_sync_cuda_callbacks()` exists but not fully wired into SIGUSR1 reload path |
-| **User-defined API tracing** | `USER_LEXGION` class defined in enum but no implementation |
+| **User-defined API tracing** | Not implemented. (The `USER_LEXGION` lexgion class was removed together with the class enum: a lexgion now carries its domain's index.) |
 | **Energy integration with traces** | RAPL reading functions exist but not integrated into LTTng tracepoints |

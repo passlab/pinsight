@@ -163,7 +163,7 @@ lexgion_t *pop_lexgion(pinsight_thread_t *t, unsigned int *record_id) {
  * @param index  out: the lexgion's index in the table
  * @return the lexgion, or NULL if this thread has not seen it
  */
-lexgion_t *find_lexgion(pinsight_thread_t *t, int class, int type,
+lexgion_t *find_lexgion(pinsight_thread_t *t, int domain, int type,
                         const void *codeptr_ra, int *index) {
   /* play it safe for dealing with data race */
   if (t->recent_lexgion < 0 || t->num_lexgions <= 0)
@@ -173,7 +173,7 @@ lexgion_t *find_lexgion(pinsight_thread_t *t, int class, int type,
 
   /* search forward from the most recent one */
   for (i = t->recent_lexgion; i < t->num_lexgions; i++) {
-    if (class == lexgions[i].class && type == lexgions[i].type &&
+    if (domain == lexgions[i].domain && type == lexgions[i].type &&
         lexgions[i].codeptr_ra == codeptr_ra) {
       *index = i;
       return &lexgions[i];
@@ -181,7 +181,7 @@ lexgion_t *find_lexgion(pinsight_thread_t *t, int class, int type,
   }
   /* search from 0 to most recent one */
   for (i = 0; i < t->recent_lexgion; i++) {
-    if (class == lexgions[i].class && lexgions[i].codeptr_ra == codeptr_ra &&
+    if (domain == lexgions[i].domain && lexgions[i].codeptr_ra == codeptr_ra &&
         type == lexgions[i].type) {
       *index = i;
       return &lexgions[i];
@@ -196,11 +196,11 @@ lexgion_t *find_lexgion(pinsight_thread_t *t, int class, int type,
  * calls this directly for an instance it cannot push (stack full).
  * This is a thread-specific call.
  */
-lexgion_t *lexgion_enter(pinsight_thread_t *t, int class, int type,
+lexgion_t *lexgion_enter(pinsight_thread_t *t, int domain, int type,
                          const void *codeptr_ra) {
   int index;
 
-  lexgion_t *lgp = find_lexgion(t, class, type, codeptr_ra, &index);
+  lexgion_t *lgp = find_lexgion(t, domain, type, codeptr_ra, &index);
   if (lgp == NULL) {
     if (t->num_lexgions == MAX_NUM_LEXGIONS) {
       /* Table full and this is a NEW lexgion: warn once per thread and make
@@ -226,7 +226,7 @@ lexgion_t *lexgion_enter(pinsight_thread_t *t, int class, int type,
     t->num_lexgions++;
     lgp->codeptr_ra = codeptr_ra;
     lgp->type = type;
-    lgp->class = class;
+    lgp->domain = domain;
 
     /* init counters for number of exes, traces, and sampling */
     lgp->counter = 0;
@@ -259,9 +259,9 @@ lexgion_t *lexgion_enter(pinsight_thread_t *t, int class, int type,
  * @return NULL if the lexgion table or the stack is full.
  * This is a thread-specific call.
  */
-lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int class, int type,
+lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int domain, int type,
                                 const void *codeptr_ra) {
-  lexgion_t *lgp = lexgion_enter(t, class, type, codeptr_ra);
+  lexgion_t *lgp = lexgion_enter(t, domain, type, codeptr_ra);
   if (lgp == NULL)
     return NULL;
   return push_lexgion(t, lgp, lgp->counter);
@@ -277,9 +277,9 @@ lexgion_record_t *lexgion_begin(pinsight_thread_t *t, int class, int type,
  * @return record, or NULL if the lexgion table is full.
  */
 lexgion_record_t *lexgion_begin_detached(pinsight_thread_t *t,
-                                         lexgion_record_t *record, int class,
+                                         lexgion_record_t *record, int domain,
                                          int type, const void *codeptr_ra) {
-  lexgion_t *lgp = lexgion_enter(t, class, type, codeptr_ra);
+  lexgion_t *lgp = lexgion_enter(t, domain, type, codeptr_ra);
   if (lgp == NULL)
     return NULL;
   record->lgp = lgp;
@@ -297,6 +297,24 @@ lexgion_record_t *lexgion_begin_detached(pinsight_thread_t *t,
  */
 lexgion_t *lexgion_end(pinsight_thread_t *t, unsigned int *record_id) {
   return pop_lexgion(t, record_id);
+}
+
+/**
+ * End the instance whose record is `record`: pop it and every record above
+ * it. For a domain that has the record of the instance that ends (OpenMP
+ * keeps it in the runtime's parallel data and task data), so that the end
+ * does not depend on the record being on top: a record above it belongs to an
+ * instance whose end was not seen (the domain's mode was switched off in
+ * between) and is stale.
+ * @return the lexgion, or NULL, with nothing popped, if `record` is not an
+ * open record of t's stack. The record's fields stay readable until the next
+ * push.
+ */
+lexgion_t *lexgion_end_record(pinsight_thread_t *t, lexgion_record_t *record) {
+  if (!lexgion_on_stack(t, record))
+    return NULL;
+  t->stack_top = (int)(record - &t->lexgion_stack[0]) - 1;
+  return record->lgp;
 }
 
 /**

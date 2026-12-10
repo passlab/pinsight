@@ -127,6 +127,13 @@ extern int pinsight_control_cuda_rotate_period_ms(void);
  * Calls ompt_set_callback() — tested safe from non-OpenMP threads on libomp.
  */
 extern void pinsight_control_openmp_apply_mode(void);
+#endif
+
+#ifdef PINSIGHT_PYTHON
+/**
+ * Recompute the sys.monitoring event mask from the current Python domain
+ * mode (scheduled on the main Python thread; no-op until activate()).
+ */
 extern void pinsight_control_python_apply_mode(void);
 #endif
 

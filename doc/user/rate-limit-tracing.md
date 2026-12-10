@@ -112,12 +112,15 @@ At `work_begin`, PInsight checks `retrieve_lexgion_trace_config(codeptr_ra)`:
 - **Address-specific config exists**: Creates its own lexgion with independent `trace_counter` and rate-limiting.
 - **No address-specific config**: Piggybacks on the enclosing implicit_task lexgion. No independent rate-limiting — the enclosing parallel region handles it.
 
-At `work_end`, the decision is reflected by checking the stack top type:
+At `work_end`, PInsight finds out whether the construct has its own lexgion from the record on top of the stack: it is the construct's own if it is an OpenMP record whose type is the construct's type (loop, sections, single, taskloop, ...; a `masked` likewise):
 ```
-if (work_has_own_lexgion) {    // top->lgp->type == ompt_callback_work
+// top != NULL && top->lgp->domain == OpenMP_domain_index &&
+// top->lgp->type == pinsight_openmp_work_region(wstype)
+if (work_has_own_lexgion) {
     lexgion_post_trace_update(lgp);
 }
 ```
+The type is the construct, not the `work` callback, so a construct without its own lexgion that ends inside a construct with one (a `taskloop` inside a `single` that has an address config) does not take the outer construct's record for its own.
 
 The same pattern applies to **masked** regions.
 

@@ -180,7 +180,8 @@ int MPI_get_rank(void) {
     _pt = pinsight_thread_self();                                              \
     mpi_codeptr = __builtin_return_address(0);                                 \
     lexgion_record_t *_record =                                                \
-        lexgion_begin(_pt, MPI_LEXGION, MPI_FUNC##_LEXGION, mpi_codeptr);      \
+        lexgion_begin(_pt, MPI_domain_index, MPI_FUNC##_LEXGION,               \
+                      mpi_codeptr);                                            \
     /* NULL on lexgion-table overflow: lgp stays NULL, epilogue skips */       \
     lgp = _record ? _record->lgp : NULL;                                       \
     /* Name resolution for named lexgion config matching. Runs once per        \
