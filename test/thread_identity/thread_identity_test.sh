@@ -191,6 +191,20 @@ T5)
     ok "taskloop in a single with its own config: single begins, ends on the executing thread" "$(st count openmp work_begin 'wstype = 3'),$(st count openmp work_end 'wstype = 3')" "2,2"
     ok "taskloop in a single with its own config: single begins, ends on the other thread" "$(st count openmp work_begin 'wstype = 4'),$(st count openmp work_end 'wstype = 4')" "2,2"
   fi
+  # The OpenMP thread number after a region the thread began has ended: each
+  # thread of a team of two begins a nested region, then one from inside a
+  # task, and then runs a sections construct (wstype 2); its records carry the
+  # thread's number in the outer team, 0 and 1.
+  cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
+  session $OMP
+  RC=$( (PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" "$W/omp_threads" threadnum >"$W/out" 2>"$W/err"; echo $?) 2>/dev/null )
+  finish
+  ok "thread number after a nested region: exit status" "$RC" 0
+  if [ "$RC" = 0 ]; then
+    ok "thread number after a nested region: program output" "$(head -1 "$W/out")" "omp_threads 39990010"
+    ok "thread number after a nested region: omp_thread_num of the sections begins" "$(grep "$OMP:work_begin:" "$W/t.txt" | grep 'wstype = 2,' | grep -o 'omp_thread_num = [0-9-]*' | sed 's/.* = //' | sort | tr '\n' ' ')" "0 1 "
+    ok "thread number after a nested region: begin/end difference" "$(st begin_end_diff openmp)" 0
+  fi
   ;;
 T6)
   echo "== T6: MPI + OpenMP, two ranks; MPI on a plain pthread =="
@@ -208,6 +222,8 @@ T6)
   ok "MPI and OpenMP records: tid is not the OS thread id" "$(st tid_not_vtid mpi openmp)" 0
   ok "MPI begin/end difference" "$(st begin_end_diff mpi)" 0
   ok "OpenMP begin/end difference" "$(st begin_end_diff openmp)" 0
+  # the initial thread is thread 0 before its first parallel region too
+  ok "omp_thread_num of MPI_Init_thread, per rank" "$(grep "$MPI:MPI_Init_thread_begin:" "$W/t.txt" | grep -o 'omp_thread_num = [0-9-]*' | sed 's/.* = //' | tr '\n' ' ')" "0 0 "
   ;;
 T7)
   echo "== T7: Python + MPI + OpenMP (+ CUDA), two ranks =="

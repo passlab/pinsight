@@ -8,7 +8,11 @@
  *                        before and after
  *   omp_threads nested N the five regions, then N times the nested case
  *   omp_threads taskloop N  the five regions, then N parallel regions with
- *                        two threads, each with a single around a taskloop */
+ *                        two threads, each with a single around a taskloop
+ *   omp_threads threadnum  the five regions, then a parallel region with two
+ *                        threads in which each thread starts a nested
+ *                        parallel region, then one from inside a task, and
+ *                        then runs a sections construct */
 #include <omp.h>
 #include <stdio.h>
 
@@ -40,6 +44,7 @@ int main(int argc, char **argv) {
   int serial = argc > 1 && strcmp(argv[1], "serial") == 0;
   int nested = argc > 1 && strcmp(argv[1], "nested") == 0;
   int taskloop = argc > 1 && strcmp(argv[1], "taskloop") == 0;
+  int threadnum = argc > 1 && strcmp(argv[1], "threadnum") == 0;
   int repeat = ((nested || taskloop) && argc > 2) ? atoi(argv[2]) : 1;
   if (serial)
     s += outside_parallel();
@@ -75,6 +80,36 @@ int main(int argc, char **argv) {
         }
       }
     }
+  }
+  if (threadnum) {
+    /* After a region it began has ended, a thread has the number it had in
+     * its team before: the worker of the outer team is thread 1 again in the
+     * sections construct, not thread 0 of the nested teams. */
+    long in_sections = 0;
+    omp_set_max_active_levels(2);
+#pragma omp parallel num_threads(2) reduction(+ : s)
+    {
+      long l = 0;
+#pragma omp parallel num_threads(2) reduction(+ : l)
+      l += 1;
+#pragma omp task if (0) shared(l)
+      {
+#pragma omp parallel num_threads(2) reduction(+ : l)
+        l += 1;
+      }
+      s += l; /* 4 on each thread */
+#pragma omp barrier
+#pragma omp sections
+      {
+#pragma omp section
+#pragma omp atomic
+        in_sections++;
+#pragma omp section
+#pragma omp atomic
+        in_sections++;
+      }
+    }
+    s += in_sections; /* 2 */
   }
   printf("omp_threads %ld\n", s);
   return 0;

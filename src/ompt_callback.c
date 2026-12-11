@@ -752,6 +752,9 @@ void on_ompt_callback_parallel_begin(
   s->enclosing_parallel = record;
   s->parallel_codeptr = codeptr_ra;
   s->parallel_record_id = record->record_id;
+  /* The thread is thread 0 of the new team. The number it has in the team it
+   * is in now is kept in the record, and parallel_end puts it back. */
+  record->enclosing_value = s->pub.thread_num;
   s->pub.thread_num = 0;
   if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index)) {
     lexgion_set_trace_config(
@@ -845,8 +848,14 @@ void on_ompt_callback_parallel_end(ompt_data_t *parallel_data,
       s->parallel_codeptr = s->enclosing_parallel->lgp->codeptr_ra;
       s->parallel_record_id = s->enclosing_parallel->record_id;
     }
-    s->pub.thread_num = 0;
   }
+  /* The thread is back in the team it was in when it began the region, with
+   * the number it had there (0 only if it is that team's thread 0: a worker
+   * of an outer region can begin a nested one). Read from the region's own
+   * record, which is valid if it was still on the stack; not from the
+   * encountering task, which has no record if it is an explicit task. */
+  if (lgp != NULL)
+    s->pub.thread_num = prec->enclosing_value;
 }
 
 /**
@@ -905,7 +914,10 @@ void on_ompt_callback_implicit_task(ompt_scope_endpoint_t endpoint,
     s->parallel_codeptr = parallel_record->lgp->codeptr_ra;
     s->parallel_record_id = parallel_record->record_id;
 
-    s->pub.thread_num = thread_num;
+    /* The thread's number in the team. Not the callback's argument for the
+     * initial task of the thread's initial region: libomp passes 1 there, and
+     * the thread is thread 0 of that region. */
+    s->pub.thread_num = initial ? 0 : (int)thread_num;
     if (!(flags & ompt_task_initial) &&
         !lexgion_on_stack(t, parallel_record)) {
       /* The region's record is not on this thread's stack: the thread did not

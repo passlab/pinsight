@@ -145,6 +145,14 @@ typedef struct lexgion_record_t {
                            * nested in, NULL for an outermost region. The
                            * target must stay open longer than the record
                            * that points to it. */
+  int enclosing_value; /* a value of the enclosing level that the domain
+                        * saves when the instance begins and puts back when
+                        * it ends; 0 at push. OpenMP: in a parallel region's
+                        * record, the number the thread that begins the
+                        * region has in the team it is in at that point
+                        * (parallel_end puts it back). With nested regions
+                        * the records on the stack hold one saved number
+                        * each. */
 } lexgion_record_t;
 
 extern domain_trace_config_t domain_trace_config[];
