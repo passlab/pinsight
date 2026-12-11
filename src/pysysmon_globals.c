@@ -10,6 +10,7 @@
  * via the libpinsight.so symbol, keeping the Python C API out of this file.
  */
 
+#include "pinsight.h" /* the thread registry */
 #include "trace_config.h"
 
 /* Domain registration globals — declared extern in trace_domain_Python.h */
@@ -17,11 +18,11 @@ int Python_domain_index;
 domain_info_t *Python_domain_info;
 domain_trace_config_t *Python_trace_config;
 
-/* Thread-local sequential ID used by the punit system for config filtering.
- * 0-based within the Python domain (analogous to omp_get_thread_num()).
- * Non-static: accessed directly by pysysmon_callback.c for tracepoint fields. */
+/* Sequential ID used by the punit system for config filtering, 0-based within
+ * the Python domain (analogous to omp_get_thread_num()). It is the Python
+ * domain's number for the thread in the thread registry: the local_id of the
+ * Python slot of the thread's object. No thread-local variable. */
 _Atomic int pysysmon_thread_counter = 0;
-__thread int pysysmon_thread_id = -1;
 
 /* Mode/event-switch changes -> sys.monitoring event mask.
  * libpinsight.so cannot call into Python, so the extension registers a hook
@@ -37,8 +38,13 @@ void pinsight_control_python_apply_mode(void) {
 }
 
 int pysysmon_get_thread_id(void) {
-  if (__builtin_expect(pysysmon_thread_id < 0, 0))
-    pysysmon_thread_id =
-        __atomic_fetch_add(&pysysmon_thread_counter, 1, __ATOMIC_RELAXED);
-  return pysysmon_thread_id;
+  pinsight_thread_t *t = pinsight_thread_self();
+  long *id = &t->domain[Python_domain_index].local_id;
+  if (__builtin_expect(*id < 0, 0)) {
+    /* the thread's first request: take the next number. The number is set
+     * before the bit of the binding, for a thread that reads both. */
+    *id = __atomic_fetch_add(&pysysmon_thread_counter, 1, __ATOMIC_RELAXED);
+    pinsight_thread_bind(t, Python_domain_index, *id);
+  }
+  return (int)*id;
 }

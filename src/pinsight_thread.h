@@ -98,7 +98,8 @@ typedef struct pinsight_thread {
   struct {
     long local_id; /* the domain's own number for this thread (OpenMP: the
                     * runtime's thread number; Python: PyThreadState.id);
-                    * -1 = none */
+                    * -1 = none. A domain that binds the thread with -1
+                    * may set its number once, later (Python does). */
     void *data;    /* the domain's own per-thread state; NULL = none. The
                     * domain owns it: it allocates it however it likes and
                     * frees it in its exit hook (see

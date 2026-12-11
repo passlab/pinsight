@@ -39,10 +39,6 @@ extern int pysysmon_sampler_adopt_thread_id(PyThreadState *ts);
 extern int pysysmon_sampler_start(void);
 extern void pysysmon_sampler_stop(void);
 
-/* pysysmon_thread_id is defined in pysysmon_globals.c (part of libpinsight.so).
- * Accessed directly here for tracepoint field emission. */
-extern __thread int pysysmon_thread_id;
-
 #define LTTNG_UST_TRACEPOINT_CREATE_PROBES
 #define LTTNG_UST_TRACEPOINT_DEFINE
 #include "pysysmon_lttng_ust_tracepoint.h"
@@ -52,36 +48,100 @@ extern __thread int pysysmon_thread_id;
 /* ================================================================
  * Per-thread Python state
  *
- * A thread gets two IDs on its first Python callback, both derived from
- * ONE atomic counter (pysysmon_thread_counter in pysysmon_globals.c):
+ * What the Python domain keeps for one thread is one object, in the Python
+ * slot of the thread's object (t->domain[Python_domain_index].data). It is
+ * created on the thread's first Python callback and freed by
+ * pysysmon_thread_exit() when the thread exits. A callback gets the thread's
+ * object `t` once (pinsight_thread_self()), this object `p` from it with a
+ * plain load, and passes both on. The Python domain has no thread-local
+ * variable of its own.
  *
- * pysysmon_thread_id: domain-specific sequential ID (0, 1, 2...).
- *   This is the python_thread_id field of every Python trace record and
- *   the value the punit system filters on (Python.thread = (...)).
- *   Analogous to omp_get_thread_num() / cudaGetDevice().
+ * thread_id is the python_thread_id field of every Python trace record and
+ * the value the punit system filters on (Python.thread = (...)): a sequential
+ * number (0, 1, 2...) from one atomic counter (pysysmon_thread_counter in
+ * pysysmon_globals.c), analogous to omp_get_thread_num() / cudaGetDevice().
+ * It is the Python domain's number for the thread in PInsight's thread
+ * registry (the slot's local_id), and this is a copy of it. The thread's
+ * identity is the OS thread id (pinsight_thread_t.tid), which is also what
+ * the sampler's thread table is given.
  *
- * The thread is bound to the Python domain in PInsight's thread registry
- *   with pysysmon_thread_id as Python's own number for it; its identity
- *   is the OS thread id (pinsight_thread_t.tid), which is also what the
- *   sampler's thread table is given.
+ * The object exists from the first callback, because the import and
+ * overflow counts below are kept before the mode check. The number is taken
+ * later, on the thread's first callback that passes the mode check
+ * (pysysmon_ensure_thread_init), as it always was.
  * ================================================================ */
-static __thread int pysysmon_tls_inited = 0;
+#define PYSYSMON_OVERFLOW_LEVELS 1024 /* covers the default recursion limit */
+typedef struct pinsight_python_thread {
+  int thread_id;           /* python_thread_id; -1 until the thread has it */
+  int during_import_depth; /* see "The trace_during_import setting" */
+  int internal_depth;      /* nesting of the launcher's own functions */
+  int overflow_depth;      /* see "Call chains deeper than the lexgion stack" */
+  int overflow_warned;
+  unsigned int seen_mask_gen; /* pysysmon_mask_gen at the last callback */
+  unsigned long
+      overflow_bits[PYSYSMON_OVERFLOW_LEVELS / (8 * sizeof(unsigned long))];
+} pinsight_python_thread_t;
 
-static inline void pysysmon_ensure_thread_init(pinsight_thread_t *t) {
-  if (__builtin_expect(!pysysmon_tls_inited, 0)) {
-    /* The only atomic step: take the next domain-specific ID (idempotent
-     * per thread; stores it in the thread-local pysysmon_thread_id). */
+/* Used by a thread whose state could not be allocated, so that running out of
+ * memory in PInsight does not by itself crash the application. */
+static pinsight_python_thread_t pysysmon_out_of_memory_thread = {.thread_id =
+                                                                     -1};
+
+static __attribute__((noinline)) pinsight_python_thread_t *
+pysysmon_thread_create(pinsight_thread_t *t) {
+  pinsight_python_thread_t *p =
+      (pinsight_python_thread_t *)calloc(1, sizeof(*p));
+  if (p == NULL) {
+    static int warned = 0;
+    if (!__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
+      fprintf(stderr,
+              "PInsight WARNING: out of memory for the Python state "
+              "of thread %d; its Python records may be wrong.\n",
+              t->tid);
+    p = &pysysmon_out_of_memory_thread;
+  } else {
+    p->thread_id = -1;
+  }
+  /* Bound from here on, so that the exit hook frees the state; the Python
+   * number of the thread (the slot's local_id) is set when it is taken. */
+  pinsight_thread_bind(t, Python_domain_index, -1);
+  t->domain[Python_domain_index].data = p;
+  return p;
+}
+
+/* The calling thread's Python state. */
+static inline pinsight_python_thread_t *pysysmon_thread(pinsight_thread_t *t) {
+  pinsight_python_thread_t *p =
+      (pinsight_python_thread_t *)t->domain[Python_domain_index].data;
+  if (__builtin_expect(p == NULL, 0))
+    p = pysysmon_thread_create(t);
+  return p;
+}
+
+/* Thread exit (registered with the thread registry): free the Python state.
+ * Runs on the exiting thread. */
+static void pysysmon_thread_exit(pinsight_thread_t *t) {
+  pinsight_python_thread_t *p =
+      (pinsight_python_thread_t *)t->domain[Python_domain_index].data;
+  if (p != NULL && p != &pysysmon_out_of_memory_thread)
+    free(p);
+}
+
+static inline void pysysmon_ensure_thread_init(pinsight_thread_t *t,
+                                               pinsight_python_thread_t *p) {
+  if (__builtin_expect(p->thread_id < 0, 0)) {
     /* If the stack sampler saw this thread first it already gave it an id:
      * take that one, so samples and trace records agree. */
     int adopted = pysysmon_sampler_adopt_thread_id(PyThreadState_Get());
-    if (adopted >= 0 && pysysmon_thread_id < 0)
-      pysysmon_thread_id = adopted;
+    if (adopted >= 0 && t->domain[Python_domain_index].local_id < 0)
+      t->domain[Python_domain_index].local_id = adopted;
+    /* The only atomic step: take the next domain-specific ID, unless the
+     * thread has one (idempotent per thread; kept in the slot's local_id). */
     int py_tid = pysysmon_get_thread_id();
-    pinsight_thread_bind(t, Python_domain_index, py_tid);
     /* D3: register (tstate -> ids) so the sampler probe can label this
      * thread's stack samples (callback context: GIL held). */
     pysysmon_sampler_register_thread(PyThreadState_Get(), py_tid, t->tid);
-    pysysmon_tls_inited = 1;
+    p->thread_id = py_tid;
   }
 }
 
@@ -129,7 +189,7 @@ static inline int pysysmon_event_on(const lexgion_t *lgp, int event) {
  * Every non-cached import goes through one Python function,
  * importlib._bootstrap._find_and_load. The launcher hands us its code object
  * (set_find_and_load_code). While a thread is inside that function —
- * pysysmon_during_import_depth > 0 — the callbacks return at once: no
+ * p->during_import_depth > 0 — the callbacks return at once: no
  * lexgion, no record. With trace_during_import = on in [Python.tracing]
  * (default off) that code is traced like any other. The setting is read at
  * each outermost _find_and_load entry, so a config reload takes effect at the
@@ -140,18 +200,16 @@ static inline int pysysmon_event_on(const lexgion_t *lgp, int event) {
  * ================================================================ */
 static PyObject *pysysmon_find_and_load_code = NULL; /* strong ref; NULL =
                                                       * trace everything */
-static __thread int pysysmon_during_import_depth = 0;
 
 /* The launcher's own functions that run while events are on (deactivate(),
  * and the functions that change the event mask, which can run in the middle
  * of user code). They and everything they call are never recorded:
- * pysysmon_internal_depth counts the nesting, like the import depth. The
+ * p->internal_depth counts the nesting, like the import depth. The
  * outermost one may never be seen to return (it clears the event mask); the
  * mask-generation reset clears the count then. */
 #define PYSYSMON_MAX_INTERNAL_CODE 4
 static PyObject *pysysmon_internal_code[PYSYSMON_MAX_INTERNAL_CODE];
 static int pysysmon_num_internal_code = 0;
-static __thread int pysysmon_internal_depth = 0;
 
 static inline int pysysmon_is_internal_code(const PyObject *code) {
   for (int i = 0; i < pysysmon_num_internal_code; i++)
@@ -167,32 +225,34 @@ static inline int pysysmon_trace_during_import(void) {
 
 /* Call on every function entry. @return 1 if the frame runs during an import
  * that is not traced, and the caller must skip it. */
-static inline int pysysmon_during_import_enter(const PyObject *code) {
-  if (__builtin_expect(pysysmon_internal_depth > 0 ||
-                       pysysmon_is_internal_code(code), 0)) {
+static inline int pysysmon_during_import_enter(pinsight_python_thread_t *p,
+                                               const PyObject *code) {
+  if (__builtin_expect(p->internal_depth > 0 || pysysmon_is_internal_code(code),
+                       0)) {
     if (pysysmon_is_internal_code(code))
-      pysysmon_internal_depth++;
+      p->internal_depth++;
     return 1;
   }
   if (__builtin_expect(code == pysysmon_find_and_load_code, 0) &&
-      (pysysmon_during_import_depth > 0 || !pysysmon_trace_during_import())) {
-    pysysmon_during_import_depth++;
+      (p->during_import_depth > 0 || !pysysmon_trace_during_import())) {
+    p->during_import_depth++;
     return 1;
   }
-  return pysysmon_during_import_depth > 0;
+  return p->during_import_depth > 0;
 }
 
 /* Call on every function exit. @return 1 if the frame ran during an import
  * that is not traced, and the caller must skip it. */
-static inline int pysysmon_during_import_leave(const PyObject *code) {
-  if (__builtin_expect(pysysmon_internal_depth > 0, 0)) {
+static inline int pysysmon_during_import_leave(pinsight_python_thread_t *p,
+                                               const PyObject *code) {
+  if (__builtin_expect(p->internal_depth > 0, 0)) {
     if (pysysmon_is_internal_code(code))
-      pysysmon_internal_depth--;
+      p->internal_depth--;
     return 1;
   }
-  if (pysysmon_during_import_depth > 0) {
+  if (p->during_import_depth > 0) {
     if (code == pysysmon_find_and_load_code)
-      pysysmon_during_import_depth--;
+      p->during_import_depth--;
     return 1;
   }
   return 0;
@@ -202,7 +262,7 @@ static inline int pysysmon_during_import_leave(const PyObject *code) {
  * Call chains deeper than the lexgion stack
  *
  * The lexgion stack holds MAX_LEXGION_STACK_DEPTH instances. A frame that
- * starts when the stack is full is not pushed; pysysmon_overflow_depth counts
+ * starts when the stack is full is not pushed; p->overflow_depth counts
  * such frames (up on every start while the stack is full or the count is
  * above zero, down on every return while it is above zero). While the count
  * is above zero a return belongs to an unpushed frame, so nothing is popped:
@@ -211,7 +271,7 @@ static inline int pysysmon_during_import_leave(const PyObject *code) {
  *
  * An unpushed frame still gets its function_begin / function_end records
  * (same config, punit filter and rate control, looked up in the lexgion
- * table). Its trace decision is one bit in pysysmon_overflow_bits, indexed by
+ * table). Its trace decision is one bit in p->overflow_bits, indexed by
  * its level above the stack; frames beyond that bitmap are counted but not
  * recorded. C calls made in an unpushed frame are not recorded: they take
  * their decision from the enclosing function's stack record, and there is
@@ -220,22 +280,20 @@ static inline int pysysmon_during_import_leave(const PyObject *code) {
  * Counted BEFORE the mode check, like the import depth, so a mode change in
  * the middle of a deep chain cannot leave the count stuck.
  * ================================================================ */
-#define PYSYSMON_OVERFLOW_LEVELS 1024 /* covers the default recursion limit */
-static __thread int pysysmon_overflow_depth = 0;
-static __thread unsigned long
-    pysysmon_overflow_bits[PYSYSMON_OVERFLOW_LEVELS / (8 * sizeof(unsigned long))];
-
-static inline void pysysmon_overflow_set(int level, int on) {
+static inline void pysysmon_overflow_set(pinsight_python_thread_t *p, int level,
+                                         int on) {
   if (level < PYSYSMON_OVERFLOW_LEVELS) {
     unsigned long mask = 1UL << (level % (8 * sizeof(unsigned long)));
-    unsigned long *w = &pysysmon_overflow_bits[level / (8 * sizeof(unsigned long))];
+    unsigned long *w = &p->overflow_bits[level / (8 * sizeof(unsigned long))];
     *w = on ? (*w | mask) : (*w & ~mask);
   }
 }
-static inline int pysysmon_overflow_get(int level) {
+static inline int pysysmon_overflow_get(const pinsight_python_thread_t *p,
+                                        int level) {
   return level < PYSYSMON_OVERFLOW_LEVELS &&
-         ((pysysmon_overflow_bits[level / (8 * sizeof(unsigned long))] >>
-           (level % (8 * sizeof(unsigned long)))) & 1UL);
+         ((p->overflow_bits[level / (8 * sizeof(unsigned long))] >>
+           (level % (8 * sizeof(unsigned long)))) &
+          1UL);
 }
 
 /* ================================================================
@@ -264,7 +322,6 @@ extern void (*volatile pysysmon_apply_mode_hook)(void); /* pysysmon_globals.c */
 static PyObject *pysysmon_apply_mode_cb = NULL; /* strong ref, or NULL */
 static volatile int pysysmon_apply_scheduled = 0;
 static volatile unsigned int pysysmon_mask_gen = 0;
-static __thread unsigned int pysysmon_seen_mask_gen = 0;
 
 static int pysysmon_apply_mode_pending(void *arg) {
   (void)arg;
@@ -291,17 +348,18 @@ static void pysysmon_apply_mode_hook_fn(void) {
 
 /* First thing in every callback: drop this thread's state if function events
  * were switched off and on again since its last callback. */
-static inline void pysysmon_sync_mask_gen(pinsight_thread_t *t) {
+static inline void pysysmon_sync_mask_gen(pinsight_thread_t *t,
+                                          pinsight_python_thread_t *p) {
   unsigned int gen = pysysmon_mask_gen;
-  if (__builtin_expect(pysysmon_seen_mask_gen != gen, 0)) {
-    pysysmon_seen_mask_gen = gen;
+  if (__builtin_expect(p->seen_mask_gen != gen, 0)) {
+    p->seen_mask_gen = gen;
     lexgion_record_t *top;
     while ((top = top_lexgion(t)) != NULL && top->lgp != NULL &&
            top->lgp->domain == Python_domain_index)
       pop_lexgion(t, NULL);
-    pysysmon_overflow_depth = 0;
-    pysysmon_during_import_depth = 0;
-    pysysmon_internal_depth = 0;
+    p->overflow_depth = 0;
+    p->during_import_depth = 0;
+    p->internal_depth = 0;
   }
 }
 
@@ -390,11 +448,12 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
     Py_RETURN_NONE;
 
   pinsight_thread_t *t = pinsight_thread_self();
-  pysysmon_sync_mask_gen(t);
+  pinsight_python_thread_t *p = pysysmon_thread(t);
+  pysysmon_sync_mask_gen(t, p);
 
   /* 0. Code running during an untraced import (before the mode check, see
    * "The trace_during_import setting") */
-  if (pysysmon_during_import_enter(args[0]))
+  if (pysysmon_during_import_enter(p, args[0]))
     Py_RETURN_NONE;
 
   /* 1. Cooperative pause check (INTROSPECT support) */
@@ -403,17 +462,16 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
   /* 2. A frame the lexgion stack has no room for (before the mode check, see
    * "Call chains deeper than the lexgion stack") */
   int overflow_level = -1;
-  if (__builtin_expect(pysysmon_overflow_depth > 0 || LEXGION_STACK_FULL(t),
-                       0)) {
-    overflow_level = pysysmon_overflow_depth++;
-    pysysmon_overflow_set(overflow_level, 0);
+  if (__builtin_expect(p->overflow_depth > 0 || LEXGION_STACK_FULL(t), 0)) {
+    overflow_level = p->overflow_depth++;
+    pysysmon_overflow_set(p, overflow_level, 0);
   }
 
   /* 3. Fast-path domain mode check (~2ns volatile read) */
   if (!DOMAIN_TRACE_ACTIVE(Python_trace_config->mode)) Py_RETURN_NONE;
 
   /* 4. Thread init (once per thread) */
-  pysysmon_ensure_thread_init(t);
+  pysysmon_ensure_thread_init(t, p);
 
   PyObject *code = args[0];
   const void *codeptr = (const void *)code; /* lexgion identity = PyCodeObject* */
@@ -423,15 +481,13 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
   lexgion_record_t *record = NULL;
   lexgion_t *lgp;
   if (__builtin_expect(overflow_level >= 0, 0)) {
-    static __thread int overflow_warned = 0;
-    if (!overflow_warned) {
-      overflow_warned = 1;
+    if (!p->overflow_warned) {
+      p->overflow_warned = 1;
       fprintf(stderr,
               "PInsight WARNING: Python thread %d call depth exceeds the "
               "lexgion stack (%d); deeper frames get function records only "
               "(no C-call records), up to %d more levels.\n",
-              pysysmon_thread_id, MAX_LEXGION_STACK_DEPTH,
-              PYSYSMON_OVERFLOW_LEVELS);
+              p->thread_id, MAX_LEXGION_STACK_DEPTH, PYSYSMON_OVERFLOW_LEVELS);
     }
     lgp = lexgion_enter(t, Python_domain_index, PYSYSMON_EVENT_PY_FUNC,
                         codeptr);
@@ -488,7 +544,7 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
   if (record != NULL)
     record->trace_bit = (unsigned int)traced;
   else if (overflow_level < PYSYSMON_OVERFLOW_LEVELS)
-    pysysmon_overflow_set(overflow_level, emit);
+    pysysmon_overflow_set(p, overflow_level, emit);
   else
     emit = 0; /* beyond the bitmap: the end could not be paired */
 
@@ -500,8 +556,7 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
 
     lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_begin,
                          info.qualname, info.filename, info.lineno, code_id,
-                         pysysmon_thread_id, kind);
-
+                         p->thread_id, kind);
   }
 
   Py_RETURN_NONE;
@@ -544,10 +599,11 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
     Py_RETURN_NONE;
 
   pinsight_thread_t *t = pinsight_thread_self();
-  pysysmon_sync_mask_gen(t);
+  pinsight_python_thread_t *p = pysysmon_thread(t);
+  pysysmon_sync_mask_gen(t, p);
 
   /* Code running during an untraced import (before the mode check) */
-  if (pysysmon_during_import_leave(args[0]))
+  if (pysysmon_during_import_leave(p, args[0]))
     Py_RETURN_NONE;
 
   PyObject *code = args[0];
@@ -555,9 +611,9 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
   /* A frame that was not pushed (before the mode check, see "Call chains
    * deeper than the lexgion stack"): nothing to pop. Its function_end follows
    * the bit its function_begin stored. */
-  if (__builtin_expect(pysysmon_overflow_depth > 0, 0)) {
-    int level = --pysysmon_overflow_depth;
-    if (pysysmon_overflow_get(level) &&
+  if (__builtin_expect(p->overflow_depth > 0, 0)) {
+    int level = --p->overflow_depth;
+    if (pysysmon_overflow_get(p, level) &&
         DOMAIN_TRACE_ACTIVE(domain_trace_config[Python_domain_index].mode) &&
         PINSIGHT_SHOULD_TRACE(Python_domain_index)) {
       if (PYSYSMON_TP_ENABLED(function_end)) {
@@ -565,7 +621,7 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
         extract_code_info(code, &info);
         lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
                              info.qualname, info.filename, info.lineno,
-                             (unsigned long)code, pysysmon_thread_id, kind);
+                             (unsigned long)code, p->thread_id, kind);
       }
       int index;
       lexgion_t *olgp =
@@ -603,7 +659,7 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
 
       lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
                            info.qualname, info.filename, info.lineno, code_id,
-                           pysysmon_thread_id, kind);
+                           p->thread_id, kind);
     }
 
     /* Rate-limit update + auto-trigger check. This must run for every traced
@@ -646,9 +702,10 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
   if (nargs < 3)
     Py_RETURN_NONE;
   pinsight_thread_t *t = pinsight_thread_self();
-  pysysmon_sync_mask_gen(t);
-  if (pysysmon_during_import_depth > 0 || /* during an untraced import */
-      pysysmon_internal_depth > 0)        /* or inside the launcher */
+  pinsight_python_thread_t *p = pysysmon_thread(t);
+  pysysmon_sync_mask_gen(t, p);
+  if (p->during_import_depth > 0 || /* during an untraced import */
+      p->internal_depth > 0)        /* or inside the launcher */
     Py_RETURN_NONE;
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
@@ -660,7 +717,7 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
   if (PyCFunction_Check(callable) ||
       Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
     lexgion_record_t *parent = top_lexgion(t);
-    if (parent && parent->lgp && pysysmon_overflow_depth == 0 &&
+    if (parent && parent->lgp && p->overflow_depth == 0 &&
         PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->trace_bit &&
         pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC) &&
         PYSYSMON_TP_ENABLED(c_call_begin)) {
@@ -675,7 +732,7 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
 
       lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_begin,
                            info.qualname, callee_name, info.filename,
-                           info.lineno, code_id, pysysmon_thread_id);
+                           info.lineno, code_id, p->thread_id);
 
       Py_XDECREF(nameobj);
     }
@@ -700,9 +757,10 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
   if (nargs < 3)
     Py_RETURN_NONE;
   pinsight_thread_t *t = pinsight_thread_self();
-  pysysmon_sync_mask_gen(t);
-  if (pysysmon_during_import_depth > 0 || /* during an untraced import */
-      pysysmon_internal_depth > 0)        /* or inside the launcher */
+  pinsight_python_thread_t *p = pysysmon_thread(t);
+  pysysmon_sync_mask_gen(t, p);
+  if (p->during_import_depth > 0 || /* during an untraced import */
+      p->internal_depth > 0)        /* or inside the launcher */
     Py_RETURN_NONE;
   if (!DOMAIN_TRACE_ACTIVE(
           domain_trace_config[Python_domain_index].mode))
@@ -713,7 +771,7 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
   if (PyCFunction_Check(callable) ||
       Py_IS_TYPE(callable, &PyMethodDescr_Type)) {
     lexgion_record_t *parent = top_lexgion(t);
-    if (parent && parent->lgp && pysysmon_overflow_depth == 0 &&
+    if (parent && parent->lgp && p->overflow_depth == 0 &&
         PINSIGHT_SHOULD_TRACE(Python_domain_index) && parent->trace_bit &&
         pysysmon_event_on(parent->lgp, PYSYSMON_EVENT_C_FUNC) &&
         PYSYSMON_TP_ENABLED(c_call_end)) {
@@ -728,7 +786,7 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
 
       lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_end,
                            info.qualname, callee_name, info.filename,
-                           info.lineno, code_id, pysysmon_thread_id, kind);
+                           info.lineno, code_id, p->thread_id, kind);
 
       Py_XDECREF(nameobj);
     }
@@ -809,7 +867,8 @@ static PyObject *start_sampler(PyObject *self, PyObject *args) {
    * SIGUSR1/window reload). Idempotent. */
   /* The calling thread is the main Python thread: give it its id (0) now,
    * before the probe can see any other thread. */
-  pysysmon_ensure_thread_init(pinsight_thread_self());
+  pinsight_thread_t *t = pinsight_thread_self();
+  pysysmon_ensure_thread_init(t, pysysmon_thread(t));
   if (pysysmon_sampler_start() != 0) {
     PyErr_SetString(PyExc_RuntimeError, "PInsight sampler start failed");
     return NULL;
@@ -925,5 +984,7 @@ PyMODINIT_FUNC PyInit__pinsight_python(void) {
    * via register_Python_trace_domain(), which runs when libpinsight.so
    * is loaded (before any Python code). The domain index is already
    * valid at this point. */
+  /* frees a thread's Python state when the thread exits */
+  pinsight_thread_set_exit_hook(Python_domain_index, pysysmon_thread_exit);
   return PyModule_Create(&pysysmon_module);
 }

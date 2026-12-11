@@ -300,7 +300,8 @@ set(test_config_parser_sources
     src/app_knob.c
 )
 if (PINSIGHT_PYTHON)
-    list(APPEND test_config_parser_sources src/pysysmon_globals.c)
+    # pysysmon_globals.c keeps the Python thread number in the thread registry
+    list(APPEND test_config_parser_sources src/pysysmon_globals.c src/pinsight_thread.c)
 endif()
 add_executable(test_config_parser ${test_config_parser_sources})
 target_include_directories(test_config_parser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/src)
