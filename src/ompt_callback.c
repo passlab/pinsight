@@ -231,6 +231,26 @@ pinsight_openmp_thread(pinsight_thread_t *t) {
   return s;
 }
 
+/* The getters of the OpenMP punits (the rule is at TRACE_PUNIT in
+ * trace_domain_dsl.h). A punit filter is tested on whatever thread runs the
+ * region, also on a thread OpenMP has never used, e.g. a Python thread. On
+ * such a thread the standard calls do not say "no number":
+ * omp_get_thread_num() and omp_get_team_num() return 0, and a call can make
+ * the thread a thread of the OpenMP runtime. So each getter asks first
+ * whether an OpenMP callback has run on the thread, and returns -1 if not. */
+static inline int openmp_punit_thread_known(void) {
+  return pinsight_thread_is_bound(pinsight_thread_self(), OpenMP_domain_index);
+}
+int openmp_punit_team_num(void) {
+  return openmp_punit_thread_known() ? omp_get_team_num() : -1;
+}
+int openmp_punit_thread_num(void) {
+  return openmp_punit_thread_known() ? omp_get_thread_num() : -1;
+}
+int openmp_punit_device_num(void) {
+  return openmp_punit_thread_known() ? omp_get_device_num() : -1;
+}
+
 /* WHERE THE TRACE DECISION LIVES (one bit per region instance)
  *   - parallel_begin decides for the parallel region instance and stores the
  *     bit in the master's parallel record;

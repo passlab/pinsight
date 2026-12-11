@@ -103,9 +103,26 @@ Nothing is written in the header for this. The former inheritance field (`[Targe
 > **Punit filtering: what works today.** A punit set on a Lexgion section header (`[Lexgion(0x4010bd)] : OpenMP.thread(0-3)`, `[Lexgion(Python:worker)] : Python.thread(1-2)`) is honoured at run time. A standalone `[Domain.PunitKind(Set)]` section and the domain-wide punit scope key in `[Domain.tracing]` are parsed and printed but have no run-time effect yet.
 
 #### 4. PunitSet (Optional)
-Additional punit constraints from other domains, separated by commas. **Only applies to `Domain.PunitKind(Set)` and `Lexgion(Address)` sections** — Lexgion default sections do not use PunitSet.
+Additional punit constraints from other domains, separated by commas. **Only applies to `Domain.PunitKind(Set)`, `Lexgion(Address)` and named `Lexgion(Domain:name)` sections** — Lexgion default sections do not use PunitSet.
 - Format: `Domain.PunitKind(PunitSet)`
 - Example: `MPI.rank(0-3, 8-15, 63), CUDA.device(0)`
+
+**How a constraint is tested.** When a region begins, PInsight reads each constrained punit's number on the thread that runs the region and tests it against the set. All constraints of the header must match. The punit may belong to another domain than the region: `[Lexgion(Python:worker)] : OpenMP.thread(0)` limits a Python function by the OpenMP thread number.
+
+| Punit | Its number on the calling thread | No number (the constraint does not match) |
+|---|---|---|
+| `OpenMP.thread` | `omp_get_thread_num()` | a thread OpenMP has not used |
+| `OpenMP.team` | `omp_get_team_num()` | a thread OpenMP has not used |
+| `OpenMP.device` | `omp_get_device_num()` | a thread OpenMP has not used |
+| `Python.thread` | CPython's id of the thread (main thread 1) | a thread that has run no Python code |
+| `CUDA.device`, `HIP.device` | the thread's current device (`cudaGetDevice()`, `hipGetDevice()`) | a thread that has made no CUDA / HIP call |
+| `MPI.rank` | the rank of the process, on every one of its threads | before the rank is known; a program that does not use MPI |
+
+- **A constraint never matches on a thread its domain has not used.** `OpenMP.thread(0)` does not select a plain Python thread or a plain pthread, although `omp_get_thread_num()` would return 0 there. The test does not change the thread: it does not make it an OpenMP thread.
+- **A thread a domain has used stays that domain's thread.** A Python thread that ran one OpenMP parallel region is an OpenMP thread from then on. Outside parallel regions its OpenMP thread number is 0, so `OpenMP.thread(0)` matches there.
+- **The first use does not count for the region around it.** A Python function that makes its thread's first OpenMP call is entered before OpenMP knows the thread, so `OpenMP.thread(0)` on that function does not match that one call. It matches from the thread's next call on. The same holds for a thread's first CUDA or HIP call and `CUDA.device`, `HIP.device`.
+- **`MPI.rank` is about the process.** `[Lexgion(0x4010bd)] : MPI.rank(0)` on an OpenMP region selects every thread of rank 0, also worker threads that never call MPI. The rank is the `mpirank` field of the records: the launcher's value from the environment at start (`PMI_RANK`, `OMPI_COMM_WORLD_RANK`) if there is one, the real rank from `MPI_Init` on. Until it is known, and in a program that does not use MPI, an `MPI.rank` constraint matches nothing.
+- **OpenMP regions:** the constraint limits the records of the region's implicit tasks and of the constructs inside it. The `parallel_begin`, `parallel_end` and join records of the region are written without the test.
 
 ### Section Body (Key-Value Pairs)
 

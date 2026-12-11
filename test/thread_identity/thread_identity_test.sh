@@ -31,6 +31,10 @@
 #   T13 CPython's thread ids do not depend on PInsight's sampler
 #   T14 a native thread that calls into Python keeps one number
 #
+# Punit filters across domains (design: thread_management_step4_design.md):
+#   T15 a punit's getter on a thread its domain has not used matches nothing
+#       and leaves the thread alone; MPI.rank holds on every thread of a rank
+#
 # A check marked XFAIL is a known failure of the code as it is today
 # (design: pinsight-eval/docs/design/thread_management_design.md). It does not
 # fail the script. When such a check starts to pass the script reports XPASS
@@ -53,7 +57,7 @@ BT=$(command -v babeltrace2 || command -v babeltrace)
 LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 S=thrid
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14}
+CASES=${*:-T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14 T15}
 PASS=0; FAIL=0; XFAIL=0; XPASS=0; SKIP=0
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -81,6 +85,7 @@ handles_usr1() { # wait (at most 10 s) until process $1 catches SIGUSR1: PInsigh
   done; return 1; }
 have_python() { [ -e "$LIBDIR/_pinsight_python.so" ] && "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; }
 have_cuda() { command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 && echo '#include <cuda_runtime_api.h>' | $CLANG -fsyntax-only -x c - 2>/dev/null; }
+has_getter() { nm -D "$PINSIGHT_LIB" 2>/dev/null | grep -q " T $1\$"; }   # the library has the domain whose punit getter this is
 have_mpi() { command -v "$MPICC" >/dev/null && command -v "$MPIRUN" >/dev/null && ldd "$PINSIGHT_LIB" | grep -q libmpi; }
 build_ompwork() { [ -e "$W/libompwork.so" ] || $CLANG -fopenmp -g -O1 -shared -fPIC -o "$W/libompwork.so" "$HERE/ompwork.c"; }
 pyrun() { PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" PYTHONPATH="$LIBDIR" "$PYTHON" -m pinsight "$@" >"$W/out" 2>"$W/err"; }
@@ -411,6 +416,102 @@ T14)
   ok "... and it is CPython's id of the first call" "$(st python_ids from_native)" "$(grep '^callback ' "$W/out" | head -1 | awk '{print $NF}')"
   ok "Python records: tid is not the OS thread id" "$(st tid_not_vtid python)" 0
   ok "bind records of the native thread (one Python number)" "$(grep "$THR:thread_info:" "$W/t.txt" | grep 'reason = "bind"' | grep -c "tid = $(grep '^callback ' "$W/out" | head -1 | awk '{print $2}'),")" 1
+  ;;
+T15)
+  echo "== T15: a punit filter on a thread the punit's domain has not used =="
+  # A Lexgion header may name a punit of another domain than the region's
+  # own. The punit's getter is then called on a thread its domain may never
+  # have used; there it returns -1, which matches no set, and it does nothing
+  # to the thread (the rule is at TRACE_PUNIT in src/trace_domain_dsl.h).
+  if have_python; then
+    # four plain Python threads, 30 calls of worker() each: no OpenMP, CUDA or MPI
+    FILTERS="OpenMP.thread(0) OpenMP.team(0) OpenMP.device(0)"
+    has_getter CUDA_get_device_id && FILTERS="$FILTERS CUDA.device(0)"
+    has_getter MPI_get_rank && FILTERS="$FILTERS MPI.rank(0)"
+    for f in $FILTERS; do
+      cfg '[Python.tracing]' '    trace_mode = TRACING' '[Lexgion(Python).default]' '    max_num_traces = 0' \
+          "[Lexgion(Python:worker)] : $f" '    max_num_traces = 5'
+      session $PY $THR $MAN; pyrun "$ROOT/test/python_simple/test_thread_filter.py"; RC=$?; finish
+      ok "plain Python threads, $f: exit status" "$RC" 0
+      ok "plain Python threads, $f: records of worker" "$(st count python function_begin 'qualname = "worker"')" 0
+      ok "plain Python threads, $f: threads the filter made OpenMP threads" "$(st ti_threads_with OpenMP)" 0
+    done
+    cfg '[Python.tracing]' '    trace_mode = TRACING' '[Lexgion(Python).default]' '    max_num_traces = 0' \
+        '[Lexgion(Python:worker)] : Python.thread(2-3)' '    max_num_traces = 5'
+    session $PY; pyrun "$ROOT/test/python_simple/test_thread_filter.py"; finish
+    ok "plain Python threads, Python.thread(2-3): records of worker per thread" "$(st count_per_thread python function_begin 'qualname = "worker"')" "5,5"
+    ok "plain Python threads, Python.thread(2-3): the threads" "$(st python_ids worker)" "2,3"
+    # Python threads that call OpenMP (T1's program): compute() is called 5
+    # times on the main thread and 3 times on a second thread. A thread is an
+    # OpenMP thread from its first OpenMP callback, which comes inside its
+    # first compute(): that call is entered before, and is not traced.
+    build_ompwork || { ok "compile" failed ok; continue; }
+    cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING' \
+        '[Lexgion(Python).default]' '    max_num_traces = 0' \
+        '[Lexgion(Python:compute)] : OpenMP.thread(0)' '    max_num_traces = 100'
+    session $PY $OMP; pyrun "$HERE/py_omp.py" "$W/libompwork.so"; finish
+    ok "Python threads that call OpenMP, OpenMP.thread(0): program output" "$(grep -x '[0-9]*' "$W/out" | head -1)" 4995000
+    ok "Python threads that call OpenMP, OpenMP.thread(0): records of compute per thread" "$(st count_per_thread python function_begin 'qualname = "compute"')" "2,4"
+    cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING' \
+        '[Lexgion(Python).default]' '    max_num_traces = 0' \
+        '[Lexgion(Python:compute)] : OpenMP.thread(1)' '    max_num_traces = 100'
+    session $PY $OMP; pyrun "$HERE/py_omp.py" "$W/libompwork.so"; finish
+    ok "Python threads that call OpenMP, OpenMP.thread(1): records of compute" "$(st count python function_begin 'qualname = "compute"')" 0
+    # The other direction: Python.thread(1) on the OpenMP region of ompwork()
+    # (its address from a first run, setarch -R). The region runs 5 times on
+    # the main thread (Python thread 1) and 3 times on Python thread 2, each
+    # time with a worker thread that has run no Python code.
+    cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
+    session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" PYTHONPATH="$LIBDIR" setarch -R "$PYTHON" -m pinsight "$HERE/py_omp.py" "$W/libompwork.so" >"$W/out" 2>"$W/err"; finish
+    CP=$(grep "$OMP:parallel_begin:" "$W/t.txt" | grep -o 'parallel_codeptr = 0x[0-9A-F]*' | awk '$3 != "0x0" {print $3}' | sort -u)
+    ok "Python.thread on an OpenMP region: implicit tasks per thread without a filter" "$(st count_per_thread openmp implicit_task_begin "parallel_codeptr = $CP")" "3,3,5,5"
+    cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING' \
+        '[Lexgion(OpenMP).default]' '    max_num_traces = 0' "[Lexgion($CP)] : Python.thread(1)" '    max_num_traces = 100'
+    session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" PYTHONPATH="$LIBDIR" setarch -R "$PYTHON" -m pinsight "$HERE/py_omp.py" "$W/libompwork.so" >"$W/out" 2>"$W/err"; finish
+    ok "Python.thread(1) on an OpenMP region: implicit tasks per thread (the main thread only)" "$(st count_per_thread openmp implicit_task_begin "parallel_codeptr = $CP")" "5"
+  else skip "Python cases: no Python support next to $PINSIGHT_LIB"; fi
+  if have_mpi; then
+    # MPI.rank is the rank of the process: it selects every thread of the
+    # rank, also the OpenMP worker threads, which make no MPI call of their
+    # own here. The parallel region of ompwork() is named by its address,
+    # taken from a first run (no address space randomisation: setarch -R).
+    $MPICC -fopenmp -g -O1 -o "$W/mpi_rank" "$HERE/mpi_rank.c" 2>"$W/err" || { ok "compile" failed ok; continue; }
+    cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
+    session $OMP
+    $MPIRUN -np 2 env PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" setarch -R "$W/mpi_rank" >"$W/out" 2>"$W/err"; finish
+    CP=$(grep "$OMP:parallel_begin:" "$W/t.txt" | grep -o 'parallel_codeptr = 0x[0-9A-F]*' | sort | uniq -c | awk '$1 == 6 {print $4}')
+    ok "MPI.rank on an OpenMP region: the region's address found (1 = yes)" "$([ -n "$CP" ] && echo 1 || echo 0)" 1
+    cfg '[OpenMP.tracing]' '    trace_mode = TRACING' '[Lexgion(OpenMP).default]' '    max_num_traces = 0' \
+        "[Lexgion($CP)] : MPI.rank(0)" '    max_num_traces = 100'
+    session $OMP
+    $MPIRUN -np 2 env PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" setarch -R "$W/mpi_rank" >"$W/out" 2>"$W/err"; finish
+    ok "MPI.rank(0) on an OpenMP region: ranks that finished" "$(grep -c '^mpi_rank rank [01]: 3$' "$W/out")" 2
+    # The check reads the implicit task records, one per thread and region.
+    # The parallel_begin/end and join records of a region are written without
+    # a test of the section's punit set (ompt_callback.c), on rank 1 too.
+    ok "MPI.rank(0) on an OpenMP region: implicit tasks per thread of rank 0 (master, worker)" "$(st count_per_thread openmp implicit_task_begin 'mpirank = 0')" "3,3"
+    ok "MPI.rank(0) on an OpenMP region: implicit tasks on rank 1" "$(st count openmp implicit_task_begin 'mpirank = 1')" 0
+  else skip "MPI.rank on an OpenMP region: no MPI, or $PINSIGHT_LIB built without MPI"; fi
+  if have_cuda && has_getter CUDA_get_device_id; then
+    # T2's program: a first parallel region before any CUDA call, CUDA on the
+    # main thread, then a second region in which the worker makes its first
+    # CUDA call. CUDA.device(0) on both regions: no thread has used CUDA in
+    # the first; in the second the main thread has, and the worker has not
+    # yet when its implicit task begins.
+    $CLANG -fopenmp -g -O1 -o "$W/omp_cuda" "$HERE/omp_cuda.c" -lcudart || { ok "compile" failed ok; continue; }
+    cfg '[OpenMP.tracing]' '    trace_mode = TRACING' '[CUDA.tracing]' '    trace_mode = TRACING'
+    session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" setarch -R "$W/omp_cuda" >"$W/out" 2>"$W/err"; finish
+    set -- $(grep "$OMP:parallel_begin:" "$W/t.txt" | grep -o 'parallel_codeptr = 0x[0-9A-F]*' | awk '$3 != "0x0" {print $3}')
+    CP1=${1:-}; CP2=${2:-}
+    ok "CUDA.device on OpenMP regions: the two regions' addresses found (1 = yes)" "$([ -n "$CP1" ] && [ -n "$CP2" ] && [ "$CP1" != "$CP2" ] && echo 1 || echo 0)" 1
+    cfg '[OpenMP.tracing]' '    trace_mode = TRACING' '[CUDA.tracing]' '    trace_mode = TRACING' \
+        '[Lexgion(OpenMP).default]' '    max_num_traces = 0' \
+        "[Lexgion($CP1)] : CUDA.device(0)" '    max_num_traces = 100' \
+        "[Lexgion($CP2)] : CUDA.device(0)" '    max_num_traces = 100'
+    session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" setarch -R "$W/omp_cuda" >"$W/out" 2>"$W/err"; finish
+    ok "CUDA.device(0), region before any CUDA call: implicit tasks" "$(st count openmp implicit_task_begin "parallel_codeptr = $CP1")" 0
+    ok "CUDA.device(0), region after CUDA on the main thread: implicit tasks (the main thread's)" "$(st count openmp implicit_task_begin "parallel_codeptr = $CP2")" 1
+  else skip "CUDA.device on OpenMP regions: no GPU, no CUDA headers, or $PINSIGHT_LIB built without CUDA"; fi
   ;;
 *) echo "unknown case $c"; FAIL=$((FAIL+1));;
 esac; done

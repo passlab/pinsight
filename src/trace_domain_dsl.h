@@ -40,6 +40,25 @@
 
 #define TRACE_DOMAIN_END() TRACE_IMPL_DOMAIN_END()
 
+/*
+ * A punit and its getter (punit_id_func). A punit constraint of a config
+ * section is checked by calling the getter on the thread that runs the
+ * region and testing the value against the configured set
+ * (domain_punit_set_match). A section may name a punit of another domain
+ * than the region's own, so a getter is called on any thread, also on one
+ * its domain has never used. The rule for a getter:
+ *
+ *   It returns the punit's number for the calling thread, low..high. On a
+ *   thread for which the punit has no number it returns -1 (which matches
+ *   no set), and it has no side effect on the thread or on the runtime.
+ *
+ * A function of a runtime (omp_get_thread_num, cudaGetDevice, ...) answers
+ * for a thread the runtime knows; called on another thread it returns a
+ * valid-looking number or makes the thread known to the runtime. So a getter
+ * asks PInsight first whether the domain has used the thread
+ * (pinsight_thread_is_bound) and calls the runtime only then. A number that
+ * holds for the whole process (MPI.rank) is returned on every thread.
+ */
 #define TRACE_PUNIT(name, low, high, punit_id_func)                            \
   TRACE_IMPL_PUNIT(name, low, high, punit_id_func, NULL, PUNIT_ID_FUNC_0_ARG)
 

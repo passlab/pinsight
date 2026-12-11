@@ -46,7 +46,12 @@ domain_trace_config_t *CUDA_trace_config;
  * Helper functions
  * ================================================================ */
 
+/* The getter of the CUDA.device punit (the rule is at TRACE_PUNIT in
+ * trace_domain_dsl.h): the calling thread's current device; -1 on a thread
+ * that has made no CUDA call, where cudaGetDevice() would answer 0. */
 int CUDA_get_device_id(void *arg) {
+  if (!pinsight_thread_is_bound(pinsight_thread_self(), CUDA_domain_index))
+    return -1;
   int currentDevice;
   cudaGetDevice(&currentDevice);
   return currentDevice;

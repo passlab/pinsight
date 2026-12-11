@@ -514,6 +514,19 @@ The `: Python.thread(N-M)` part
 restricts this config entry to Python threads whose `pysysmon_get_thread_id()`
 returns a value in the range `[N, M]`.
 
+The header may also name a punit of another domain, for example
+`[Lexgion(Python:compute)] : OpenMP.thread(0)` or `: MPI.rank(0)`. Such a
+constraint matches only on a thread that domain has used: on a Python thread
+that has never run OpenMP code `OpenMP.thread(0)` matches nothing, and a
+Python thread's first call into OpenMP is not matched either (the function is
+entered before OpenMP knows the thread). `MPI.rank` holds for every thread of
+the process once the rank is known. The rules for all punits are in
+[trace_config_format.md](trace_config_format.md), section "PunitSet".
+In the other direction, `Python.thread(N)` on a region of another domain
+matches only on a thread that has run Python code: `Python.thread(1)` on an
+OpenMP region selects the main thread and none of the region's worker
+threads.
+
 **Python thread numbers.** A thread's number is CPython's own id of the
 thread (the C API's `PyThreadState_GetID`). PInsight does not hand out
 numbers. It is the `python_thread_id` field of Python records and the
@@ -573,11 +586,14 @@ numbers. It is the `python_thread_id` field of Python records and the
 
 ### 3.3 How It Works
 
-The punit filter is checked inside `lexgion_set_top_trace_bit_domain_event()`.
-When a lexgion config entry has `domain_punit_set_set = 1`, the function calls
-`domain_punit_set_match(domain_punits, domain_index)` which reads the current
-thread's punit ID (via `pysysmon_get_thread_id()`) and checks the bitset.
-If the current thread ID is not in the set, `trace_bit` is cleared.
+The punit filter is checked when an instance of the function begins
+(`lexgion_trace_decision_domain_event()`). When a lexgion config entry has
+`domain_punit_set_set = 1`, the function calls
+`domain_punit_set_match(domain_punits)`, which calls the getter of each
+constrained punit (`pysysmon_get_thread_id()` for `Python.thread`) on the
+current thread and tests the value against the bitset. If a value is not in
+its set, the instance is not traced. A getter returns -1, which is in no set,
+on a thread for which the punit has no number.
 
 The punit filter is stored per lexgion config entry, allowing different
 thread ranges for different named functions simultaneously.

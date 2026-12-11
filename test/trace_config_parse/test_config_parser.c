@@ -36,9 +36,9 @@ void pinsight_fire_window_end(lexgion_trace_config_t *tc) {
 extern void setup_config_env(void);
 
 // --- Stubs for Runtime Functions utilized in Domain DSL ---
-int omp_get_team_num(void) { return 0; }
-int omp_get_thread_num(void) { return 0; }
-int omp_get_device_num(void) { return 0; }
+int openmp_punit_team_num(void) { return 0; }
+int openmp_punit_thread_num(void) { return 0; }
+int openmp_punit_device_num(void) { return 0; }
 
 int MPI_get_rank(void) { return 0; }
 

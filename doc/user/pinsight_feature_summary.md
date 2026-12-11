@@ -43,8 +43,8 @@ Domains are registered at initialization via a compile-time DSL macro system in 
 
 ```c
 TRACE_DOMAIN_BEGIN("OpenMP", TRACE_EVENT_ID_NATIVE)
-  TRACE_PUNIT("team", 0, MAX_TEAMS, omp_get_team_num)
-  TRACE_PUNIT("thread", 0, MAX_THREADS, omp_get_thread_num)
+  TRACE_PUNIT("team", 0, MAX_TEAMS, openmp_punit_team_num)
+  TRACE_PUNIT("thread", 0, MAX_THREADS, openmp_punit_thread_num)
   TRACE_SUBDOMAIN_BEGIN("parallel")
     TRACE_EVENT("omp_parallel_begin", 1, native_id, callback)
   TRACE_SUBDOMAIN_END()

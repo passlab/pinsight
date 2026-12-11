@@ -93,7 +93,12 @@ static void hip_api_callbacks_disable(void) {
  * Helper functions
  * ================================================================ */
 
+/* The getter of the HIP.device punit (the rule is at TRACE_PUNIT in
+ * trace_domain_dsl.h): the calling thread's current device; -1 on a thread
+ * that has made no HIP call. */
 int HIP_get_device_id(void *arg) {
+    if (!pinsight_thread_is_bound(pinsight_thread_self(), HIP_domain_index))
+        return -1;
     int dev;
     hipGetDevice(&dev);
     return dev;

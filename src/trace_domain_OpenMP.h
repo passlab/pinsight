@@ -11,6 +11,12 @@
 
 #include "ompt_callback.h"
 
+/* The getters of the OpenMP punits (ompt_callback.c): the standard call on a
+ * thread OpenMP has used, -1 on any other thread. */
+extern int openmp_punit_team_num(void);
+extern int openmp_punit_thread_num(void);
+extern int openmp_punit_device_num(void);
+
 /* OpenMP domain globals — defined in ompt_callback.c */
 extern int OpenMP_domain_index;
 extern domain_info_t *OpenMP_domain_info;
@@ -24,9 +30,9 @@ extern domain_trace_config_t *OpenMP_trace_config;
   /* Punits: [OpenMP.team.thread(0-1023|0-254)]                                \
    *        [OpenMP.device(0-16)]                                              \
    */                                                                          \
-  TRACE_PUNIT("team", 0, 255, omp_get_team_num)                                \
-  TRACE_PUNIT("thread", 0, 255, omp_get_thread_num)                            \
-  TRACE_PUNIT("device", 0, 16, omp_get_device_num)                             \
+  TRACE_PUNIT("team", 0, 255, openmp_punit_team_num)                           \
+  TRACE_PUNIT("thread", 0, 255, openmp_punit_thread_num)                       \
+  TRACE_PUNIT("device", 0, 16, openmp_punit_device_num)                        \
                                                                                \
   /* [OpenMP(parallel)] */                                                     \
   TRACE_SUBDOMAIN_BEGIN("parallel")                                            \

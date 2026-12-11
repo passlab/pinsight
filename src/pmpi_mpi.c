@@ -136,11 +136,13 @@ typedef enum MPI_LEXGION_type {
   MPI_Exscan_LEXGION = 46,
 } MPI_LEXGION_type_t;
 
-int MPI_get_rank(void) {
-  int rank;
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-  return rank;
-}
+/* The getter of the MPI.rank punit (the rule is at TRACE_PUNIT in
+ * trace_domain_dsl.h): the rank of the process, the same on every thread.
+ * It is the value the records carry: -1 until it is known (the launcher's
+ * value from the environment at start, the real one from MPI_Init), and -1
+ * matches no set. No MPI call is made: MPI_Comm_rank aborts a program that
+ * has not called MPI_Init yet, or never does. */
+int MPI_get_rank(void) { return mpirank; }
 
 /**
  * This two macros are complicatedly refactored so we can have the code for
