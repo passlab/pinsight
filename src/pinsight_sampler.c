@@ -109,6 +109,28 @@ static int probe_enabled(pinsight_probe_t *p) {
   return 1;
 }
 
+/* The interval the probe runs at: its domain's interval_us (0 = sampling
+ * off), read once. A value the domain takes from [Sampling.default] that is
+ * below the probe's minimum is raised to the minimum; a value written for
+ * the domain itself is taken as it is. */
+static unsigned int probe_interval_us(pinsight_probe_t *p) {
+  unsigned int iv = domain_sampling_config[p->domain_index].interval_us;
+  if (iv != 0 && iv < p->min_interval_us &&
+      !pinsight_config_key_is_own(p->domain_index, PINSIGHT_KEY_INTERVAL_US)) {
+    if (!p->warned_min_interval) {
+      fprintf(stderr,
+              "PInsight sampler: probe '%s' runs at its minimum interval, "
+              "%u us: [Sampling.default] interval_us = %u is below it. Write "
+              "interval_us in [%s.sampling] to set a shorter one.\n",
+              p->name, p->min_interval_us, iv,
+              domain_info_table[p->domain_index].name);
+      p->warned_min_interval = 1;
+    }
+    iv = p->min_interval_us;
+  }
+  return iv;
+}
+
 /* Warn once if a reload changed a latched key while the probe is live. */
 static void check_latched(pinsight_probe_t *p) {
   domain_sampling_config_t *sc = &domain_sampling_config[p->domain_index];
@@ -163,8 +185,7 @@ static void *sampler_thread_fn(void *arg) {
       }
       if (!p->deadline_armed) {
         p->next_deadline = now;
-        ts_add_us(&p->next_deadline,
-                  domain_sampling_config[p->domain_index].interval_us);
+        ts_add_us(&p->next_deadline, probe_interval_us(p));
         p->deadline_armed = 1;
       }
       if (!any || ts_diff_ns(&p->next_deadline, &earliest) < 0) {
@@ -193,8 +214,7 @@ static void *sampler_thread_fn(void *arg) {
       /* ONE read of the hot-reloadable interval for this whole tick —
        * review F2: a reload writing 0 between two reads made the
        * catch-up division below a SIGFPE. 0 here = just disabled. */
-      unsigned long interval =
-          domain_sampling_config[p->domain_index].interval_us;
+      unsigned long interval = probe_interval_us(p);
       if (interval == 0) {
         p->deadline_armed = 0;
         continue;
@@ -291,6 +311,7 @@ int pinsight_probe_register(pinsight_probe_t *p) {
   p->fraction_drawn = 0;
   p->warned_latched = 0;
   p->warned_min_mode = 0;
+  p->warned_min_interval = 0;
   p->ticks = 0;
   p->missed_ticks = 0;
   p->cost_ns_total = 0;

@@ -285,6 +285,53 @@ typedef struct domain_trace_config { // The trace config for a domain
 extern domain_trace_config_t domain_trace_config[MAX_NUM_DOMAINS];
 extern punit_trace_config_t *domain_punit_trace_config[MAX_NUM_DOMAINS];
 
+/* ---- Defaults for all domains: [Tracing.default], [Sampling.default] -----
+ * The value of a key in a domain is, in this order: the domain's own (written
+ * in [Domain.tracing] / [Domain.sampling], by PINSIGHT_TRACE_<DOMAIN> /
+ * PINSIGHT_SAMPLING_<DOMAIN>, or by a window end action that names the
+ * domain); the value written in the default section of the same kind; the
+ * built-in value.
+ *
+ * The value in effect stays where every reader finds it today,
+ * domain_trace_config[d].mode and domain_sampling_config[d]. What is added
+ * is which keys are a domain's own, the values of the two default sections,
+ * and pinsight_config_resolve_defaults(), which sets the value in effect of
+ * each key that is not the domain's own. It runs after a whole file is
+ * parsed, so the order of the sections in the file does not matter.
+ *
+ * The keys this holds for, one bit each: */
+#define PINSIGHT_KEY_TRACE_MODE (1u << 0)
+#define PINSIGHT_KEY_INTERVAL_US (1u << 1)
+#define PINSIGHT_KEY_SAMPLER_THREAD (1u << 2)
+#define PINSIGHT_KEY_MAX_DEPTH (1u << 3)
+#define PINSIGHT_KEY_OVERHEAD_BUDGET (1u << 4)
+#define PINSIGHT_KEY_OUTPUT (1u << 5)
+#define PINSIGHT_KEY_PROCESS_FRACTION (1u << 6)
+#define PINSIGHT_KEYS_SAMPLING                                                 \
+  (PINSIGHT_KEY_INTERVAL_US | PINSIGHT_KEY_SAMPLER_THREAD |                    \
+   PINSIGHT_KEY_MAX_DEPTH | PINSIGHT_KEY_OVERHEAD_BUDGET |                     \
+   PINSIGHT_KEY_OUTPUT | PINSIGHT_KEY_PROCESS_FRACTION)
+
+typedef struct pinsight_config_defaults {
+  unsigned int written;           /* the keys the two sections have written */
+  domain_trace_mode_t trace_mode; /* [Tracing.default] */
+  domain_sampling_config_t sampling; /* [Sampling.default] */
+} pinsight_config_defaults_t;
+extern pinsight_config_defaults_t config_defaults;
+
+/* The keys that are domain d's own. Written by the parser and the control
+ * thread; the sampler threads read one bit (pinsight_config_key_is_own). */
+extern volatile unsigned int domain_own_keys[MAX_NUM_DOMAINS];
+static inline int pinsight_config_key_is_own(int domain, unsigned int key) {
+  return (domain_own_keys[domain] & key) != 0;
+}
+/* 1 if domain d's value of `key` comes from the default section. */
+static inline int pinsight_config_key_from_default(int domain,
+                                                   unsigned int key) {
+  return !(domain_own_keys[domain] & key) && (config_defaults.written & key);
+}
+void pinsight_config_resolve_defaults(void);
+
 /* Count-trigger policy that ends a TRACING window via max_num_traces.
  *   first  = the first region to reach its cap fires (default; today's behavior).
  *   all    = fire when every region THIS THREAD has seen has capped (per-thread;

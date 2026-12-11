@@ -20,6 +20,11 @@ config sections split accordingly:
   for Lexgion sections. Keys: `interval_us`, `sampler_thread =
   shared|own` (latched at start), `max_depth`, `output`,
   `overhead_budget`, `process_fraction`.
+- **`[Tracing.default]` and `[Sampling.default]` hold the values every
+  domain starts from**: `trace_mode`, and the sampling keys. A domain takes
+  a value from them for each key its own `[Domain.tracing]` or
+  `[Domain.sampling]` section does not write. See "Defaults for All
+  Domains" below.
 - Window actions are homed on the tracing side but may flip sampling via
   a `Domain:sampling=<interval_us>` clause in `window_end_action`
   (numeric only; `0` disables — there is no `sampling=off` keyword).
@@ -31,7 +36,9 @@ config sections split accordingly:
   `PINSIGHT_WINDOW=start:max:rate:timeout[:end_action]` (cross-instrument
   — the action may include `Domain:sampling=<us>` clauses). Env applies
   once at startup, overriding the config file; a SIGUSR1 reload reads the
-  file only.
+  file only. A mode or an interval set this way is the domain's own value:
+  a later `[Tracing.default]` or `[Sampling.default]` does not replace it,
+  the domain's own section does.
 
 ## File Structure
 
@@ -51,7 +58,8 @@ Specifies how the new configuration interacts with the existing configuration. T
 - **REMOVE**: Delete or disable the configuration for the target. No section body is needed. Only valid for non-default sections. Supports **wildcard removal**: `[REMOVE Domain.PunitKind(*)]` removes all configs of that punit kind.
 
 #### 2. Target
-Specifies what is being configured. There are five types of targets:
+Specifies what is being configured. There are seven types of targets:
+- **`Tracing.default`**, **`Sampling.default`**: the defaults for all domains, `trace_mode` and the sampling keys. Not sections of a domain; see "Defaults for All Domains" below.
 - **`Domain.tracing`**: Domain-wide settings and defaults — trace mode (`trace_mode`), punit scope (`Domain.PunitKind = (Range)`), per-event on/off, plus node-policy keys such as `device_activity` (HIP/CUDA). E.g., `OpenMP.tracing`, `HIP.tracing`.
 - **`Domain.PunitKind(PunitSet)`**: Configuration for a subset of parallel units (e.g., `OpenMP.team(0-3, 7, 12-20)`, `MPI.rank(0-4)`).
 - **`Lexgion.default`**: Default configuration for all code regions across all domains. Holds rate keys and the window action only; event switches are not accepted here (write them in `Domain.tracing` or `Lexgion(Domain).default`).
@@ -66,7 +74,9 @@ Specifies what is being configured. There are five types of targets:
 
 | Target Type | SET | RESET | REMOVE |
 |---|---|---|---|
+| `Tracing.default`, `Sampling.default` | ✅ Merge settings | ✅ Forget the section's values | ❌ Invalid (use RESET) |
 | `Domain.tracing` | ✅ Merge settings | ✅ Revert to system install defaults | ❌ Invalid (use RESET) |
+| `Domain.sampling` | ✅ Merge settings | ✅ Revert to compiled defaults | ❌ Invalid (use RESET) |
 | `Lexgion.default` | ✅ Merge settings | ✅ Revert to system defaults | ❌ Invalid (use RESET) |
 | `Lexgion(Domain).default` | ✅ Merge settings | ✅ Revert to `Lexgion.default ⊕ Domain.tracing` | ❌ Invalid (use RESET) |
 | `Domain.PunitKind(Set)` | ✅ Merge settings | ❌ Invalid (use REMOVE) | ✅ Clear/disable this punit-specific config so they will use default settings in the future |
@@ -77,7 +87,9 @@ Specifies what is being configured. There are five types of targets:
 
 | Target | RESET reverts to... |
 |---|---|
-| `Domain.tracing` | System install defaults: mode = TRACING if domain has registered events (OFF otherwise), events as registered by the domain. Punit ranges are not reverted. |
+| `Tracing.default`, `Sampling.default` | No default values: the domains that took a value from the section go back to the built-in one. |
+| `Domain.tracing` | System install defaults: mode = TRACING if domain has registered events (OFF otherwise), events as registered by the domain. Punit ranges are not reverted. The domain has no `trace_mode` of its own any more, so it takes the one of `Tracing.default` if that section has one. |
+| `Domain.sampling` | Compiled defaults. The domain has no sampling key of its own any more, so it takes the keys of `Sampling.default` that are written. |
 | `Lexgion.default` | System install defaults: `tracing_rate=1`, `trace_starts_at=0`, `max_num_traces=-1` |
 | `Lexgion(Domain).default` | Computed default: rate triple from `Lexgion.default` + events from `Domain.tracing` |
 
@@ -154,6 +166,84 @@ is invalid.
 [Python.sampling]
     interval_us = 10000     ; 100 Hz
 ```
+
+#### Defaults for All Domains (`Tracing.default`, `Sampling.default`)
+
+Two sections hold the values every domain starts from. Like
+`Lexgion.default` they are not sections of a domain.
+
+| Section | Keys |
+|---|---|
+| `[Tracing.default]` | `trace_mode` |
+| `[Sampling.default]` | `interval_us`, `sampler_thread`, `max_depth`, `output`, `overhead_budget`, `process_fraction` |
+
+**The rule.** The value of one of these keys in a domain is, in this order:
+
+1. the domain's own value: written in its `[Domain.tracing]` or
+   `[Domain.sampling]` section, set by `PINSIGHT_TRACE_<DOMAIN>` or
+   `PINSIGHT_SAMPLING_<DOMAIN>`, or set by a window end action that names
+   the domain or all domains (`MONITORING`, `OpenMP:OFF`,
+   `Python:sampling=1000`);
+2. the value written in the default section;
+3. the built-in value (`trace_mode = TRACING`, `interval_us = 0`, ...).
+
+The rule is per key: `[Python.sampling] interval_us = 0` leaves Python's
+`max_depth` at the value of `[Sampling.default]`.
+
+| To get | Write |
+|---|---|
+| Trace MPI only | `[Tracing.default] trace_mode = OFF` and `[MPI.tracing] trace_mode = TRACING` |
+| Everything in MONITORING, CUDA traced | `[Tracing.default] trace_mode = MONITORING` and `[CUDA.tracing] trace_mode = TRACING` |
+| Sample at 100 Hz in every domain that has a sampler | `[Sampling.default] interval_us = 10000` |
+| The same, but not Python | add `[Python.sampling] interval_us = 0` |
+
+```ini
+[Tracing.default]
+    trace_mode = OFF
+
+[MPI.tracing]
+    trace_mode = TRACING
+```
+
+- **The order in the file does not matter.** The values are resolved when
+  the whole file has been read: `[MPI.tracing]` may come before or after
+  `[Tracing.default]`, and the domain's own value wins either way. (Lexgion
+  sections are different: they copy their starting values when they are
+  read.)
+- **Only `trace_mode` is valid in `[Tracing.default]`.** An event switch, a
+  punit range or a domain setting (`device_activity`,
+  `trace_during_import`) belongs to one domain. The parser reports it as an
+  error, ignores the key and reads the rest of the section.
+- **Reload.** A reload that changes a value of a default section reaches
+  every domain that has no value of its own for that key. To make a domain
+  follow the defaults again, write `[RESET Domain.tracing]` or
+  `[RESET Domain.sampling]`: deleting the key from the file is not enough,
+  because a reload is read on top of the state the process has. A window
+  end action that changed a domain's mode counts as that domain's own value
+  in the same way.
+- **A domain that starts in `OFF` may not come back.** This holds for a mode
+  taken from `[Tracing.default]` as for the domain's own: OpenMP that
+  starts `OFF` does not register its tool with the OpenMP runtime.
+- **Minimum interval of a sampler.** A sampler can declare the shortest
+  interval at which it is worth running. An `interval_us` that a domain
+  takes from `[Sampling.default]` and that is below it is raised to it,
+  with one notice; an `interval_us` in the domain's own section is taken as
+  written. The Python stack sampler's minimum is 5000 (for each sample it
+  has to take the interpreter's lock, which a running thread gives up after
+  CPython's switch interval, 5 ms by default).
+- **The config dump** (the manifest's config text) shows the two sections
+  as written, and marks each key a domain took from them with a comment
+  line, `# trace_mode: from [Tracing.default]`.
+- **Not process-wide switches.** The process begin and end records and the
+  thread records (`thread_info`) are written whatever `[Tracing.default]`
+  says.
+
+A section `[X.tracing]` or `[X.sampling]` whose `X` is not a domain of this
+build on this machine is ignored with a warning (a misspelled name, or a
+domain that is not compiled in or whose runtime is not present).
+`[Process.tracing]` and `[Process.sampling]` are reserved for a planned
+domain (threads, locks, libc calls, native stack sampling) and are ignored
+with a message that says so.
 
 #### Node-Policy Keys (`device_activity`, energy `measure`)
 

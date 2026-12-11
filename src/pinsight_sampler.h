@@ -44,6 +44,11 @@ typedef struct pinsight_probe {
      at least one tick: for what the probe holds on that thread and must
      give back there (the Python stack probe: its thread state). The caller
      of pinsight_probe_unregister waits for it. */
+  unsigned int min_interval_us; /* 0: none. The shortest interval at which
+     the probe is worth running. An interval_us that the domain takes from
+     [Sampling.default] and that is below it is raised to it, with one
+     notice: one default interval reaches probes of very different cost. An
+     interval the domain's own section wrote is taken as written. */
   domain_trace_mode_t infra_min_trace_mode; /* INFRASTRUCTURE dependency,
       NOT a policy coupling: sampling's only switch is interval_us (the
       two-instrument rule — tracing never gates sampling). This field says
@@ -72,6 +77,7 @@ typedef struct pinsight_probe {
   int latched_own;        /* sampler_thread value latched at registration */
   int warned_latched;     /* reload tried to change a latched key */
   int warned_min_mode;
+  int warned_min_interval; /* said once that the default interval was raised */
   /* per-probe cost stats (written only by the sampling thread; read at
    * unregister) — overhead-self-estimation O1's first counters */
   unsigned long ticks;

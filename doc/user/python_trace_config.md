@@ -42,7 +42,16 @@ export PINSIGHT_SAMPLING_PYTHON=10000
 The sampling instrument is independent of `trace_mode` (two-instrument
 rule): `PINSIGHT_TRACE_PYTHON=OFF` + `PINSIGHT_SAMPLING_PYTHON=10000` is
 the pure-sampler configuration. Env values apply at startup (after the
-config file); a SIGUSR1 file reload supersedes them.
+config file); a SIGUSR1 file reload supersedes them if the file has the
+key in `[Python.tracing]` or `[Python.sampling]`.
+
+Python also takes `trace_mode` from `[Tracing.default]` and the sampling
+keys from `[Sampling.default]`, for each key that `[Python.tracing]`,
+`[Python.sampling]` or the two variables above do not set (see
+[trace_config_format.md](trace_config_format.md), "Defaults for All
+Domains"). An `interval_us` below 5000 that comes from
+`[Sampling.default]` is raised to 5000, the Python stack sampler's
+minimum; `[Python.sampling] interval_us` is taken as written.
 
 #### Rate-based tracing window (applies to all Python lexgions)
 

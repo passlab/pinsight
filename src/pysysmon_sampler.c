@@ -271,6 +271,14 @@ static pinsight_probe_t python_stack_probe = {
     .probe = pysysmon_stack_probe,
     .fini = pysysmon_stack_probe_fini,
     .arg = NULL,
+    /* For a sample the probe takes the interpreter's lock, and a thread that
+     * holds it gives it up after CPython's switch interval (5 ms by
+     * default). Measured with four busy Python threads: 57, 118 and 251
+     * samples per second at intervals of 10 ms, 1 ms and 100 us, with 75,
+     * 1,732 and 20,013 missed ticks in 2 s. An interval below 5 ms taken
+     * from [Sampling.default] is raised to it; [Python.sampling] can still
+     * set a shorter one. */
+    .min_interval_us = 5000,
     .infra_min_trace_mode =
         PINSIGHT_TRACE_MODE_NONE, /* independent of event path */
 };

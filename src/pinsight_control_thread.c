@@ -483,6 +483,9 @@ static void *pinsight_control_loop(void *arg) {
                         domain_trace_config[d].mode;
                     domain_trace_config[d].mode = new_mode;
                     domain_trace_config[d].mode_change_fired = 1;
+                    /* the domain's own value from now on: a reload does not
+                     * put the mode of [Tracing.default] back */
+                    domain_own_keys[d] |= PINSIGHT_KEY_TRACE_MODE;
                     fprintf(stderr, "PInsight: Auto-trigger: %s mode -> %s\n",
                             domain_info_table[d].name,
                             pinsight_trace_mode_str(new_mode));
@@ -517,6 +520,7 @@ static void *pinsight_control_loop(void *arg) {
                 if (!ma->sampling_set[d])
                     continue;
                 domain_sampling_config[d].interval_us = ma->sampling_target[d];
+                domain_own_keys[d] |= PINSIGHT_KEY_INTERVAL_US; /* its own */
                 fprintf(stderr,
                         "PInsight: Auto-trigger: %s sampling interval_us -> %u\n",
                         domain_info_table[d].name, ma->sampling_target[d]);

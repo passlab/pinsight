@@ -61,6 +61,54 @@ void domain_sampling_config_seed_defaults(void) {
 punit_trace_config_t *domain_punit_trace_config[MAX_NUM_DOMAINS];
 int num_domain = 0;
 
+/* [Tracing.default] and [Sampling.default] (trace_config.h) */
+pinsight_config_defaults_t config_defaults;
+volatile unsigned int domain_own_keys[MAX_NUM_DOMAINS];
+
+/* Set the value in effect of every key that is not the domain's own: the
+ * default section's value if it wrote the key, the built-in value if not.
+ * Called when a whole config file has been parsed. A changed mode is noted
+ * like one written in the domain's own section, so the control thread
+ * applies it the same way. */
+void pinsight_config_resolve_defaults(void) {
+  unsigned int w = config_defaults.written;
+  const domain_sampling_config_t *ds = &config_defaults.sampling;
+  for (int d = 0; d < num_domain; d++) {
+    unsigned int own = domain_own_keys[d];
+    if (!(own & PINSIGHT_KEY_TRACE_MODE)) {
+      domain_trace_mode_t old_mode = domain_trace_config[d].mode;
+      domain_trace_mode_t new_mode = (w & PINSIGHT_KEY_TRACE_MODE)
+                                         ? config_defaults.trace_mode
+                                         : domain_info_table[d].starting_mode;
+      if (new_mode != old_mode) {
+        domain_trace_config[d].last_mode = old_mode;
+        domain_trace_config[d].mode = new_mode;
+        if (old_mode != PINSIGHT_TRACE_MODE_OFF)
+          domain_trace_config[d].mode_change_fired = 0;
+      }
+    }
+    domain_sampling_config_t *sc = &domain_sampling_config[d];
+    if (!(own & PINSIGHT_KEY_INTERVAL_US))
+      sc->interval_us = (w & PINSIGHT_KEY_INTERVAL_US) ? ds->interval_us : 0;
+    if (!(own & PINSIGHT_KEY_SAMPLER_THREAD))
+      sc->sampler_thread_own =
+          (w & PINSIGHT_KEY_SAMPLER_THREAD) ? ds->sampler_thread_own : 0;
+    if (!(own & PINSIGHT_KEY_MAX_DEPTH))
+      sc->max_depth = (w & PINSIGHT_KEY_MAX_DEPTH)
+                          ? ds->max_depth
+                          : PINSIGHT_SAMPLING_DEFAULT_MAX_DEPTH;
+    if (!(own & PINSIGHT_KEY_OVERHEAD_BUDGET))
+      sc->overhead_budget_pct =
+          (w & PINSIGHT_KEY_OVERHEAD_BUDGET) ? ds->overhead_budget_pct : 0.0f;
+    if (!(own & PINSIGHT_KEY_OUTPUT))
+      sc->output = (w & PINSIGHT_KEY_OUTPUT) ? ds->output
+                                             : PINSIGHT_SAMPLING_OUTPUT_RECORD;
+    if (!(own & PINSIGHT_KEY_PROCESS_FRACTION))
+      sc->process_fraction =
+          (w & PINSIGHT_KEY_PROCESS_FRACTION) ? ds->process_fraction : 1.0f;
+  }
+}
+
 lexgion_trace_config_t
     all_lexgion_trace_config[MAX_NUM_DOMAINS + MAX_NUM_LEXGIONS + 1];
 lexgion_trace_config_t *lexgion_default_trace_config =
@@ -150,6 +198,8 @@ void setup_config_env() {
 
     char *val = getenv(env_var);
     if (val) {
+      /* the domain's own value: [Tracing.default] does not replace it */
+      domain_own_keys[i] |= PINSIGHT_KEY_TRACE_MODE;
       if (strcasecmp(val, "OFF") == 0 || strcasecmp(val, "FALSE") == 0 ||
           strcmp(val, "0") == 0) {
         domain_trace_config[i].mode = PINSIGHT_TRACE_MODE_OFF;
@@ -183,6 +233,7 @@ void setup_config_env() {
         v = 0;
       }
       domain_sampling_config[i].interval_us = (unsigned int)v;
+      domain_own_keys[i] |= PINSIGHT_KEY_INTERVAL_US; /* the domain's own */
     }
   }
 
@@ -596,12 +647,50 @@ void print_domain_config(FILE *out) {
   if (!out)
     return;
 
+  /* The two default sections, as written: only the keys they have set.
+   * Nothing is printed for a config without them, so its dump (and its
+   * hash) is what it was before these sections existed. */
+  unsigned int w = config_defaults.written;
+  if (w & PINSIGHT_KEY_TRACE_MODE)
+    fprintf(out, "[Tracing.default]\n    trace_mode = %s\n\n",
+            pinsight_trace_mode_str(config_defaults.trace_mode));
+  if (w & PINSIGHT_KEYS_SAMPLING) {
+    const domain_sampling_config_t *ds = &config_defaults.sampling;
+    fprintf(out, "[Sampling.default]\n");
+    if (w & PINSIGHT_KEY_INTERVAL_US)
+      fprintf(out, "    interval_us = %u\n", ds->interval_us);
+    if (w & PINSIGHT_KEY_SAMPLER_THREAD)
+      fprintf(out, "    sampler_thread = %s\n",
+              ds->sampler_thread_own ? "own" : "shared");
+    if (w & PINSIGHT_KEY_MAX_DEPTH)
+      fprintf(out, "    max_depth = %u\n", ds->max_depth);
+    if (w & PINSIGHT_KEY_OVERHEAD_BUDGET)
+      fprintf(out, "    overhead_budget = %g%%\n",
+              (double)ds->overhead_budget_pct);
+    if (w & PINSIGHT_KEY_OUTPUT)
+      fprintf(out, "    output = %s\n",
+              ds->output == PINSIGHT_SAMPLING_OUTPUT_PROFILE ? "profile"
+              : ds->output == PINSIGHT_SAMPLING_OUTPUT_BOTH  ? "both"
+                                                             : "record");
+    if (w & PINSIGHT_KEY_PROCESS_FRACTION)
+      fprintf(out, "    process_fraction = %g\n", (double)ds->process_fraction);
+    fprintf(out, "\n");
+  }
+
+  /* Each domain's sections show the values in effect. A key the domain
+   * takes from a default section has a comment line above it. */
+#define DUMP_FROM_DEFAULT(domain, key, name, section)                          \
+  do {                                                                         \
+    if (pinsight_config_key_from_default(domain, key))                         \
+      fprintf(out, "    # %s: from [%s]\n", name, section);                    \
+  } while (0)
+
   for (int i = 0; i < num_domain; i++) {
     struct domain_info *d = &domain_info_table[i];
     const char *mode_str = pinsight_trace_mode_str(domain_trace_config[i].mode);
-    /* canonical section name is [Domain.tracing]; ".default" is a permanent
-     * parser alias (sampler plan B.5). */
     fprintf(out, "[%s.tracing]\n", d->name);
+    DUMP_FROM_DEFAULT(i, PINSIGHT_KEY_TRACE_MODE, "trace_mode",
+                      "Tracing.default");
     fprintf(out, "    trace_mode = %s\n", mode_str);
     for (int p = 0; p < d->num_punits; p++) {
       struct punit *pu = &d->punits[p];
@@ -623,19 +712,32 @@ void print_domain_config(FILE *out) {
      * Always emitted so the WS1 config hash captures sampling settings. */
     domain_sampling_config_t *sc = &domain_sampling_config[i];
     fprintf(out, "[%s.sampling]\n", d->name);
+    DUMP_FROM_DEFAULT(i, PINSIGHT_KEY_INTERVAL_US, "interval_us",
+                      "Sampling.default");
     fprintf(out, "    interval_us = %u\n", sc->interval_us);
+    DUMP_FROM_DEFAULT(i, PINSIGHT_KEY_SAMPLER_THREAD, "sampler_thread",
+                      "Sampling.default");
     fprintf(out, "    sampler_thread = %s\n",
             sc->sampler_thread_own ? "own" : "shared");
+    DUMP_FROM_DEFAULT(i, PINSIGHT_KEY_MAX_DEPTH, "max_depth",
+                      "Sampling.default");
     fprintf(out, "    max_depth = %u\n", sc->max_depth);
-    if (sc->overhead_budget_pct > 0.0f)
+    if (sc->overhead_budget_pct > 0.0f) {
+      DUMP_FROM_DEFAULT(i, PINSIGHT_KEY_OVERHEAD_BUDGET, "overhead_budget",
+                        "Sampling.default");
       fprintf(out, "    overhead_budget = %g%%\n",
               (double)sc->overhead_budget_pct);
+    }
+    DUMP_FROM_DEFAULT(i, PINSIGHT_KEY_OUTPUT, "output", "Sampling.default");
     fprintf(out, "    output = %s\n",
             sc->output == PINSIGHT_SAMPLING_OUTPUT_PROFILE  ? "profile"
             : sc->output == PINSIGHT_SAMPLING_OUTPUT_BOTH   ? "both"
                                                             : "record");
-    if (sc->process_fraction < 1.0f)
+    if (sc->process_fraction < 1.0f) {
+      DUMP_FROM_DEFAULT(i, PINSIGHT_KEY_PROCESS_FRACTION, "process_fraction",
+                        "Sampling.default");
       fprintf(out, "    process_fraction = %g\n", (double)sc->process_fraction);
+    }
     fprintf(out, "\n");
 
     punit_trace_config_t *curr = domain_punit_trace_config[i];
@@ -688,6 +790,7 @@ void print_domain_config(FILE *out) {
       curr = curr->next;
     }
   }
+#undef DUMP_FROM_DEFAULT
 }
 
 // Helper to print a single lexgion config entry with the given header

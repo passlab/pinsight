@@ -2972,6 +2972,215 @@ void test_window_timeout() {
   remove("test_wt.txt");
 }
 
+/* ---- [Tracing.default] and [Sampling.default]: defaults for all domains ----
+ * The value of a key in a domain is the domain's own, else the default
+ * section's, else the built-in one; resolved when the whole file is read. */
+static void df_check(int cond, const char *name) {
+  printf("[%s] %s\n", cond ? "PASS" : "FAIL", name);
+}
+static void df_parse(const char *text) {
+  FILE *fp = fopen("default_sections_config.txt", "w");
+  fputs(text, fp);
+  fclose(fp);
+  parse_config_file("default_sections_config.txt");
+}
+/* Every domain, and the two default sections, back to no value of their own */
+static void df_reset_all(void) {
+  char buf[1024];
+  int n = snprintf(buf, sizeof(buf),
+                   "[RESET Tracing.default]\n[RESET Sampling.default]\n");
+  for (int i = 0; i < num_domain; i++)
+    n += snprintf(buf + n, sizeof(buf) - n,
+                  "[RESET %s.tracing]\n[RESET %s.sampling]\n",
+                  domain_info_table[i].name, domain_info_table[i].name);
+  df_parse(buf);
+}
+/* 1 if every domain but `except` (-1: none) has mode m */
+static int df_all_modes(domain_trace_mode_t m, int except) {
+  for (int i = 0; i < num_domain; i++)
+    if (i != except && domain_trace_config[i].mode != m)
+      return 0;
+  return 1;
+}
+static int df_all_intervals(unsigned int v, int except) {
+  for (int i = 0; i < num_domain; i++)
+    if (i != except && domain_sampling_config[i].interval_us != v)
+      return 0;
+  return 1;
+}
+static int df_all_depths(unsigned int v) {
+  for (int i = 0; i < num_domain; i++)
+    if (domain_sampling_config[i].max_depth != v)
+      return 0;
+  return 1;
+}
+/* 1 if what the parser writes to stderr for `text` contains `needle` */
+static int df_stderr_has(const char *text, const char *needle) {
+  fflush(stderr);
+  int saved = dup(2);
+  FILE *cap = fopen("default_sections_stderr.txt", "w+");
+  dup2(fileno(cap), 2);
+  df_parse(text);
+  fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  char buf[4096];
+  rewind(cap);
+  size_t n = fread(buf, 1, sizeof(buf) - 1, cap);
+  buf[n] = '\0';
+  fclose(cap);
+  unlink("default_sections_stderr.txt");
+  return strstr(buf, needle) != NULL;
+}
+
+void test_default_sections() {
+  printf("\n===== [Tracing.default] / [Sampling.default] Tests =====\n");
+  int mpi = find_domain_index("MPI"), omp = find_domain_index("OpenMP");
+  if (mpi < 0 || omp < 0) {
+    printf("[FAIL] DF0: OpenMP or MPI domain not found\n");
+    return;
+  }
+  unsetenv("PINSIGHT_TRACE_MPI");
+
+  /* DF1: without the sections every domain has the built-in values */
+  df_reset_all();
+  df_check(df_all_modes(PINSIGHT_TRACE_MODE_TRACING, -1) &&
+               df_all_intervals(0, -1) &&
+               df_all_depths(PINSIGHT_SAMPLING_DEFAULT_MAX_DEPTH),
+           "DF1: no default section: built-in mode, interval and depth");
+
+  /* DF2: trace_mode for all domains */
+  df_parse("[Tracing.default]\n    trace_mode = OFF\n");
+  df_check(df_all_modes(PINSIGHT_TRACE_MODE_OFF, -1),
+           "DF2: [Tracing.default] trace_mode = OFF: every domain OFF");
+
+  /* DF3: a domain's own value wins, whatever the order in the file */
+  df_reset_all();
+  df_parse("[Tracing.default]\n    trace_mode = OFF\n"
+           "[MPI.tracing]\n    trace_mode = TRACING\n");
+  df_check(domain_trace_config[mpi].mode == PINSIGHT_TRACE_MODE_TRACING &&
+               df_all_modes(PINSIGHT_TRACE_MODE_OFF, mpi),
+           "DF3a: default first, then [MPI.tracing]: MPI TRACING, others OFF");
+  df_reset_all();
+  df_parse("[MPI.tracing]\n    trace_mode = MONITORING\n"
+           "[Tracing.default]\n    trace_mode = OFF\n");
+  df_check(domain_trace_config[mpi].mode == PINSIGHT_TRACE_MODE_MONITORING &&
+               df_all_modes(PINSIGHT_TRACE_MODE_OFF, mpi),
+           "DF3b: [MPI.tracing] first, then the default: the same");
+
+  /* DF4: a second parse that changes the default reaches the domains without
+   * an own value, and only those */
+  df_parse("[Tracing.default]\n    trace_mode = STANDBY\n");
+  df_check(domain_trace_config[mpi].mode == PINSIGHT_TRACE_MODE_MONITORING &&
+               df_all_modes(PINSIGHT_TRACE_MODE_STANDBY, mpi),
+           "DF4: reload changes the default: others follow, MPI keeps its own");
+
+  /* DF5: RESET of the domain's section: it follows the default again */
+  df_parse("[RESET MPI.tracing]\n");
+  df_check(df_all_modes(PINSIGHT_TRACE_MODE_STANDBY, -1),
+           "DF5: [RESET MPI.tracing]: MPI takes the default");
+
+  /* DF6: RESET of the default section: back to the built-in mode */
+  df_parse("[RESET Tracing.default]\n");
+  df_check(df_all_modes(PINSIGHT_TRACE_MODE_TRACING, -1),
+           "DF6: [RESET Tracing.default]: every domain at the built-in mode");
+
+  /* DF7: sampling keys, per key and not per section */
+  df_reset_all();
+  df_parse("[Sampling.default]\n    interval_us = 10000\n    max_depth = 32\n");
+  df_check(df_all_intervals(10000, -1) && df_all_depths(32),
+           "DF7a: [Sampling.default]: every domain has interval and depth");
+  df_parse("[MPI.sampling]\n    interval_us = 0\n");
+  df_check(domain_sampling_config[mpi].interval_us == 0 &&
+               domain_sampling_config[mpi].max_depth == 32 &&
+               df_all_intervals(10000, mpi),
+           "DF7b: [MPI.sampling] interval_us = 0: MPI off, depth still 32");
+  df_parse("[Sampling.default]\n    interval_us = 2000\n");
+  df_check(domain_sampling_config[mpi].interval_us == 0 &&
+               df_all_intervals(2000, mpi) && df_all_depths(32),
+           "DF7c: reload changes the default interval: others 2000, MPI 0");
+  df_parse("[RESET MPI.sampling]\n");
+  df_check(df_all_intervals(2000, -1),
+           "DF7d: [RESET MPI.sampling]: MPI takes the default interval");
+  df_parse("[RESET Sampling.default]\n");
+  df_check(df_all_intervals(0, -1) &&
+               df_all_depths(PINSIGHT_SAMPLING_DEFAULT_MAX_DEPTH),
+           "DF7e: [RESET Sampling.default]: built-in values");
+
+  /* DF8: only trace_mode is valid in [Tracing.default] */
+  df_reset_all();
+  unsigned long omp_events = domain_trace_config[omp].events;
+  int said = df_stderr_has("[Tracing.default]\n    omp_task_create = off\n"
+                           "    trace_mode = MONITORING\n",
+                           "not valid in [Tracing.default]");
+  df_check(said, "DF8a: an event switch in [Tracing.default]: error message");
+  df_check(domain_trace_config[omp].events == omp_events &&
+               df_all_modes(PINSIGHT_TRACE_MODE_MONITORING, -1),
+           "DF8b: the key is ignored, trace_mode of the section is taken");
+
+  /* DF9: the environment variable is the domain's own value */
+  df_reset_all();
+  df_parse("[Tracing.default]\n    trace_mode = OFF\n");
+  setenv("PINSIGHT_TRACE_MPI", "TRACING", 1);
+  setup_config_env();
+  unsetenv("PINSIGHT_TRACE_MPI");
+  df_parse("[Tracing.default]\n    trace_mode = OFF\n"); /* a reload */
+  df_check(domain_trace_config[mpi].mode == PINSIGHT_TRACE_MODE_TRACING &&
+               df_all_modes(PINSIGHT_TRACE_MODE_OFF, mpi),
+           "DF9: PINSIGHT_TRACE_MPI=TRACING with the default OFF: MPI TRACING");
+
+  /* DF10: messages for sections that name no domain */
+  df_reset_all();
+  df_check(df_stderr_has("[OpenMp.tracing]\n    trace_mode = OFF\n",
+                         "unknown domain 'OpenMp'") &&
+               domain_trace_config[omp].mode == PINSIGHT_TRACE_MODE_TRACING,
+           "DF10a: [OpenMp.tracing]: warning, OpenMP unchanged");
+  df_check(df_stderr_has("[Process.tracing]\n    trace_mode = OFF\n",
+                         "Process domain has no content"),
+           "DF10b: [Process.tracing]: says the domain has no content");
+  df_check(df_stderr_has("[Process.sampling]\n    interval_us = 1000\n",
+                         "Process domain has no content"),
+           "DF10c: [Process.sampling]: the same");
+  df_check(df_stderr_has("[REMOVE Tracing.default]\n", "REMOVE is not valid"),
+           "DF10d: [REMOVE Tracing.default]: not valid");
+  df_check(df_stderr_has("[OpenMP.default]\n", "were removed"),
+           "DF10e: [OpenMP.default] is still rejected");
+
+  /* DF11: the dump shows the default sections and where a value comes from;
+   * without them it has neither */
+  df_reset_all();
+  char *dump = NULL;
+  size_t len = 0;
+  FILE *mf = open_memstream(&dump, &len);
+  print_domain_config(mf);
+  fclose(mf);
+  df_check(strstr(dump, ".default]") == NULL && strstr(dump, "# ") == NULL,
+           "DF11a: dump without default sections: no section, no comment");
+  free(dump);
+  df_parse("[Tracing.default]\n    trace_mode = OFF\n"
+           "[MPI.tracing]\n    trace_mode = TRACING\n"
+           "[Sampling.default]\n    interval_us = 10000\n");
+  mf = open_memstream(&dump, &len);
+  print_domain_config(mf);
+  fclose(mf);
+  char *mpi_sec = strstr(dump, "[MPI.tracing]");
+  char *omp_sec = strstr(dump, "[OpenMP.tracing]");
+  df_check(strstr(dump, "[Tracing.default]\n    trace_mode = OFF\n") &&
+               strstr(dump, "[Sampling.default]\n    interval_us = 10000\n"),
+           "DF11b: dump has the two default sections as written");
+  const char *omp_want = "[OpenMP.tracing]\n    # trace_mode: from "
+                         "[Tracing.default]\n    trace_mode = OFF\n";
+  const char *mpi_want = "[MPI.tracing]\n    trace_mode = TRACING\n";
+  df_check(omp_sec && strncmp(omp_sec, omp_want, strlen(omp_want)) == 0,
+           "DF11c: OpenMP's trace_mode is marked as from the default");
+  df_check(mpi_sec && strncmp(mpi_sec, mpi_want, strlen(mpi_want)) == 0,
+           "DF11d: MPI's own trace_mode has no mark");
+  free(dump);
+
+  df_reset_all();
+  unlink("default_sections_config.txt");
+}
+
 int main() {
   // Setup mock domain info
   // ... (This part was in original file, assuming it's still there)
@@ -2994,6 +3203,7 @@ int main() {
 #ifdef PINSIGHT_PYTHON
   test_python_config();
 #endif
+  test_default_sections(); /* last: it resets every domain's own values */
 
   return 0;
 }

@@ -33,7 +33,9 @@ get_or_create_punit_config(int domain_idx, BitSet *punit_mask, int punit_kind,
 typedef enum {
   SECTION_NONE,
   SECTION_DOMAIN_TRACING,
-  SECTION_DOMAIN_SAMPLING, /* [Domain.sampling] — the sampling instrument */
+  SECTION_DOMAIN_SAMPLING,  /* [Domain.sampling] — the sampling instrument */
+  SECTION_TRACING_DEFAULT,  /* [Tracing.default]: trace_mode for all domains */
+  SECTION_SAMPLING_DEFAULT, /* [Sampling.default]: sampling keys for all */
   SECTION_DOMAIN_TRACING_PUNIT,
   SECTION_LEXGION_ADDRESS_NAME,
   SECTION_LEXGION_DEFAULT,
@@ -271,6 +273,10 @@ void parse_config_file(char *filename) {
   }
 
   fclose(fp);
+
+  /* The whole file is read: give every key that is not a domain's own the
+   * value of [Tracing.default] / [Sampling.default], or the built-in one. */
+  pinsight_config_resolve_defaults();
 }
 
 static int process_line(char *line) {
@@ -315,6 +321,24 @@ find_exact_punit_config(int domain_idx, domain_punit_set_t *target_set);
 // removed 2026-12-02: what a section starts from is fixed by the implicit
 // rule (see lexgion_config_inherit_events). A header that still has it gets
 // a warning and the field is ignored.
+/* A [Name.tracing] or [Name.sampling] section whose domain is not in the
+ * domain table. `Process` is a planned domain (threads, locks, libc calls,
+ * native stack sampling) that is registered when it gets its first content;
+ * until then its sections are named as such, not as a misspelling. */
+static void warn_no_such_domain(const char *name, const char *kind) {
+  if (strcmp(name, "Process") == 0)
+    fprintf(stderr,
+            "PInsight: the Process domain has no content in this version; "
+            "section [Process.%s] is ignored.\n",
+            kind);
+  else
+    fprintf(stderr,
+            "PInsight Warning: unknown domain '%s' in [%s.%s] (not a domain "
+            "name, or the domain is not in this build or not available on "
+            "this machine). Ignoring section.\n",
+            name, name, kind);
+}
+
 static int target_has_suffix(const char *t, const char *suf) {
   size_t lt = strlen(t), ls = strlen(suf);
   return lt > ls && strcmp(t + lt - ls, suf) == 0;
@@ -580,6 +604,38 @@ static int parse_section_header(char *line) {
   else if (strcmp(target, "Manifest") == 0) {
     current_section_type = SECTION_MANIFEST;
   }
+  // Case 2a-default: [Tracing.default] and [Sampling.default], the values
+  // every domain starts from: trace_mode, and the sampling keys. Like
+  // [Lexgion.default] they are not sections of a domain. The values take
+  // effect when the whole file is read (pinsight_config_resolve_defaults),
+  // for the keys a domain has not written itself.
+  else if (strcmp(target, "Tracing.default") == 0 ||
+           strcmp(target, "Sampling.default") == 0) {
+    int tracing = (target[0] == 'T');
+    if (action == ACTION_REMOVE) {
+      fprintf(stderr,
+              "PInsight Warning: REMOVE is not valid for [%s]. Use RESET "
+              "instead. Ignoring.\n",
+              target);
+      current_section_type = SECTION_NONE;
+      return 0;
+    }
+    if (action == ACTION_RESET) {
+      /* forget the section's values: the domains that took them go back to
+       * the built-in ones */
+      config_defaults.written &=
+          tracing ? ~PINSIGHT_KEY_TRACE_MODE : ~PINSIGHT_KEYS_SAMPLING;
+      current_section_type = SECTION_NONE;
+      return 0;
+    }
+    if (punit_str)
+      fprintf(stderr,
+              "PInsight Warning: [%s] takes no punit set; ': %s' is "
+              "ignored.\n",
+              target, punit_str);
+    current_section_type =
+        tracing ? SECTION_TRACING_DEFAULT : SECTION_SAMPLING_DEFAULT;
+  }
   // Case 2b0: [Domain.sampling] — per-domain sampling-instrument section
   // (sampler plan S1a/B.5). Independent of the trace-mode ladder; never an
   // inheritance base for Lexgion sections.
@@ -588,9 +644,7 @@ static int parse_section_header(char *line) {
     *dot = '\0';
     int idx = find_domain_index(target);
     if (idx < 0) {
-      fprintf(stderr,
-              "PInsight Warning: unknown domain '%s' in [%s.sampling]. "
-              "Ignoring section.\n", target, target);
+      warn_no_such_domain(target, "sampling");
       current_section_type = SECTION_NONE;
       return 0;
     }
@@ -649,6 +703,12 @@ static int parse_section_header(char *line) {
         }
 
         // SET: proceed to parse body (merge with existing)
+      } else {
+        /* was ignored without a message: a misspelled domain name
+         * ([OpenMp.tracing]) went unnoticed */
+        warn_no_such_domain(target, "tracing");
+        current_section_type = SECTION_NONE;
+        return 0;
       }
     }
   }
@@ -995,16 +1055,40 @@ static void parse_key_value(char *line) {
           cfgs[ci]->domain_events[d_idx].events &= ~(1UL << eid);
       }
     }
-  } else if (current_section_type == SECTION_DOMAIN_SAMPLING &&
-             current_domain_idx >= 0) {
+  } else if (current_section_type == SECTION_TRACING_DEFAULT) {
+    /* --- [Tracing.default]: trace_mode only --- */
+    if (strcmp(key, "trace_mode") == 0) {
+      config_defaults.trace_mode = parse_trace_mode_value(val);
+      config_defaults.written |= PINSIGHT_KEY_TRACE_MODE;
+    } else {
+      /* an event switch, a punit range or a domain setting exists in one
+       * domain only */
+      fprintf(stderr,
+              "PInsight ERROR: '%s' is not valid in [Tracing.default], which "
+              "takes trace_mode only. An event switch, a punit range or a "
+              "domain setting belongs to one domain: write it in that "
+              "domain's [<Domain>.tracing] section. Ignoring the key.\n",
+              key);
+    }
+  } else if ((current_section_type == SECTION_DOMAIN_SAMPLING &&
+              current_domain_idx >= 0) ||
+             current_section_type == SECTION_SAMPLING_DEFAULT) {
     /* --- [Domain.sampling] key-value parsing (sampler plan S1a) ---
      * ALL keys parse from S1 (parse-day-one policy); inactive ones warn
      * once. interval_us/max_depth are hot-reloadable volatiles;
      * sampler_thread/process_fraction are latched at probe start (the
      * framework warns if a reload changes them while live). */
-    domain_sampling_config_t *sc = &domain_sampling_config[current_domain_idx];
+    /* The same keys in a domain's section and in [Sampling.default]. `sc`
+     * is where the value goes; the key's bit goes to the domain's own keys,
+     * or to the keys the default section has written. */
+    int is_default = (current_section_type == SECTION_SAMPLING_DEFAULT);
+    domain_sampling_config_t *sc =
+        is_default ? &config_defaults.sampling
+                   : &domain_sampling_config[current_domain_idx];
+    unsigned int key_bit = 0;
     static int warned_budget = 0, warned_output = 0;
     if (strcmp(key, "interval_us") == 0) {
+      key_bit = PINSIGHT_KEY_INTERVAL_US;
       long v = atol(val);
       if (v < 0) {
         fprintf(stderr, "PInsight Warning: negative interval_us '%s' — "
@@ -1013,14 +1097,18 @@ static void parse_key_value(char *line) {
       }
       sc->interval_us = (unsigned int)v;
     } else if (strcmp(key, "sampler_thread") == 0) {
+      key_bit = PINSIGHT_KEY_SAMPLER_THREAD;
       if (strcasecmp(val, "own") == 0)
         sc->sampler_thread_own = 1;
       else if (strcasecmp(val, "shared") == 0)
         sc->sampler_thread_own = 0;
-      else
+      else {
         fprintf(stderr, "PInsight Warning: sampler_thread must be "
                         "'shared' or 'own', got '%s'. Ignoring.\n", val);
+        key_bit = 0;
+      }
     } else if (strcmp(key, "max_depth") == 0) {
+      key_bit = PINSIGHT_KEY_MAX_DEPTH;
       long v = atol(val);
       if (v <= 0) {
         fprintf(stderr, "PInsight Warning: invalid max_depth '%s' — using "
@@ -1029,6 +1117,7 @@ static void parse_key_value(char *line) {
       }
       sc->max_depth = (unsigned int)v;
     } else if (strcmp(key, "overhead_budget") == 0) {
+      key_bit = PINSIGHT_KEY_OVERHEAD_BUDGET;
       sc->overhead_budget_pct = (float)atof(val); /* '%' suffix stops atof */
       if (!warned_budget) {
         fprintf(stderr, "PInsight: overhead_budget parsed but not yet "
@@ -1036,15 +1125,18 @@ static void parse_key_value(char *line) {
         warned_budget = 1;
       }
     } else if (strcmp(key, "output") == 0) {
+      key_bit = PINSIGHT_KEY_OUTPUT;
       if (strcasecmp(val, "record") == 0)
         sc->output = PINSIGHT_SAMPLING_OUTPUT_RECORD;
       else if (strcasecmp(val, "profile") == 0)
         sc->output = PINSIGHT_SAMPLING_OUTPUT_PROFILE;
       else if (strcasecmp(val, "both") == 0)
         sc->output = PINSIGHT_SAMPLING_OUTPUT_BOTH;
-      else
+      else {
         fprintf(stderr, "PInsight Warning: output must be record|profile|"
                         "both, got '%s'. Ignoring.\n", val);
+        key_bit = 0;
+      }
       if (sc->output != PINSIGHT_SAMPLING_OUTPUT_RECORD && !warned_output) {
         fprintf(stderr, "PInsight: sampling output=profile parsed but not "
                         "yet active (lands with A1); emitting sample "
@@ -1052,6 +1144,7 @@ static void parse_key_value(char *line) {
         warned_output = 1;
       }
     } else if (strcmp(key, "process_fraction") == 0) {
+      key_bit = PINSIGHT_KEY_PROCESS_FRACTION;
       float f = (float)atof(val);
       if (f <= 0.0f || f > 1.0f) {
         fprintf(stderr, "PInsight Warning: process_fraction must be in "
@@ -1063,10 +1156,21 @@ static void parse_key_value(char *line) {
       fprintf(stderr, "PInsight Warning: sampling 'clock' is not supported "
                       "yet (G4, [Process.sampling] only). Ignoring.\n");
     } else {
-      fprintf(stderr, "PInsight Warning: unknown [%s.sampling] key '%s'. "
-                      "Ignoring.\n",
-              domain_info_table[current_domain_idx].name, key);
+      if (is_default)
+        fprintf(stderr,
+                "PInsight Warning: unknown [Sampling.default] key "
+                "'%s'. Ignoring.\n",
+                key);
+      else
+        fprintf(stderr,
+                "PInsight Warning: unknown [%s.sampling] key '%s'. "
+                "Ignoring.\n",
+                domain_info_table[current_domain_idx].name, key);
     }
+    if (is_default)
+      config_defaults.written |= key_bit;
+    else
+      domain_own_keys[current_domain_idx] |= key_bit;
   } else if (((current_section_type == SECTION_DOMAIN_TRACING &&
                current_domain_idx >= 0) ||
               (current_section_type == SECTION_DOMAIN_TRACING_PUNIT &&
@@ -1090,6 +1194,8 @@ static void parse_key_value(char *line) {
         domain_trace_mode_t new_mode = parse_trace_mode_value(val);
         domain_trace_config[current_domain_idx].last_mode = old_mode;
         domain_trace_config[current_domain_idx].mode = new_mode;
+        /* the domain's own value: [Tracing.default] does not replace it */
+        domain_own_keys[current_domain_idx] |= PINSIGHT_KEY_TRACE_MODE;
         /* Re-arm auto-trigger only when mode actually changed and
          * old mode is not OFF (OFF is permanent, irreversible). */
         if (new_mode != old_mode && old_mode != PINSIGHT_TRACE_MODE_OFF)
@@ -1271,6 +1377,9 @@ static void reset_domain_sampling_config(int domain_idx) {
   sc->output = PINSIGHT_SAMPLING_OUTPUT_RECORD;
   sc->sampler_thread_own = 0;
   sc->process_fraction = 1.0f;
+  /* no own value left: the domain takes [Sampling.default] again, when the
+   * file has been read */
+  domain_own_keys[domain_idx] &= ~PINSIGHT_KEYS_SAMPLING;
 }
 
 /* [RESET Domain.tracing]: revert the TRACING instrument's config to
@@ -1289,6 +1398,9 @@ static void reset_domain_trace_config(int domain_idx) {
   domain_trace_config[domain_idx].mode_change_fired = 0;
   domain_trace_config[domain_idx].settings =
       pinsight_default_settings(domain_idx);
+  /* no own trace_mode left: the domain takes [Tracing.default] again, when
+   * the file has been read */
+  domain_own_keys[domain_idx] &= ~PINSIGHT_KEY_TRACE_MODE;
 }
 
 static void reset_lexgion_config(lexgion_trace_config_t *lg) {
