@@ -22,8 +22,8 @@
  *            manifest burst that is not the thread that writes the record.
  *   reason   why the record was written: register (the thread's first call
  *            into PInsight) | bind (a domain used the thread for the first
- *            time, or set its number for it) | exit | manifest (a manifest
- *            burst lists every live thread).
+ *            time) | exit | manifest (a manifest burst lists every live
+ *            thread).
  *   seq      with reason manifest: the number of the burst, the seq of its
  *            manifest_process record. 0 otherwise (the first burst is 0 too:
  *            read it together with reason).

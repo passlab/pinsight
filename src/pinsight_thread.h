@@ -31,7 +31,7 @@
  *     pinsight_thread_lttng_ust): the OS thread id, the role, and the domains
  *     that have used the thread with their own numbers for it. Every record
  *     is complete. It is written when the thread registers, when a domain
- *     binds it or sets its number, when it exits, and for every live thread
+ *     binds it, when it exits, and for every live thread
  *     in each manifest burst (pinsight_thread_table_emit), so that a session
  *     that starts late still gets the thread table.
  *   - A burst is written by one thread about the others, without a lock, so
@@ -79,7 +79,7 @@ typedef enum pinsight_thread_state {
 /* Why a thread_info record is written (its field `reason`). */
 typedef enum pinsight_thread_record_reason {
   PINSIGHT_THREAD_RECORD_REGISTER = 0, /* the thread's first call */
-  PINSIGHT_THREAD_RECORD_BIND = 1,     /* a domain bound it or set its number */
+  PINSIGHT_THREAD_RECORD_BIND = 1,     /* a domain bound it */
   PINSIGHT_THREAD_RECORD_EXIT = 2,     /* the thread exits */
   PINSIGHT_THREAD_RECORD_MANIFEST = 3, /* a manifest burst lists it */
 } pinsight_thread_record_reason_t;
@@ -134,12 +134,11 @@ typedef struct pinsight_thread {
                        * thread can be bound to several domains; a binding
                        * is never removed. */
   struct {
-    long local_id; /* the domain's own number for this thread (OpenMP: the
-                    * runtime's thread number; Python: PyThreadState.id);
-                    * -1 = none. A domain that binds the thread with -1
-                    * may set its number once, later, with
-                    * pinsight_thread_set_local_id (Python does). Another
-                    * thread reads it with an atomic load. */
+    long local_id; /* the domain's own number for this thread (OpenMP:
+                    * omp_get_thread_num() at the bind; Python: CPython's id
+                    * of the thread's state at the bind);
+                    * -1 = none. Set at the bind and not changed after it.
+                    * Another thread reads it with an atomic load. */
     void *data;    /* the domain's own per-thread state; NULL = none. The
                     * domain owns it: it allocates it however it likes and
                     * frees it in its exit hook (see
@@ -251,16 +250,6 @@ static inline int pinsight_thread_bind(pinsight_thread_t *t, int domain,
   __atomic_store_n(&t->bound, t->bound | bit, __ATOMIC_RELEASE);
   pinsight_thread_record(t, PINSIGHT_THREAD_RECORD_BIND, 0);
   return 1;
-}
-
-/**
- * A domain that bound the thread without a number sets the number, once.
- * Called by the thread itself; writes a thread_info record.
- */
-static inline void pinsight_thread_set_local_id(pinsight_thread_t *t,
-                                                int domain, long local_id) {
-  __atomic_store_n(&t->domain[domain].local_id, local_id, __ATOMIC_RELEASE);
-  pinsight_thread_record(t, PINSIGHT_THREAD_RECORD_BIND, 0);
 }
 
 /**

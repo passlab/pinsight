@@ -6,7 +6,7 @@
  * pinsight_thread_lttng_ust.
  *
  * A record is written by the thread itself when it registers, when a domain
- * binds it or sets its number, and when it exits; and by the thread that
+ * binds it, and when it exits; and by the thread that
  * writes a manifest burst, for every live thread. Nothing here runs on the
  * path of an ordinary callback, and without a session that records the
  * event each call is one test.

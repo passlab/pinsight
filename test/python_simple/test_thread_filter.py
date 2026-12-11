@@ -2,13 +2,13 @@
 PInsight Phase 5 — Thread/Punit Filtering Workload
 
 Provides two function classes for per-thread config filtering tests:
-  - main_work(i)   called only by the main thread  (pinsight thread ID 0)
-  - worker(i)      called by NWORKERS explicit threads (IDs 1-NWORKERS)
+  - main_work(i)   called only by the main thread  (Python thread 1)
+  - worker(i)      called by NWORKERS explicit threads (2 to NWORKERS+1)
 
-Thread-ID assignment (pysysmon_get_thread_id):
-  Assigned on first on_py_start call per thread, 0-based.
-  Main thread always gets ID 0 (calls main_work first, before workers start).
-  Each threading.Thread gets the next available ID (1, 2, ..., NWORKERS).
+Thread numbers (python_thread_id, the Python.thread punit):
+  CPython's own id of the thread (PyThreadState_GetID): the main thread is 1,
+  and each threading.Thread gets the next id when it is started
+  (2, 3, ..., NWORKERS+1).
 
 Usage (via pinsight launcher):
   python3 -m pinsight test_thread_filter.py [N [NWORKERS]]
@@ -25,19 +25,17 @@ NWORKERS = int(sys.argv[2]) if len(sys.argv) > 2 else 4
 # ── Functions ────────────────────────────────────────────────────────────────
 
 def main_work(i):
-    """Called only by the main thread (pinsight thread 0)."""
+    """Called only by the main thread (Python thread 1)."""
     pass
 
 def worker(i):
-    """Called by each threading.Thread worker (pinsight thread IDs 1-NWORKERS)."""
+    """Called by each threading.Thread worker (Python threads 2 to NWORKERS+1)."""
     pass
 
 
 # ── Execution ────────────────────────────────────────────────────────────────
 
-# Main thread (ID 0) calls main_work BEFORE starting any worker threads.
-# This guarantees the main thread is the first to call on_py_start and
-# therefore gets pinsight thread ID 0.
+# The main thread (Python thread 1) calls main_work, then starts the workers.
 for i in range(N):
     main_work(i)
 
@@ -49,7 +47,7 @@ def run_worker(_):
 
 
 # Start NWORKERS independent threads.  Each threading.Thread is a distinct
-# OS thread that receives a unique pinsight thread ID (1, 2, ..., NWORKERS).
+# OS thread with its own Python thread id (2, 3, ..., NWORKERS+1).
 threads = [threading.Thread(target=run_worker, args=(None,))
            for _ in range(NWORKERS)]
 for t in threads:

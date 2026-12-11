@@ -189,7 +189,17 @@ def main():
     elif metric == 'ti_numbers':              # ti_numbers DOMAIN: the domain's numbers of the lives that name it, sorted
         print(','.join(str(n) for n in sorted(l['domains'][args[0]] for l in thread_lives(path)
                                               if l['domains'].get(args[0]) is not None)))
-    elif metric in ('sample_ids_per_tstate_bad', 'sample_function_id_mismatch', 'sample_count'):
+    elif metric == 'python_ids':              # python_ids QUALNAME: the python_thread_id values of its function_begin records
+        print(','.join(str(i) for i in sorted({int(PYTID.search(l).group(1)) for p, e, _, _, l in records(path)
+                                               if e == 'function_begin' and ('qualname = "%s"' % args[0]) in l})))
+    elif metric == 'python_ids_per_thread':   # python_ids_per_thread QUALNAME: per OS thread, how many different ids
+        by = collections.defaultdict(set)     # its function_begin records carry; the counts, sorted
+        for p, e, v, _, l in records(path):
+            if e == 'function_begin' and ('qualname = "%s"' % args[0]) in l:
+                by[v].add(int(PYTID.search(l).group(1)))
+        print(','.join(str(len(x)) for x in sorted(by.values(), key=len)))
+    elif metric in ('sample_ids_per_tstate_bad', 'sample_function_id_mismatch', 'sample_function_tid_mismatch',
+                    'sample_count'):
         samples = [l for p, e, _, _, l in records(path) if e == 'stack_sample']
         if metric == 'sample_count':
             print(len(samples))
@@ -199,7 +209,8 @@ def main():
         per_tstate = collections.defaultdict(set)
         sampled = collections.defaultdict(set)   # a thread's own loop function -> python_thread_id in samples
         for l in samples:
-            tid = int(PYTID.search(l).group(1))
+            which = TID if metric == 'sample_function_tid_mismatch' else PYTID   # the OS thread id or Python's
+            tid = int(which.search(l).group(1))
             ts = re.search(r'\btstate = (\w+)', l).group(1)
             per_tstate[ts].add(tid)
             for c in re.findall(r'\] = (\d+)', l[l.find('code_ids'):]):
@@ -214,7 +225,8 @@ def main():
             if e == 'function_begin':
                 q = QUAL.search(l)
                 if q and q.group(1).endswith('_loop'):
-                    traced[q.group(1)].add(int(PYTID.search(l).group(1)))
+                    which = TID if metric == 'sample_function_tid_mismatch' else PYTID
+                    traced[q.group(1)].add(int(which.search(l).group(1)))
         # each of the three functions runs on one thread for its whole life: it
         # must be in samples, under one id, and that id must be the one in its
         # function record

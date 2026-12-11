@@ -68,7 +68,7 @@ Control the Python domain globally and restrict which Python threads are traced:
 ```ini
 [Python.tracing]
     trace_mode = TRACING
-    Python.thread = (0-3)     # only trace Python threads 0, 1, 2, 3
+    Python.thread = (1-4)     # only trace Python threads 1, 2, 3, 4
 ```
 
 ```ini
@@ -197,22 +197,24 @@ function that makes it is selected.
 > set on a named function section — see
 > [Part 3 — Thread/Punit Filtering](#part-3--threadpunit-filtering).
 
-Intended form: trace only specific Python threads (thread IDs are assigned 0-N by
-`pysysmon_get_thread_id()`, matching the order threads first call into Python):
+Intended form: trace only specific Python threads. A thread's number is
+CPython's own id of the thread: 1 for the main thread, then 2, 3, ... in the
+order the threads are created (see
+[Python thread numbers](#31-syntax) in Part 3):
 
 ```ini
-# Trace only the main thread (thread 0) and the first worker (thread 1)
-[Python.thread(0-1)]
+# Trace only the main thread (thread 1) and the first worker (thread 2)
+[Python.thread(1-2)]
 ```
 
 ```ini
-# Trace all threads except thread 0 (main thread — often just coordination code)
-[Python.thread(1-255)]
+# Trace all threads except thread 1 (main thread — often just coordination code)
+[Python.thread(2-1023)]
 ```
 
 ```ini
 # Remove thread-specific config (threads fall back to Python.tracing)
-[REMOVE Python.thread(0-1)]
+[REMOVE Python.thread(1-2)]
 ```
 
 ### 1.5 Default Lexgion Rate Control
@@ -306,7 +308,7 @@ limiting; keep OpenMP at full tracing:
 ```ini
 [Python.tracing]
     trace_mode    = TRACING
-    Python.thread = (0)         # main thread only
+    Python.thread = (1)         # main thread only
 
 [OpenMP.tracing]
     trace_mode       = TRACING
@@ -512,9 +514,27 @@ The `: Python.thread(N-M)` part
 restricts this config entry to Python threads whose `pysysmon_get_thread_id()`
 returns a value in the range `[N, M]`.
 
-Thread IDs are assigned sequentially at first callback:
-- **Thread 0**: main Python thread (assigned before any `threading.Thread` is started)
-- **Threads 1-N**: worker threads (assigned at their first `on_py_start`)
+**Python thread numbers.** A thread's number is CPython's own id of the
+thread (the C API's `PyThreadState_GetID`). PInsight does not hand out
+numbers. It is the `python_thread_id` field of Python records and the
+`Python:N` entry of the thread's `thread_info` record.
+
+- **Thread 1**: the main Python thread.
+- **Threads 2, 3, ...**: in the order the interpreter creates them. The same
+  program gets the same numbers in every run.
+- The valid range is 1-1023. `Python.thread(0)` matches nothing: the parser
+  warns and ignores the 0 (in earlier versions the main thread was 0). A
+  thread with a number above 1023 matches no thread filter.
+- The number counts every thread the interpreter has created, also the ones
+  that have ended, so a program that starts and ends many threads reaches
+  large numbers.
+- With sampling on, PInsight's sampler thread takes one number, once, at its
+  first sample. Threads created after that are one higher than in a run
+  without sampling.
+- A thread that Python did not start and that calls into Python (a callback
+  from a C library's thread) keeps the number of its first call. Every
+  Python record also carries `tid`, the OS thread id, which identifies the
+  thread in every case.
 
 ### 3.2 Examples
 
@@ -523,21 +543,22 @@ Thread IDs are assigned sequentially at first callback:
 [Lexgion(Python).default]
     max_num_traces = 0
 
-# Trace "worker" function only on threads 1 and 2 (max 8 traces each)
-[Lexgion(Python:worker)] : Python.thread(1-2)
+# Trace "worker" function only on threads 2 and 3, the first two threads the
+# program starts (max 8 traces each)
+[Lexgion(Python:worker)] : Python.thread(2-3)
     max_num_traces = 8
 
-# Trace "main_work" function only on the main thread (thread 0)
-[Lexgion(Python:main_work)] : Python.thread(0)
+# Trace "main_work" function only on the main thread (thread 1)
+[Lexgion(Python:main_work)] : Python.thread(1)
     max_num_traces = 5
 ```
 
 ```ini
-# Trace worker on threads 3 and 4 only
+# Trace worker on threads 4 and 5 only
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.thread(3-4)
+[Lexgion(Python:worker)] : Python.thread(4-5)
     max_num_traces = 6
 ```
 
@@ -546,7 +567,7 @@ Thread IDs are assigned sequentially at first callback:
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.thread(1-4)
+[Lexgion(Python:worker)] : Python.thread(2-5)
     max_num_traces = 5
 ```
 
@@ -569,13 +590,13 @@ Named lexgion config, thread filter, rate control, and auto-trigger all compose:
 [Lexgion(Python).default]
     max_num_traces = 0      # suppress all functions by default
 
-# Worker traced only on threads 1-2, max 7 each, auto-drop after
-[Lexgion(Python:worker)] : Python.thread(1-2)
+# Worker traced only on threads 2-3, max 7 each, auto-drop after
+[Lexgion(Python:worker)] : Python.thread(2-3)
     max_num_traces   = 7
     window_end_action = Python:MONITORING
 
 # Main thread work, limit 5 traces, then INTROSPECT
-[Lexgion(Python:main_work)] : Python.thread(0)
+[Lexgion(Python:main_work)] : Python.thread(1)
     max_num_traces   = 5
     window_end_action = INTROSPECT:30:analyze.sh:TRACING
 ```

@@ -2332,13 +2332,19 @@ void test_python_config() {
       for (int k = 0; k < py->num_punits; k++)
         if (strcmp(py->punits[k].name, "thread") == 0) { tpunit = k; break; }
       if (tpunit >= 0 && pc->domain_punits[py_idx].punit[tpunit].set) {
+        /* Python thread numbers are CPython's ids: the main thread is 1 and
+         * the range is 1-1023. 0 is outside it: warned about and ignored. */
         int h0 = bitset_test(&pc->domain_punits[py_idx].punit[tpunit].punit_ids, 0);
+        int h1 =
+            bitset_test(&pc->domain_punits[py_idx].punit[tpunit].punit_ids, 1);
         int h3 = bitset_test(&pc->domain_punits[py_idx].punit[tpunit].punit_ids, 3);
         int h4 = bitset_test(&pc->domain_punits[py_idx].punit[tpunit].punit_ids, 4);
-        if (h0 && h3 && !h4)
-          printf("[PASS] PY4b: thread punit covers 0-3, excludes 4\n");
+        if (!h0 && h1 && h3 && !h4)
+          printf("[PASS] PY4b: thread punit covers 1-3, ignores 0 (out of "
+                 "range), excludes 4\n");
         else
-          printf("[FAIL] PY4b: thread bits 0=%d 3=%d 4=%d\n", h0, h3, h4);
+          printf("[FAIL] PY4b: thread bits 0=%d 1=%d 3=%d 4=%d\n", h0, h1, h3,
+                 h4);
       } else {
         printf("[FAIL] PY4c: thread punit kind not set in config\n");
       }

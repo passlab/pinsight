@@ -91,7 +91,10 @@ extern domain_trace_config_t *Python_trace_config;
  * separately.
  *
  * Punits:
- *   thread(0-255)  — sequential Python thread ID via pysysmon_get_thread_id()
+ *   thread(1-1023) — Python's own number of the thread: CPython's id of the
+ *                    thread's state (1 = the main thread, then in creation
+ *                    order), via pysysmon_get_thread_id(). A thread with a
+ *                    larger number matches no thread filter.
  *
  * Subdomains:
  *   function — Python function entry/exit
@@ -102,8 +105,8 @@ extern domain_trace_config_t *Python_trace_config;
 #define PYTHON_DOMAIN_DEFINITION                                               \
   TRACE_DOMAIN_BEGIN("Python", TRACE_EVENT_ID_NATIVE)                          \
                                                                                \
-  /* [Python.thread(0-255)] */                                                 \
-  TRACE_PUNIT("thread", 0, 255, pysysmon_get_thread_id)                        \
+  /* [Python.thread(1-1023)] */                                                \
+  TRACE_PUNIT("thread", 1, 1023, pysysmon_get_thread_id)                       \
                                                                                \
   /* PYSYSMON_SETTING_DURING_IMPORT */                                         \
   TRACE_SETTING("trace_during_import", 0)                                      \

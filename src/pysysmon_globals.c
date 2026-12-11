@@ -18,12 +18,6 @@ int Python_domain_index;
 domain_info_t *Python_domain_info;
 domain_trace_config_t *Python_trace_config;
 
-/* Sequential ID used by the punit system for config filtering, 0-based within
- * the Python domain (analogous to omp_get_thread_num()). It is the Python
- * domain's number for the thread in the thread registry: the local_id of the
- * Python slot of the thread's object. No thread-local variable. */
-_Atomic int pysysmon_thread_counter = 0;
-
 /* Mode/event-switch changes -> sys.monitoring event mask.
  * libpinsight.so cannot call into Python, so the extension registers a hook
  * (set in activate(), cleared in deactivate()). The control thread calls
@@ -37,16 +31,13 @@ void pinsight_control_python_apply_mode(void) {
     hook();
 }
 
+/* The Python number of the calling thread, for the punit system
+ * ([...] : Python.thread(N)); -1 for a thread Python has not used. The
+ * number is CPython's id of the thread's state (PyThreadState_GetID, 1 for
+ * the main thread), stored by the Python domain when it binds the thread
+ * (pysysmon_callback.c). This file is part of libpinsight.so, which cannot
+ * call into Python: it only reads the number from the thread's object. */
 int pysysmon_get_thread_id(void) {
   pinsight_thread_t *t = pinsight_thread_self();
-  long id = t->domain[Python_domain_index].local_id;
-  if (__builtin_expect(id < 0, 0)) {
-    /* the thread's first request: take the next number. A thread that the
-     * Python domain bound without a number (when it made the thread's
-     * Python state) gets the number set; both write the thread record. */
-    id = __atomic_fetch_add(&pysysmon_thread_counter, 1, __ATOMIC_RELAXED);
-    if (!pinsight_thread_bind(t, Python_domain_index, id))
-      pinsight_thread_set_local_id(t, Python_domain_index, id);
-  }
-  return (int)id;
+  return (int)t->domain[Python_domain_index].local_id;
 }

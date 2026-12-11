@@ -26,6 +26,11 @@
 #       the right thread table
 #   T12 the domains of a thread in its record (Python, OpenMP, MPI, CUDA)
 #
+# Python's own thread number, python_thread_id (design:
+# thread_management_step3_design.md):
+#   T13 CPython's thread ids do not depend on PInsight's sampler
+#   T14 a native thread that calls into Python keeps one number
+#
 # A check marked XFAIL is a known failure of the code as it is today
 # (design: pinsight-eval/docs/design/thread_management_design.md). It does not
 # fail the script. When such a check starts to pass the script reports XPASS
@@ -48,7 +53,7 @@ BT=$(command -v babeltrace2 || command -v babeltrace)
 LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 S=thrid
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12}
+CASES=${*:-T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12 T13 T14}
 PASS=0; FAIL=0; XFAIL=0; XPASS=0; SKIP=0
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -93,8 +98,8 @@ T1)
   ok "OpenMP records: OS threads without one number" "$(st threads_not_one_number openmp)" 0
   ok "OpenMP records: numbers shared by two OS threads" "$(st numbers_shared openmp)" 0
   ok "OpenMP records: tid is not the OS thread id" "$(st tid_not_vtid openmp)" 0
-  xfail "Python and OpenMP records: OS threads without one number" "$(st threads_not_one_number python openmp)" 0 \
-    "Python records carry no tid (plan step 3)"
+  ok "Python and OpenMP records: OS threads without one number" "$(st threads_not_one_number python openmp)" 0
+  ok "Python records: tid is not the OS thread id" "$(st tid_not_vtid python)" 0
   ;;
 T2)
   echo "== T2: OpenMP first, then CUDA on the same threads =="
@@ -132,6 +137,9 @@ T4)
   session $PY; pyrun "$HERE/py_threads.py" 1.5; finish
   ok "tracing and sampling: thread states without one valid id" "$(st sample_ids_per_tstate_bad)" 0
   ok "tracing and sampling: functions whose sample and record thread ids differ" "$(st sample_function_id_mismatch)" 0
+  ok "tracing and sampling: functions whose sample and record tid differ" "$(st sample_function_tid_mismatch)" 0
+  ok "function records: tid is not the OS thread id" "$(st tid_not_vtid python)" 0
+  ok "python_thread_id of the main thread's function" "$(st python_ids fm_loop)" 1
   ;;
 T5)
   echo "== T5: plain OpenMP program =="
@@ -262,8 +270,8 @@ T7)
   ok "function_end == function_begin" "$(st count python function_end)" "$(st count python function_begin)"
   ok "$DOMS records: OS threads without one number" "$(st threads_not_one_number $DOMS)" 0
   ok "$DOMS records: tid is not the OS thread id" "$(st tid_not_vtid $DOMS)" 0
-  xfail "all domains: OS threads without one number" "$(st threads_not_one_number python $DOMS)" 0 \
-    "Python records carry no tid (plan step 3)"
+  ok "all domains: OS threads without one number" "$(st threads_not_one_number python $DOMS)" 0
+  ok "Python records: tid is not the OS thread id" "$(st tid_not_vtid python)" 0
   ok "MPI begin/end difference" "$(st begin_end_diff mpi)" 0
   ;;
 T8)
@@ -345,7 +353,7 @@ T12)
     session $PY $OMP $THR $MAN; pyrun "$HERE/py_omp.py" "$W/libompwork.so"; finish
     ok "Python + OpenMP: program output" "$(grep -x '[0-9]*' "$W/out" | head -1)" 4995000
     ok "Python + OpenMP: threads named by both, each with a number" "$(st ti_threads_with numbered Python OpenMP)" 2
-    ok "Python + OpenMP: Python numbers" "$(st ti_numbers Python)" "0,1"
+    ok "Python + OpenMP: Python numbers" "$(st ti_numbers Python)" "1,2"
     ok "Python + OpenMP: OpenMP threads without a thread record that names OpenMP" "$(st ti_threads_without openmp OpenMP)" 0
   else skip "Python + OpenMP: no Python support next to $PINSIGHT_LIB"; fi
   if have_mpi; then
@@ -365,6 +373,44 @@ T12)
     ok "OpenMP + CUDA: threads named by both" "$(st ti_threads_with OpenMP CUDA)" 2
     ok "OpenMP + CUDA: CUDA threads without a thread record that names CUDA" "$(st ti_threads_without cuda CUDA)" 0
   else skip "OpenMP + CUDA: no GPU or no CUDA headers"; fi
+  ;;
+T13)
+  echo "== T13: Python thread ids do not depend on the sampler =="
+  if ! have_python; then skip "no Python support next to $PINSIGHT_LIB"; continue; fi
+  # py_ids.py starts two threads, sleeps 1 s, and starts a third. Without the
+  # sampler the third is CPython's thread 4. A sampler that made a thread
+  # state at every tick would push it past 100; the sampler thread's one
+  # thread state may take one id.
+  cfg '[Python.tracing]' '    trace_mode = TRACING'
+  session $PY $THR; pyrun "$HERE/py_ids.py" 1.0; RC=$?; finish
+  ok "no sampling: exit status" "$RC" 0
+  ok "no sampling: python_thread_id of the late thread" "$(st python_ids late)" 4
+  cfg '[Python.tracing]' '    trace_mode = TRACING' '[Python.sampling]' '    interval_us = 10000'
+  session $PY $THR; pyrun "$HERE/py_ids.py" 1.0; RC=$?; finish
+  ok "sampling every 10 ms: exit status" "$RC" 0
+  ok "sampling every 10 ms: samples recorded (1 = yes)" "$([ "$(st sample_count)" -gt 50 ] && echo 1 || echo 0)" 1
+  ok "sampling every 10 ms: python_thread_id of the late thread is 4 or 5 (1 = yes)" \
+     "$(n=$(st python_ids late); [ "$n" = 4 ] || [ "$n" = 5 ] && echo 1 || echo 0)" 1
+  ok "sampling every 10 ms: python_thread_id of the main thread" "$(st python_ids first)" 1
+  ok "sampling every 10 ms: messages from CPython at exit" "$(grep -c -i 'fatal\|Traceback\|Exception ignored' "$W/err")" 0
+  ;;
+T14)
+  echo "== T14: a native thread that calls into Python =="
+  if ! have_python; then skip "no Python support next to $PINSIGHT_LIB"; continue; fi
+  $CLANG -g -O1 -shared -fPIC -o "$W/libnativecb.so" "$HERE/native_cb.c" -lpthread || { ok "compile" failed ok; continue; }
+  # One native thread calls a Python function three times. CPython gives it
+  # a new thread state, with a new id, at each call; PInsight keeps one
+  # number for the OS thread, the id of its first call.
+  cfg '[Python.tracing]' '    trace_mode = TRACING'
+  session $PY $THR; pyrun "$HERE/py_native_cb.py" "$W/libnativecb.so"; RC=$?; finish
+  ok "exit status" "$RC" 0
+  ok "CPython's ids in the three calls are different (program output)" "$(grep '^callback ' "$W/out" | awk '{print $NF}' | sort -u | wc -l)" 3
+  ok "function records of the callback" "$(st count python function_begin 'qualname = "from_native"')" 3
+  ok "OS threads that ran the callback" "$(st python_ids_per_thread from_native | tr ',' '\n' | wc -l)" 1
+  ok "python_thread_id values of that thread's records" "$(st python_ids_per_thread from_native)" 1
+  ok "... and it is CPython's id of the first call" "$(st python_ids from_native)" "$(grep '^callback ' "$W/out" | head -1 | awk '{print $NF}')"
+  ok "Python records: tid is not the OS thread id" "$(st tid_not_vtid python)" 0
+  ok "bind records of the native thread (one Python number)" "$(grep "$THR:thread_info:" "$W/t.txt" | grep 'reason = "bind"' | grep -c "tid = $(grep '^callback ' "$W/out" | head -1 | awk '{print $2}'),")" 1
   ;;
 *) echo "unknown case $c"; FAIL=$((FAIL+1));;
 esac; done

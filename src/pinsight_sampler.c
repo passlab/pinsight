@@ -134,6 +134,21 @@ static void *sampler_thread_fn(void *arg) {
 
   pthread_mutex_lock(&sd->mtx);
   while (!sd->stop) {
+    /* 0. a probe that is being unregistered: call its fini on this thread
+     * (the mutex is released around the call, as for the probe itself) */
+    for (int i = 0; i < sd->num_probes; i++) {
+      pinsight_probe_t *p = sd->probes[i];
+      if (!p->fini_pending)
+        continue;
+      p->in_call = 1;
+      pthread_mutex_unlock(&sd->mtx);
+      p->fini(p->arg);
+      pthread_mutex_lock(&sd->mtx);
+      p->fini_pending = 0;
+      p->in_call = 0;
+      pthread_cond_broadcast(&sd->cv); /* unregister is waiting */
+    }
+
     /* 1. earliest deadline among enabled probes */
     struct timespec now;
     ts_now(&now);
@@ -171,7 +186,7 @@ static void *sampler_thread_fn(void *arg) {
     ts_now(&now);
     for (int i = 0; i < sd->num_probes; i++) {
       pinsight_probe_t *p = sd->probes[i];
-      if (!probe_enabled(p) || !p->deadline_armed)
+      if (p->fini_pending || !probe_enabled(p) || !p->deadline_armed)
         continue;
       if (ts_diff_ns(&p->next_deadline, &now) > 0)
         continue; /* not due yet */
@@ -271,6 +286,7 @@ int pinsight_probe_register(pinsight_probe_t *p) {
   p->sched = NULL;
   p->deadline_armed = 0;
   p->in_call = 0;
+  p->fini_pending = 0;
   p->fraction_excluded = 0;
   p->fraction_drawn = 0;
   p->warned_latched = 0;
@@ -347,6 +363,13 @@ void pinsight_probe_unregister(pinsight_probe_t *p) {
   /* wait out an in-flight callback of this probe */
   while (p->in_call)
     pthread_cond_wait(&sd->cv, &sd->mtx);
+  /* what the probe holds on its thread is given back on that thread */
+  if (p->fini != NULL && p->ticks > 0 && sd->created) {
+    p->fini_pending = 1;
+    pthread_cond_broadcast(&sd->cv);
+    while (p->fini_pending)
+      pthread_cond_wait(&sd->cv, &sd->mtx);
+  }
   for (int i = 0; i < sd->num_probes; i++) {
     if (sd->probes[i] == p) {
       sd->probes[i] = sd->probes[sd->num_probes - 1];

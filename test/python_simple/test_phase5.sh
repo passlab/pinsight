@@ -5,9 +5,10 @@
 # config entries restrict tracing to the specified thread IDs, that non-matching
 # threads are suppressed, and that function_begin/end counts are paired.
 #
-# Thread-ID semantics (pysysmon_get_thread_id):
-#   Thread 0 = main Python thread (assigned before worker threads start)
-#   Threads 1-NWORKERS = worker threads (assigned at first on_py_start)
+# Thread-ID semantics: a thread's number is CPython's own id of the thread
+# (PyThreadState_GetID), in the order the interpreter creates the threads:
+#   Thread 1 = main Python thread
+#   Threads 2-(NWORKERS+1) = worker threads, in the order they are started
 #
 # The Python domain starts in STANDBY mode inside libpinsight.so so that stdlib
 # imports do not consume per-thread lexgion cache slots.  The launcher calls
@@ -105,22 +106,22 @@ cd "$SCRIPT_DIR"
 
 # ═══════════════════════════════════════════════════════════════════════════
 echo ""
-echo "===== Phase 5.1: Thread filter — only threads 1-2 trace worker ====="
+echo "===== Phase 5.1: Thread filter — only threads 2-3 trace worker ====="
 echo ""
 # ═══════════════════════════════════════════════════════════════════════════
-# 4 worker threads (IDs 1-4).  Filter to threads 1 and 2, max=8 each.
-# Expected worker traces: 8 (thread 1) + 8 (thread 2) = 16.
+# 4 worker threads (IDs 2-5).  Filter to threads 2 and 3, max=8 each.
+# Expected worker traces: 8 (thread 2) + 8 (thread 3) = 16.
 # Threads 3 and 4 are excluded by the punit filter.
-# main_work (thread 0) has its own named config with thread 0 filter (max=5).
+# main_work (thread 1) has its own named config with thread 1 filter (max=5).
 
 cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.thread(1-2)
+[Lexgion(Python:worker)] : Python.thread(2-3)
     max_num_traces = 8
 
-[Lexgion(Python:main_work)] : Python.thread(0)
+[Lexgion(Python:main_work)] : Python.thread(1)
     max_num_traces = 5
 EOF
 
@@ -130,32 +131,32 @@ PINSIGHT_CONFIG_FILE=/tmp/pinsight_trace_config.txt \
 session_stop
 WORKER=$(count_begin "worker")
 MAINWORK=$(count_begin "main_work")
-THREAD1=$(count_begin_thread "worker" 1)
-THREAD2=$(count_begin_thread "worker" 2)
-THREAD3=$(count_begin_thread "worker" 3)
-THREAD4=$(count_begin_thread "worker" 4)
+THREAD1=$(count_begin_thread "worker" 2)
+THREAD2=$(count_begin_thread "worker" 3)
+THREAD3=$(count_begin_thread "worker" 4)
+THREAD4=$(count_begin_thread "worker" 5)
 session_destroy
 
-check "5.1a worker total traces (threads 1-2, max=8 each → 16)" "$WORKER" 16 eq
-check "5.1b thread 1 traced (max=8)" "$THREAD1" 8 eq
-check "5.1c thread 2 traced (max=8)" "$THREAD2" 8 eq
-check "5.1d thread 3 suppressed (punit filter)" "$THREAD3" 0 eq
-check "5.1e thread 4 suppressed (punit filter)" "$THREAD4" 0 eq
-check "5.1f main_work traced on thread 0 (max=5)" "$MAINWORK" 5 eq
+check "5.1a worker total traces (threads 2-3, max=8 each → 16)" "$WORKER" 16 eq
+check "5.1b thread 2 traced (max=8)" "$THREAD1" 8 eq
+check "5.1c thread 3 traced (max=8)" "$THREAD2" 8 eq
+check "5.1d thread 4 suppressed (punit filter)" "$THREAD3" 0 eq
+check "5.1e thread 5 suppressed (punit filter)" "$THREAD4" 0 eq
+check "5.1f main_work traced on thread 1 (max=5)" "$MAINWORK" 5 eq
 
 # ═══════════════════════════════════════════════════════════════════════════
 echo ""
-echo "===== Phase 5.2: Thread filter — threads 3-4 only ====="
+echo "===== Phase 5.2: Thread filter — threads 4-5 only ====="
 echo ""
 # ═══════════════════════════════════════════════════════════════════════════
-# Filter worker to threads 3-4.  max=6 per thread → 12 total.
+# Filter worker to threads 4-5.  max=6 per thread → 12 total.
 # Threads 1-2 are excluded.
 
 cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.thread(3-4)
+[Lexgion(Python:worker)] : Python.thread(4-5)
     max_num_traces = 6
 EOF
 
@@ -164,17 +165,17 @@ PINSIGHT_CONFIG_FILE=/tmp/pinsight_trace_config.txt \
     run_cmd "$SCRIPT_DIR/test_thread_filter.py" $N $NWORKERS
 session_stop
 WORKER=$(count_begin "worker")
-THREAD1=$(count_begin_thread "worker" 1)
-THREAD2=$(count_begin_thread "worker" 2)
-THREAD3=$(count_begin_thread "worker" 3)
-THREAD4=$(count_begin_thread "worker" 4)
+THREAD1=$(count_begin_thread "worker" 2)
+THREAD2=$(count_begin_thread "worker" 3)
+THREAD3=$(count_begin_thread "worker" 4)
+THREAD4=$(count_begin_thread "worker" 5)
 session_destroy
 
-check "5.2a worker total traces (threads 3-4, max=6 each → 12)" "$WORKER" 12 eq
-check "5.2b thread 1 suppressed" "$THREAD1" 0 eq
-check "5.2c thread 2 suppressed" "$THREAD2" 0 eq
-check "5.2d thread 3 traced (max=6)" "$THREAD3" 6 eq
-check "5.2e thread 4 traced (max=6)" "$THREAD4" 6 eq
+check "5.2a worker total traces (threads 4-5, max=6 each → 12)" "$WORKER" 12 eq
+check "5.2b thread 2 suppressed" "$THREAD1" 0 eq
+check "5.2c thread 3 suppressed" "$THREAD2" 0 eq
+check "5.2d thread 4 traced (max=6)" "$THREAD3" 6 eq
+check "5.2e thread 5 traced (max=6)" "$THREAD4" 6 eq
 
 # ═══════════════════════════════════════════════════════════════════════════
 echo ""
@@ -187,7 +188,7 @@ cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.thread(1-2)
+[Lexgion(Python:worker)] : Python.thread(2-3)
     max_num_traces = 9
 EOF
 
@@ -207,18 +208,18 @@ echo ""
 echo "===== Phase 5.4: Domain default fallback alongside thread filter ====="
 echo ""
 # ═══════════════════════════════════════════════════════════════════════════
-# worker on threads 1-2: named + thread filter (max=7 each → 14 total).
-# main_work on thread 0: named config, thread filter to thread 0 (max=5).
-# Lexgion.default max=0 → worker on threads 3-4 suppressed.
+# worker on threads 2-3: named + thread filter (max=7 each → 14 total).
+# main_work on thread 1: named config, thread filter to thread 1 (max=5).
+# Lexgion.default max=0 → worker on threads 4-5 suppressed.
 
 cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.thread(1-2)
+[Lexgion(Python:worker)] : Python.thread(2-3)
     max_num_traces = 7
 
-[Lexgion(Python:main_work)] : Python.thread(0)
+[Lexgion(Python:main_work)] : Python.thread(1)
     max_num_traces = 5
 EOF
 
@@ -230,22 +231,22 @@ WORKER=$(count_begin "worker")
 MAINWORK=$(count_begin "main_work")
 session_destroy
 
-check "5.4a worker named+thread filter (max=7 each, threads 1-2 → total 14)" "$WORKER" 14 eq
-check "5.4b main_work thread-filtered to thread 0 (max=5)" "$MAINWORK" 5 eq
+check "5.4a worker named+thread filter (max=7 each, threads 2-3 → total 14)" "$WORKER" 14 eq
+check "5.4b main_work thread-filtered to thread 1 (max=5)" "$MAINWORK" 5 eq
 
 # ═══════════════════════════════════════════════════════════════════════════
 echo ""
 echo "===== Phase 5.5: All workers traced when thread range covers all ====="
 echo ""
 # ═══════════════════════════════════════════════════════════════════════════
-# Thread filter Python.thread(1-4) covers all 4 worker threads.
+# Thread filter Python.thread(2-5) covers all 4 worker threads.
 # max=5 → each worker thread traces 5 → total 20.
 
 cat > /tmp/pinsight_trace_config.txt <<'EOF'
 [Lexgion(Python).default]
     max_num_traces = 0
 
-[Lexgion(Python:worker)] : Python.thread(1-4)
+[Lexgion(Python:worker)] : Python.thread(2-5)
     max_num_traces = 5
 EOF
 
@@ -256,7 +257,7 @@ session_stop
 WORKER=$(count_begin "worker")
 session_destroy
 
-check "5.5 worker all 4 threads (1-4), max=5 each → total 20" "$WORKER" 20 eq
+check "5.5 worker all 4 threads (2-5), max=5 each → total 20" "$WORKER" 20 eq
 
 # ── Cleanup ──────────────────────────────────────────────────────────────
 rm -f /tmp/pinsight_trace_config.txt

@@ -39,6 +39,11 @@ typedef struct pinsight_probe {
   const char *name;   /* "python_stack", later "gpu_counters", ... */
   void (*probe)(void *arg); /* collect + emit one tick (pulled execution) */
   void *arg;
+  void (*fini)(void *arg); /* optional (NULL: none). Called once, on the
+     thread that ran the probe, when the probe is unregistered and has run
+     at least one tick: for what the probe holds on that thread and must
+     give back there (the Python stack probe: its thread state). The caller
+     of pinsight_probe_unregister waits for it. */
   domain_trace_mode_t infra_min_trace_mode; /* INFRASTRUCTURE dependency,
       NOT a policy coupling: sampling's only switch is interval_us (the
       two-instrument rule — tracing never gates sampling). This field says
@@ -61,6 +66,7 @@ typedef struct pinsight_probe {
   struct timespec next_deadline; /* CLOCK_MONOTONIC; zero = not yet armed */
   int deadline_armed;
   int in_call;            /* probe callback currently executing */
+  int fini_pending;       /* unregister asked the thread to call fini */
   int fraction_excluded;  /* lost the process_fraction draw (latched) */
   int fraction_drawn;
   int latched_own;        /* sampler_thread value latched at registration */

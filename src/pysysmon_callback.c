@@ -32,10 +32,7 @@
 #include "trace_config.h"
 #include "trace_domain_Python.h"
 
-/* pysysmon_sampler.c (S1): thread registration table + probe lifecycle */
-extern void pysysmon_sampler_register_thread(PyThreadState *ts, int py_tid,
-                                             int gtid);
-extern int pysysmon_sampler_adopt_thread_id(PyThreadState *ts);
+/* pysysmon_sampler.c (S1): probe lifecycle */
 extern int pysysmon_sampler_start(void);
 extern void pysysmon_sampler_stop(void);
 
@@ -56,23 +53,27 @@ extern void pysysmon_sampler_stop(void);
  * plain load, and passes both on. The Python domain has no thread-local
  * variable of its own.
  *
- * thread_id is the python_thread_id field of every Python trace record and
- * the value the punit system filters on (Python.thread = (...)): a sequential
- * number (0, 1, 2...) from one atomic counter (pysysmon_thread_counter in
- * pysysmon_globals.c), analogous to omp_get_thread_num() / cudaGetDevice().
- * It is the Python domain's number for the thread in PInsight's thread
- * registry (the slot's local_id), and this is a copy of it. The thread's
- * identity is the OS thread id (pinsight_thread_t.tid), which is also what
- * the sampler's thread table is given.
+ * thread_id is the python_thread_id field of the function and C-call records
+ * and the value the punit system filters on (Python.thread = (...)). It is
+ * Python's own number for the thread: CPython's id of the thread's state
+ * (PyThreadState_GetID: 1 for the main thread, then 2, 3, ... in the order
+ * the interpreter creates thread states), read once, when this object is
+ * created. PInsight hands out no Python thread numbers. It is the Python
+ * domain's number for the thread in PInsight's thread registry (the slot's
+ * local_id, written in the thread_info record), and this is a copy of it.
+ * The thread's identity is the OS thread id (pinsight_thread_t.tid), which
+ * every Python record carries.
  *
- * The object exists from the first callback, because the import and
- * overflow counts below are kept before the mode check. The number is taken
- * later, on the thread's first callback that passes the mode check
- * (pysysmon_ensure_thread_init), as it always was.
+ * A thread started by Python has one thread state for its whole life, so its
+ * number is CPython's id of the thread and equals the python_thread_id of
+ * its stack samples. A native thread that calls into Python (a ctypes
+ * callback from a C library's thread) gets a new thread state, with a new
+ * id, at each call; such a thread keeps the number of its first call here,
+ * one number per OS thread, while its samples carry the current id.
  * ================================================================ */
 #define PYSYSMON_OVERFLOW_LEVELS 1024 /* covers the default recursion limit */
 typedef struct pinsight_python_thread {
-  int thread_id;           /* python_thread_id; -1 until the thread has it */
+  int thread_id;           /* python_thread_id (see above) */
   int during_import_depth; /* see "The trace_during_import setting" */
   int internal_depth;      /* nesting of the launcher's own functions */
   int overflow_depth;      /* see "Call chains deeper than the lexgion stack" */
@@ -100,11 +101,13 @@ pysysmon_thread_create(pinsight_thread_t *t) {
               t->tid);
     p = &pysysmon_out_of_memory_thread;
   } else {
-    p->thread_id = -1;
+    /* Created in a callback, so the thread holds the GIL and has a thread
+     * state: CPython's id of it is the thread's Python number. */
+    p->thread_id = (int)PyThreadState_GetID(PyThreadState_Get());
   }
-  /* Bound from here on, so that the exit hook frees the state; the Python
-   * number of the thread (the slot's local_id) is set when it is taken. */
-  pinsight_thread_bind(t, Python_domain_index, -1);
+  /* Bound from here on, with its number, so that the exit hook frees the
+   * state. */
+  pinsight_thread_bind(t, Python_domain_index, p->thread_id);
   t->domain[Python_domain_index].data = p;
   return p;
 }
@@ -125,24 +128,6 @@ static void pysysmon_thread_exit(pinsight_thread_t *t) {
       (pinsight_python_thread_t *)t->domain[Python_domain_index].data;
   if (p != NULL && p != &pysysmon_out_of_memory_thread)
     free(p);
-}
-
-static inline void pysysmon_ensure_thread_init(pinsight_thread_t *t,
-                                               pinsight_python_thread_t *p) {
-  if (__builtin_expect(p->thread_id < 0, 0)) {
-    /* If the stack sampler saw this thread first it already gave it an id:
-     * take that one, so samples and trace records agree. */
-    int adopted = pysysmon_sampler_adopt_thread_id(PyThreadState_Get());
-    if (adopted >= 0 && t->domain[Python_domain_index].local_id < 0)
-      pinsight_thread_set_local_id(t, Python_domain_index, adopted);
-    /* The only atomic step: take the next domain-specific ID, unless the
-     * thread has one (idempotent per thread; kept in the slot's local_id). */
-    int py_tid = pysysmon_get_thread_id();
-    /* D3: register (tstate -> ids) so the sampler probe can label this
-     * thread's stack samples (callback context: GIL held). */
-    pysysmon_sampler_register_thread(PyThreadState_Get(), py_tid, t->tid);
-    p->thread_id = py_tid;
-  }
 }
 
 /* ================================================================
@@ -470,9 +455,6 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
   /* 3. Fast-path domain mode check (~2ns volatile read) */
   if (!DOMAIN_TRACE_ACTIVE(Python_trace_config->mode)) Py_RETURN_NONE;
 
-  /* 4. Thread init (once per thread) */
-  pysysmon_ensure_thread_init(t, p);
-
   PyObject *code = args[0];
   const void *codeptr = (const void *)code; /* lexgion identity = PyCodeObject* */
 
@@ -554,7 +536,7 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
     extract_code_info(code, &info);
     unsigned long code_id = (unsigned long)code;
 
-    lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_begin,
+    lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_begin, t,
                          info.qualname, info.filename, info.lineno, code_id,
                          p->thread_id, kind);
   }
@@ -619,7 +601,7 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
       if (PYSYSMON_TP_ENABLED(function_end)) {
         CodeInfo info;
         extract_code_info(code, &info);
-        lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
+        lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end, t,
                              info.qualname, info.filename, info.lineno,
                              (unsigned long)code, p->thread_id, kind);
       }
@@ -657,7 +639,7 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
       extract_code_info(code, &info);
       unsigned long code_id = (unsigned long)code;
 
-      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end,
+      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, function_end, t,
                            info.qualname, info.filename, info.lineno, code_id,
                            p->thread_id, kind);
     }
@@ -730,7 +712,7 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
       PyObject *nameobj = NULL;
       const char *callee_name = extract_callable_name(callable, &nameobj);
 
-      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_begin,
+      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_begin, t,
                            info.qualname, callee_name, info.filename,
                            info.lineno, code_id, p->thread_id);
 
@@ -784,7 +766,7 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
       PyObject *nameobj = NULL;
       const char *callee_name = extract_callable_name(callable, &nameobj);
 
-      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_end,
+      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_end, t,
                            info.qualname, callee_name, info.filename,
                            info.lineno, code_id, p->thread_id, kind);
 
@@ -865,10 +847,6 @@ static PyObject *start_sampler(PyObject *self, PyObject *args) {
   /* Registers the Python stack probe with the framework (bookkeeping only;
    * a thread spawns lazily when interval_us > 0 — possibly later, via
    * SIGUSR1/window reload). Idempotent. */
-  /* The calling thread is the main Python thread: give it its id (0) now,
-   * before the probe can see any other thread. */
-  pinsight_thread_t *t = pinsight_thread_self();
-  pysysmon_ensure_thread_init(t, pysysmon_thread(t));
   if (pysysmon_sampler_start() != 0) {
     PyErr_SetString(PyExc_RuntimeError, "PInsight sampler start failed");
     return NULL;
