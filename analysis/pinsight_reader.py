@@ -18,6 +18,11 @@ _ts_re  = re.compile(r'^\[(\d\d):(\d\d):(\d\d)\.(\d{9})\]')
 # The old pattern (\S+?)_pinsight_lttng_ust silently dropped those two.
 _ev_re  = re.compile(r'(\S+?)_lttng_ust:(\w+):')
 _host_re= re.compile(r'hostname = "([^"]*)"')
+# The records of events carry no hostname field (since 2026-12-10; the
+# manifest, enter/exit and energy records do, with the pid). The host of an
+# event is the host of its trace: babeltrace prints the trace's host name
+# after the time and the delta on every line.
+_tracehost_re = re.compile(r'^\[[^\]]*\] \([^)]*\) (\S+) \S+:\w+: ')
 # generic "key = value" fields; values may be numbers, hex, quoted strings, or
 # enum-like ( "label" : container = N ) blobs -- keep the raw string, callers
 # int()/strip as needed.
@@ -56,7 +61,7 @@ def _events_one(trace_dirs, babeltrace="babeltrace2"):
             if not tm: continue
             em = _ev_re.search(line)
             if not em: continue
-            hm = _host_re.search(line)
+            hm = _host_re.search(line) or _tracehost_re.match(line)
             prov = em.group(1)
             if prov.endswith("_pinsight"):
                 prov = prov[:-9]   # pmpi_pinsight -> pmpi (etc.)

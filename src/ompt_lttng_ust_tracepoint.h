@@ -15,10 +15,7 @@ extern "C" {
 
 #ifndef _OMPT_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #define _OMPT_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
-#ifdef PINSIGHT_MPI
-extern int mpirank ;
 #include <common_tp_fields_global_lttng_ust_tracepoint.h>
-#endif
 #ifdef PINSIGHT_BACKTRACE
 #include <backtrace.h>
 #else
@@ -45,17 +42,10 @@ struct pinsight_openmp_thread;
     lttng_ust_field_integer(int, omp_thread_num, s->pub.thread_num) \
     lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(s->parallel_codeptr)) \
     lttng_ust_field_integer(unsigned int, parallel_record_id, s->parallel_record_id)
-#if defined(PINSIGHT_MPI)
 #define COMMON_LTTNG_UST_TP_FIELDS_OMPT \
-    COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \
-	LTTNG_UST_TP_FIELDS_BACKTRACE \
-    lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
-    COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD
-#else
-#define COMMON_LTTNG_UST_TP_FIELDS_OMPT \
+    COMMON_LTTNG_UST_TP_FIELDS_PROCESS \
 	LTTNG_UST_TP_FIELDS_BACKTRACE \
     COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD
-#endif
 // For future tasking extension of OpenMP
 //    lttng_ust_field_integer_hex(long int, task_codeptr, s->task_codeptr) \
 //    lttng_ust_field_integer(unsigned int, task_record_id, s->task_record_id)

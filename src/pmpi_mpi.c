@@ -27,7 +27,9 @@
 #endif /* __cplusplus */
 #endif /* _EXTERN_C_ */
 
-int mpirank = 0;
+int mpirank = -1; /* -1 until it is known: a guess from the launcher's
+                   * environment at startup (enter_exit.c), the rank in
+                   * MPI_COMM_WORLD after MPI_Init */
 __thread void *mpi_codeptr = NULL;
 int MPI_domain_index;
 domain_info_t *MPI_domain_info;

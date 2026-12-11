@@ -16,24 +16,17 @@
 #ifndef _ENTER_EXIT_LTTNG_UST_TRACEPOINT_H_ONCE_
 #define _ENTER_EXIT_LTTNG_UST_TRACEPOINT_H_ONCE_
 #include "common_tp_fields_global_lttng_ust_tracepoint.h"
+/* Written once per process: host name and pid, then mpirank (build with MPI)
+ * and tid as in the records of events. No omp_thread_num (2026-12-10): it is
+ * in the records of OpenMP, and of MPI, CUDA and HIP calls. */
 #if defined(PINSIGHT_MPI)
-extern int mpirank;
 #define COMMON_LTTNG_UST_TP_FIELDS_MPI \
-    lttng_ust_field_integer(unsigned int, mpirank, mpirank)
+    lttng_ust_field_integer(int, mpirank, mpirank)
 #else
 #define COMMON_LTTNG_UST_TP_FIELDS_MPI
 #endif
-
-#if defined(PINSIGHT_OPENMP)
-#include "pinsight.h" /* pinsight_thread: the thread's object. The records
-                       * carry its tid, and its OpenMP numbers, which are
-                       * -1 on a thread that OpenMP has not used */
-#define COMMON_LTTNG_UST_TP_FIELDS_OMP \
-    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
-    lttng_ust_field_integer(int, omp_thread_num, pinsight_openmp_public(pinsight_thread)->thread_num)
-#else
-#define COMMON_LTTNG_UST_TP_FIELDS_OMP
-#endif
+#define COMMON_LTTNG_UST_TP_FIELDS_TID \
+    COMMON_LTTNG_UST_TP_FIELDS_THREAD
 
 #endif
 
@@ -45,7 +38,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
         LTTNG_UST_TP_FIELDS(
             COMMON_LTTNG_UST_TP_FIELDS_GLOBAL
             COMMON_LTTNG_UST_TP_FIELDS_MPI
-            COMMON_LTTNG_UST_TP_FIELDS_OMP
+            COMMON_LTTNG_UST_TP_FIELDS_TID
         )
 )
 
@@ -57,7 +50,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
         LTTNG_UST_TP_FIELDS(
             COMMON_LTTNG_UST_TP_FIELDS_GLOBAL
             COMMON_LTTNG_UST_TP_FIELDS_MPI
-            COMMON_LTTNG_UST_TP_FIELDS_OMP
+            COMMON_LTTNG_UST_TP_FIELDS_TID
         )
 )
 

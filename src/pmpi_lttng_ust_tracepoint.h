@@ -32,14 +32,7 @@ extern "C" {
  */
 #ifndef _PMPI_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #define _PMPI_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
-extern int mpirank;
 extern __thread void * mpi_codeptr;
-#ifdef PINSIGHT_OPENMP
-#include "pinsight.h" /* pinsight_thread: the thread's object. The records
-                       * carry its tid, and its OpenMP numbers, which are
-                       * -1 on a thread that OpenMP has not used */
-#else
-#endif
 #include <common_tp_fields_global_lttng_ust_tracepoint.h>
 #ifdef PINSIGHT_BACKTRACE
 #include <backtrace.h>
@@ -48,22 +41,14 @@ extern __thread void * mpi_codeptr;
 #endif
 #endif
 
-//COMMON_LTTNG_UST_TP_FIELDS_PMPI includes mpirank global variable, and codeptr passed by all the tracepoint call.
-// These fields will be added to all the trace records
-#ifdef PINSIGHT_OPENMP
+/* The fields of every MPI record: pid, mpirank and tid as in every domain
+ * (common_tp_fields_global_lttng_ust_tracepoint.h), omp_thread_num in a build
+ * with OpenMP, and the address the MPI call returns to. */
 #define COMMON_LTTNG_UST_TP_FIELDS_PMPI \
-    COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \
-    lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
-    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
-    lttng_ust_field_integer(int, omp_team_num, pinsight_openmp_public(pinsight_thread)->team_num) \
-    lttng_ust_field_integer(int, omp_thread_num, pinsight_openmp_public(pinsight_thread)->thread_num) \
+    COMMON_LTTNG_UST_TP_FIELDS_PROCESS \
+    COMMON_LTTNG_UST_TP_FIELDS_THREAD \
+    COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM \
     lttng_ust_field_integer_hex(unsigned long int, mpi_codeptr, mpi_codeptr)
-#else
-#define COMMON_LTTNG_UST_TP_FIELDS_PMPI \
-    COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \
-    lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
-    lttng_ust_field_integer_hex(unsigned long int, mpi_codeptr, mpi_codeptr)
-#endif
 
 /* int MPI_Init(int *argc, char ***argv) */
 LTTNG_UST_TRACEPOINT_EVENT(

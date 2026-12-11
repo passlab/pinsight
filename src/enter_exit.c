@@ -44,13 +44,13 @@ extern void LTTNG_ROCTRACER_Fini(void);
 #ifdef PINSIGHT_MPI
 /* enter_pinsight fires before MPI_Init, so the authoritative PMPI_Comm_rank()
  * capture in pmpi_mpi.c's MPI_Init/MPI_Init_thread wrapper hasn't run yet and
- * mpirank is still at its zero-initialized default — every rank's
- * enter_pinsight event would otherwise show mpirank=0 regardless of its real
+ * mpirank is still at its initial value, -1 (not known) — every rank's
+ * enter_pinsight event would otherwise show that regardless of its real
  * rank (verified 2026-07-17 on a real multi-node run). Take a best-effort
  * early guess from the launcher's own pre-MPI_Init rank env var, checking
  * PMI_RANK (generic MPICH-family PMI convention) first, then
- * OMPI_COMM_WORLD_RANK (Open MPI). Left at 0 if neither is set — matches the
- * prior behavior, and the authoritative PMPI_Comm_rank() call in MPI_Init
+ * OMPI_COMM_WORLD_RANK (Open MPI). Left at -1 if neither is set (a program
+ * that does not use MPI), and the authoritative PMPI_Comm_rank() call in MPI_Init
  * still runs afterward and overwrites this with the real value regardless,
  * so this is purely a best-effort improvement for the pre-MPI_Init window,
  * never the source of truth once MPI_Init has actually run. */

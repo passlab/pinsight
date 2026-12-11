@@ -29,15 +29,7 @@ extern "C" {
 
 #ifndef _CUPTI_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #define _CUPTI_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
-#ifdef PINSIGHT_MPI
-extern int mpirank;
 #include "common_tp_fields_global_lttng_ust_tracepoint.h"
-#endif
-#ifdef PINSIGHT_OPENMP
-#include "pinsight.h" /* pinsight_thread: the thread's object. The records
-                       * carry its tid, and its OpenMP numbers, which are
-                       * -1 on a thread that OpenMP has not used */
-#endif
 #ifdef PINSIGHT_BACKTRACE
 #include <backtrace.h>
 #else
@@ -69,49 +61,19 @@ struct dimension_t {
     const char *, func_name
 
 //COMMON_LTTNG_UST_TP_FIELDS_PMPI are those fields in the thread-local storage. These fields will be added to all the trace records
-#if defined(PINSIGHT_MPI) && defined(PINSIGHT_OPENMP)
+/* pid, mpirank and tid as in every domain
+ * (common_tp_fields_global_lttng_ust_tracepoint.h), omp_thread_num in a build
+ * with OpenMP, then CUDA's own fields. */
 #define COMMON_LTTNG_UST_TP_FIELDS_MPI_OMP \
-    COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \
+    COMMON_LTTNG_UST_TP_FIELDS_PROCESS \
     LTTNG_UST_TP_FIELDS_BACKTRACE \
-    lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
-    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
-    lttng_ust_field_integer(int, omp_team_num, pinsight_openmp_public(pinsight_thread)->team_num) \
-    lttng_ust_field_integer(int, omp_thread_num, pinsight_openmp_public(pinsight_thread)->thread_num) \
+    COMMON_LTTNG_UST_TP_FIELDS_THREAD \
+    COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM \
     lttng_ust_field_integer(unsigned int, devId, devId) \
     lttng_ust_field_integer(unsigned int, correlationId, correlationId) \
     lttng_ust_field_integer(unsigned long int, cupti_timeStamp, cupti_timeStamp) \
     lttng_ust_field_integer_hex(unsigned long int, cuda_codeptr, codeptr) \
     lttng_ust_field_string(kernel_func, func_name)
-#elif defined(PINSIGHT_MPI) && !defined(PINSIGHT_OPENMP)
-#define COMMON_LTTNG_UST_TP_FIELDS_MPI_OMP \
-    COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \
-    LTTNG_UST_TP_FIELDS_BACKTRACE \
-    lttng_ust_field_integer(unsigned int, mpirank, mpirank) \
-    lttng_ust_field_integer(unsigned int, devId, devId) \
-    lttng_ust_field_integer(unsigned int, correlationId, correlationId) \
-    lttng_ust_field_integer(unsigned long int, cupti_timeStamp, cupti_timeStamp) \
-    lttng_ust_field_integer_hex(unsigned long int, cuda_codeptr, codeptr) \
-    lttng_ust_field_string(kernel_func, func_name)
-#elif !defined(PINSIGHT_MPI) && defined(PINSIGHT_OPENMP)
-#define COMMON_LTTNG_UST_TP_FIELDS_MPI_OMP \
-    LTTNG_UST_TP_FIELDS_BACKTRACE \
-    lttng_ust_field_integer(int, tid, pinsight_thread->tid) \
-    lttng_ust_field_integer(int, omp_team_num, pinsight_openmp_public(pinsight_thread)->team_num) \
-    lttng_ust_field_integer(int, omp_thread_num, pinsight_openmp_public(pinsight_thread)->thread_num) \
-    lttng_ust_field_integer(unsigned int, devId, devId) \
-    lttng_ust_field_integer(unsigned int, correlationId, correlationId) \
-    lttng_ust_field_integer(unsigned long int, cupti_timeStamp, cupti_timeStamp) \
-    lttng_ust_field_integer_hex(unsigned long int, cuda_codeptr, codeptr) \
-    lttng_ust_field_string(kernel_func, func_name)
-#else
-#define COMMON_LTTNG_UST_TP_FIELDS_MPI_OMP \
-    LTTNG_UST_TP_FIELDS_BACKTRACE \
-    lttng_ust_field_integer(unsigned int, devId, devId) \
-    lttng_ust_field_integer(unsigned int, correlationId, correlationId) \
-    lttng_ust_field_integer(unsigned long int, cupti_timeStamp, cupti_timeStamp) \
-    lttng_ust_field_integer_hex(unsigned long int, cuda_codeptr, codeptr) \
-    lttng_ust_field_string(kernel_func, func_name)
-#endif
 
 /* define cudaMemcpyKind enum
         cudaMemcpyHostToHost = 0
@@ -362,6 +324,11 @@ LTTNG_UST_TRACEPOINT_EVENT(
  * can align GPU and CPU timelines.
  * ================================================================= */
 
+/* The clock calibration and activity records carry pid and mpirank like
+ * every record, so that they can be matched to their process in a trace of
+ * several processes. They carry no tid: they are written by PInsight's own
+ * thread and are about the device, not about a thread; correlationId links an
+ * activity record to the launch record of the thread that issued the work. */
 LTTNG_UST_TRACEPOINT_EVENT(
         cupti_pinsight_lttng_ust,
         cuda_clock_calibration,
@@ -370,6 +337,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
             uint64_t, cupti_timestamp_ns
         ),
         LTTNG_UST_TP_FIELDS(
+            COMMON_LTTNG_UST_TP_FIELDS_PROCESS
             lttng_ust_field_integer(uint64_t, clock_monotonic_ns, clock_monotonic_ns)
             lttng_ust_field_integer(uint64_t, cupti_timestamp_ns, cupti_timestamp_ns)
         )
@@ -391,6 +359,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
             uint32_t, streamId
         ),
         LTTNG_UST_TP_FIELDS(
+            COMMON_LTTNG_UST_TP_FIELDS_PROCESS
             lttng_ust_field_integer(uint32_t, devId,          devId)
             lttng_ust_field_integer(uint32_t, correlationId,  correlationId)
             lttng_ust_field_integer(uint64_t, start_gpu,      start_gpu)
@@ -418,6 +387,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
             const char*, kernelName
         ),
         LTTNG_UST_TP_FIELDS(
+            COMMON_LTTNG_UST_TP_FIELDS_PROCESS
             lttng_ust_field_integer(uint32_t, devId,         devId)
             lttng_ust_field_integer(uint32_t, correlationId, correlationId)
             lttng_ust_field_integer(uint64_t, start_gpu,     start_gpu)
