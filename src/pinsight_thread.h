@@ -131,8 +131,8 @@ typedef struct pinsight_thread {
 /* The calling thread's own object; NULL until the thread has registered.
  * Use pinsight_thread_self(), not this variable.
  *
- * Built with -DPINSIGHT_THREAD_TLS_INITIAL_EXEC the pointer is read with one
- * instruction instead of a call. That model needs room in the static TLS
+ * Built with -DPINSIGHT_THREAD_TLS_INITIAL_EXEC the pointer is read with two
+ * loads and no call. That model needs room in the static TLS
  * area when libpinsight.so is loaded with dlopen (OMP_TOOL_LIBRARIES, the
  * Python extension), so it is off by default. */
 #ifdef PINSIGHT_THREAD_TLS_INITIAL_EXEC

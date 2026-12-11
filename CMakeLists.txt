@@ -29,6 +29,13 @@ option(PINSIGHT_ENERGY       "Build with Energy tracing"       FALSE)
 option(PINSIGHT_ENERGY_AMD_GPU "AMD GPU/APU energy via AMD-SMI" FALSE)
 option(PINSIGHT_ENERGY_VARIORUM "Node energy via Variorum (portable, stub)" FALSE)
 option(PINSIGHT_BACKTRACE    "Build with Backtrace enabled"    FALSE)
+# The thread-local pointer to a thread's object in the initial-exec TLS model:
+# read with two loads and no call. Needs 16 bytes of the static TLS
+# area when libpinsight.so is loaded with dlopen (OMP_TOOL_LIBRARIES, Python).
+option(PINSIGHT_THREAD_TLS_INITIAL_EXEC "Thread pointer in the initial-exec TLS model" FALSE)
+if (PINSIGHT_THREAD_TLS_INITIAL_EXEC)
+    add_compile_definitions(PINSIGHT_THREAD_TLS_INITIAL_EXEC)
+endif()
 option(PINSIGHT_PYTHON       "Build with Python tracing support" FALSE)
 
 # Backend-specific energy options imply the master PINSIGHT_ENERGY flag.
@@ -49,8 +56,6 @@ set(SOURCE_FILES
         src/pinsight_thread.c
         src/pinsight_control_thread.h
         src/pinsight_control_thread.c
-        src/backtrace.c
-        src/backtrace.h
         src/bitset.c
         src/bitset.h
         src/trace_config.c

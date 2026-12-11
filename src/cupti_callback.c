@@ -134,30 +134,64 @@ static inline unsigned int cuda_physical_devId(unsigned int devId) {
  *
  * In multi-GPU MPI apps like Castro, each rank uses a single GPU.
  * cuptiGetContextId/DeviceId cost ~200ns each per call, adding up
- * to ~0.5s over 1M CUPTI callbacks.  Cache the mapping in TLS so
+ * to ~0.5s over 1M CUPTI callbacks.  Cache the mapping per thread so
  * the expensive CUPTI queries are done only once per thread.
  * The cached devId is the PHYSICAL device index (mapped above).
+ *
+ * The cache is the CUDA domain's per-thread state: one object in the CUDA
+ * slot of the thread's object (t->domain[CUDA_domain_index].data), created
+ * on the thread's first CUDA callback and freed by cuda_thread_exit() when
+ * the thread exits. The callback reaches it from the `t` it already has, so
+ * the CUDA domain has no thread-local variable of its own.
  * ================================================================ */
-static __thread int cuda_tls_cached = 0;
-static __thread unsigned int cuda_tls_cxtId = 0;
-static __thread unsigned int cuda_tls_devId = 0;
-static __thread CUcontext cuda_tls_context = NULL;
+typedef struct pinsight_cuda_thread {
+  CUcontext context; /* the context the two ids are of */
+  unsigned int cxtId;
+  unsigned int devId; /* physical device index */
+  int cached;         /* the three members above are set */
+} pinsight_cuda_thread_t;
 
-static inline void cuda_cache_context_device(CUcontext ctx, unsigned int *cxtId,
+static __attribute__((noinline)) pinsight_cuda_thread_t *
+cuda_thread_state_create(pinsight_thread_t *t) {
+  /* NULL if out of memory: the callback then asks CUPTI every time */
+  pinsight_cuda_thread_t *cs = (pinsight_cuda_thread_t *)calloc(1, sizeof(*cs));
+  t->domain[CUDA_domain_index].data = cs;
+  return cs;
+}
+
+/* The CUDA state of the thread with object `t`, which is bound to CUDA
+ * (cuda_thread()). */
+static inline pinsight_cuda_thread_t *cuda_thread_state(pinsight_thread_t *t) {
+  pinsight_cuda_thread_t *cs =
+      (pinsight_cuda_thread_t *)t->domain[CUDA_domain_index].data;
+  if (__builtin_expect(cs == NULL, 0))
+    cs = cuda_thread_state_create(t);
+  return cs;
+}
+
+/* Thread exit (registered with the thread registry): free the CUDA state. */
+static void cuda_thread_exit(pinsight_thread_t *t) {
+  free(t->domain[CUDA_domain_index].data);
+}
+
+static inline void cuda_cache_context_device(pinsight_cuda_thread_t *cs,
+                                             CUcontext ctx, unsigned int *cxtId,
                                              unsigned int *devId) {
-  if (__builtin_expect(cuda_tls_cached && cuda_tls_context == ctx, 1)) {
-    *cxtId = cuda_tls_cxtId;
-    *devId = cuda_tls_devId;
+  if (__builtin_expect(cs != NULL && cs->cached && cs->context == ctx, 1)) {
+    *cxtId = cs->cxtId;
+    *devId = cs->devId;
     return;
   }
   cuptiGetContextId(ctx, cxtId);
   unsigned int relDevId;
   cuptiGetDeviceId(ctx, &relDevId);
   *devId = cuda_physical_devId(relDevId);
-  cuda_tls_cxtId = *cxtId;
-  cuda_tls_devId = *devId;
-  cuda_tls_context = ctx;
-  cuda_tls_cached = 1;
+  if (cs != NULL) {
+    cs->cxtId = *cxtId;
+    cs->devId = *devId;
+    cs->context = ctx;
+    cs->cached = 1;
+  }
 }
 
 /* ================================================================
@@ -548,6 +582,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
    *    cupti_activity_init_once() is safe here: a CUDA context exists
    *    (this is a CUDA API callback), making cuptiActivityEnable valid. */
   pinsight_thread_t *t = cuda_thread();
+  pinsight_cuda_thread_t *cs = cuda_thread_state(t);
   if (cbInfo->context) /* cuptiActivityEnable needs a context */
     cupti_activity_init_once();
   cuda_calibrate_once();
@@ -565,10 +600,10 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
   const CUcontext context = cbInfo->context;
   unsigned int cxtId, devId;
   if (__builtin_expect(context != NULL, 1)) {
-    cuda_cache_context_device(context, &cxtId, &devId);
-  } else if (cuda_tls_cached) {
-    cxtId = cuda_tls_cxtId;
-    devId = cuda_tls_devId;
+    cuda_cache_context_device(cs, context, &cxtId, &devId);
+  } else if (cs != NULL && cs->cached) {
+    cxtId = cs->cxtId;
+    devId = cs->devId;
   } else {
     /* First call of the process, context not created yet: the call will use
      * the default device (ordinal 0).  The context id is not known; the end
@@ -1279,6 +1314,8 @@ void pinsight_control_cuda_apply_mode(void) {
 }
 
 void LTTNG_CUPTI_Init(void) {
+  /* frees a thread's CUDA state (the device cache) when the thread exits */
+  pinsight_thread_set_exit_hook(CUDA_domain_index, cuda_thread_exit);
   pinsight_cuda_init();
   /* NOTE: Activity API (cuptiActivityEnable) requires an active CUDA
    * context and MUST NOT be called at library load time in multi-GPU

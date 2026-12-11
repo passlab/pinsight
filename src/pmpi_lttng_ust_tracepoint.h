@@ -32,7 +32,6 @@ extern "C" {
  */
 #ifndef _PMPI_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #define _PMPI_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
-extern __thread void * mpi_codeptr;
 #include <common_tp_fields_global_lttng_ust_tracepoint.h>
 #ifdef PINSIGHT_BACKTRACE
 #include <backtrace.h>
@@ -41,20 +40,30 @@ extern __thread void * mpi_codeptr;
 #endif
 #endif
 
+/* Every MPI event takes the calling thread's object `t` and the address the
+ * MPI call returns to, `codeptr`, as its first two arguments (the wrapper
+ * macros in pmpi_mpi.c pass them). An argument is a register, where a
+ * thread-local variable read in a field expression is a call to
+ * __tls_get_addr. MPI_Sendrecv_begin has 8 arguments of its own: with these
+ * two it is at the 10 that LTTng-UST allows. */
+#define COMMON_LTTNG_UST_TP_ARGS_PMPI \
+    const pinsight_thread_t *, t, \
+    const void *, codeptr
 /* The fields of every MPI record: pid, mpirank and tid as in every domain
  * (common_tp_fields_global_lttng_ust_tracepoint.h), omp_thread_num in a build
  * with OpenMP, and the address the MPI call returns to. */
 #define COMMON_LTTNG_UST_TP_FIELDS_PMPI \
     COMMON_LTTNG_UST_TP_FIELDS_PROCESS \
-    COMMON_LTTNG_UST_TP_FIELDS_THREAD \
-    COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM \
-    lttng_ust_field_integer_hex(unsigned long int, mpi_codeptr, mpi_codeptr)
+    COMMON_LTTNG_UST_TP_FIELDS_THREAD_OF(t) \
+    COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM_OF(t) \
+    lttng_ust_field_integer_hex(unsigned long int, mpi_codeptr, (unsigned long int)(codeptr))
 
 /* int MPI_Init(int *argc, char ***argv) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust,
         MPI_Init_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             unsigned int,        useless
         ),
         LTTNG_UST_TP_FIELDS(
@@ -66,6 +75,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust,
         MPI_Init_end,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, return_value
         ),
         LTTNG_UST_TP_FIELDS(
@@ -79,6 +89,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust,
         MPI_Init_thread_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, required
         ),
         LTTNG_UST_TP_FIELDS(
@@ -91,6 +102,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust,
         MPI_Init_thread_end,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, provided,
             int, return_value
         ),
@@ -114,6 +126,7 @@ LTTNG_UST_TRACEPOINT_EVENT_CLASS(
         pmpi_pinsight_lttng_ust,
         MPI_Func_end_class,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, return_value
         ),
 
@@ -128,6 +141,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust,
         MPI_Finalize_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, useless_but_needed
         ),
         LTTNG_UST_TP_FIELDS(
@@ -141,6 +155,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
         pmpi_pinsight_lttng_ust,
         MPI_Finalize_end,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, return_value
         )
 )
@@ -149,6 +164,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Send_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *,  buf,
             unsigned int,  count,
             unsigned int,  dest,
@@ -172,6 +188,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
         pmpi_pinsight_lttng_ust,
         MPI_Send_end,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, return_value
         )
 )
@@ -190,6 +207,7 @@ typedef struct _MPI_Status {
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Recv_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *,  buf,
             unsigned int,  count,
             unsigned int,  source,
@@ -211,6 +229,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
         pmpi_pinsight_lttng_ust,
         MPI_Recv_end,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, return_value
         )
 )
@@ -219,6 +238,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Barrier_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, useless_but_needed
         ),
         LTTNG_UST_TP_FIELDS(
@@ -232,6 +252,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
         pmpi_pinsight_lttng_ust,
         MPI_Barrier_end,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, return_value
         )
 )
@@ -241,6 +262,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Reduce_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *,  sendbuf,
             const void *,  recvbuf,
             unsigned int,  count,
@@ -263,6 +285,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
         pmpi_pinsight_lttng_ust,
         MPI_Reduce_end,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, return_value
         )
 )
@@ -272,6 +295,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Allreduce_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *,  sendbuf,
             const void *,  recvbuf,
             unsigned int,  count,
@@ -292,6 +316,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
         pmpi_pinsight_lttng_ust,
         MPI_Allreduce_end,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             int, return_value
         )
 )
@@ -300,6 +325,7 @@ LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Bcast_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             void *,       buffer,
             unsigned int, count,
             unsigned int, root
@@ -312,12 +338,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Bcast_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Bcast_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Sendrecv(...) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Sendrecv_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, sendcount,
             unsigned int, dest,
@@ -340,12 +368,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Sendrecv_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Sendrecv_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Isend(const void *buf, int count, MPI_Datatype, int dest, int tag, MPI_Comm, MPI_Request *) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Isend_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, buf,
             unsigned int, count,
             unsigned int, dest,
@@ -360,12 +390,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Isend_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Isend_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Irecv(void *buf, int count, MPI_Datatype, int source, int tag, MPI_Comm, MPI_Request *) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Irecv_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             void *,       buf,
             unsigned int, count,
             unsigned int, source,
@@ -380,33 +412,39 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Irecv_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Irecv_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Wait(MPI_Request *, MPI_Status *) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Wait_begin,
-        LTTNG_UST_TP_ARGS(int, useless_but_needed),
+        LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, useless_but_needed),
         LTTNG_UST_TP_FIELDS(COMMON_LTTNG_UST_TP_FIELDS_PMPI)
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Wait_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Wait_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Waitall(int count, MPI_Request[], MPI_Status[]) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Waitall_begin,
-        LTTNG_UST_TP_ARGS(unsigned int, count),
+        LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+unsigned int, count),
         LTTNG_UST_TP_FIELDS(
             COMMON_LTTNG_UST_TP_FIELDS_PMPI
             lttng_ust_field_integer(unsigned int, count, count)
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Waitall_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Waitall_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Scatter(sendbuf, sendcount, sendtype, recvbuf, recvcount, recvtype, root, comm) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Scatter_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, sendcount,
             void *,       recvbuf,
@@ -423,12 +461,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Scatter_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Scatter_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Gather(sendbuf, sendcount, sendtype, recvbuf, recvcount, recvtype, root, comm) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Gather_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, sendcount,
             void *,       recvbuf,
@@ -445,12 +485,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Gather_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Gather_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Allgather(sendbuf, sendcount, sendtype, recvbuf, recvcount, recvtype, comm) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Allgather_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, sendcount,
             void *,       recvbuf,
@@ -465,12 +507,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Allgather_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Allgather_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Alltoall(sendbuf, sendcount, sendtype, recvbuf, recvcount, recvtype, comm) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Alltoall_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, sendcount,
             void *,       recvbuf,
@@ -485,13 +529,15 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Alltoall_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Alltoall_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Gatherv(sendbuf, sendcount, sendtype, recvbuf, recvcounts[], displs[], recvtype, root, comm)
  * recvcounts is only significant at root; record the always-valid per-rank sendcount. */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Gatherv_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, sendcount,
             void *,       recvbuf,
@@ -506,13 +552,15 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Gatherv_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Gatherv_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Scatterv(sendbuf, sendcounts[], displs[], sendtype, recvbuf, recvcount, recvtype, root, comm)
  * sendcounts is only significant at root; record the always-valid per-rank recvcount. */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Scatterv_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             void *,       recvbuf,
             unsigned int, recvcount,
@@ -527,13 +575,15 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Scatterv_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Scatterv_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Allgatherv(sendbuf, sendcount, sendtype, recvbuf, recvcounts[], displs[], recvtype, comm)
  * recvcounts is significant on every rank: total_recvcount = sum(recvcounts). */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Allgatherv_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, sendcount,
             void *,       recvbuf,
@@ -548,13 +598,15 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Allgatherv_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Allgatherv_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Alltoallv(sendbuf, sendcounts[], sdispls[], sendtype, recvbuf, recvcounts[], rdispls[], recvtype, comm)
  * per-peer counts are arrays; record their sums (0 for sendcounts under MPI_IN_PLACE). */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Alltoallv_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, total_sendcount,
             void *,       recvbuf,
@@ -569,13 +621,15 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Alltoallv_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Alltoallv_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Alltoallw(sendbuf, sendcounts[], sdispls[], sendtypes[], recvbuf, recvcounts[], rdispls[], recvtypes[], comm)
  * counts are per-peer element counts of per-peer datatypes; sums are indicative only. */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Alltoallw_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             unsigned int, total_sendcount,
             void *,       recvbuf,
@@ -590,13 +644,15 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Alltoallw_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Alltoallw_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Reduce_scatter(sendbuf, recvbuf, recvcounts[], datatype, op, comm)
  * recvcounts is significant on every rank; total_count = sum(recvcounts) = reduced vector length. */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Reduce_scatter_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             const void *, recvbuf,
             unsigned int, total_count,
@@ -611,12 +667,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Reduce_scatter_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Reduce_scatter_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Reduce_scatter_block(sendbuf, recvbuf, recvcount, datatype, op, comm) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Reduce_scatter_block_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             const void *, recvbuf,
             unsigned int, recvcount,
@@ -631,12 +689,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Reduce_scatter_block_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Reduce_scatter_block_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Scan(sendbuf, recvbuf, count, datatype, op, comm) — same shape as Allreduce */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Scan_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             const void *, recvbuf,
             unsigned int, count,
@@ -651,12 +711,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Scan_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Scan_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 /* int MPI_Exscan(sendbuf, recvbuf, count, datatype, op, comm) */
 LTTNG_UST_TRACEPOINT_EVENT(
         pmpi_pinsight_lttng_ust, MPI_Exscan_begin,
         LTTNG_UST_TP_ARGS(
+            COMMON_LTTNG_UST_TP_ARGS_PMPI,
             const void *, sendbuf,
             const void *, recvbuf,
             unsigned int, count,
@@ -671,7 +733,8 @@ LTTNG_UST_TRACEPOINT_EVENT(
         )
 )
 LTTNG_UST_TRACEPOINT_EVENT_INSTANCE(pmpi_pinsight_lttng_ust, MPI_Func_end_class,
-    pmpi_pinsight_lttng_ust, MPI_Exscan_end, LTTNG_UST_TP_ARGS(int, return_value))
+    pmpi_pinsight_lttng_ust, MPI_Exscan_end, LTTNG_UST_TP_ARGS(COMMON_LTTNG_UST_TP_ARGS_PMPI,
+int, return_value))
 
 #ifdef __cplusplus
 }

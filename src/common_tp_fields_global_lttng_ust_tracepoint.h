@@ -35,17 +35,22 @@ extern int mpirank; /* -1 until it is known (pmpi_mpi.c) */
             lttng_ust_field_integer(unsigned int, pid, pid)
 #endif
 
-/* For the events that do not take the thread's object as an argument (the
- * OpenMP events do, and read t->tid). */
-#define COMMON_LTTNG_UST_TP_FIELDS_THREAD \
-            lttng_ust_field_integer(int, tid, pinsight_thread->tid)
-
+/* tid, and omp_thread_num in a build with OpenMP, of the thread with object
+ * `t`. The events that take the thread's object as an argument (OpenMP, MPI)
+ * pass it; the others (CUDA and HIP have no argument left) read the
+ * thread-local pointer, which costs a lookup in the record function. */
+#define COMMON_LTTNG_UST_TP_FIELDS_THREAD_OF(t) \
+            lttng_ust_field_integer(int, tid, (t)->tid)
 #ifdef PINSIGHT_OPENMP
-#define COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM \
-            lttng_ust_field_integer(int, omp_thread_num, pinsight_openmp_public(pinsight_thread)->thread_num)
+#define COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM_OF(t) \
+            lttng_ust_field_integer(int, omp_thread_num, pinsight_openmp_public(t)->thread_num)
 #else
-#define COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM
+#define COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM_OF(t)
 #endif
+#define COMMON_LTTNG_UST_TP_FIELDS_THREAD \
+            COMMON_LTTNG_UST_TP_FIELDS_THREAD_OF(pinsight_thread)
+#define COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM \
+            COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM_OF(pinsight_thread)
 
 /* Host name and pid: for the records written once per process or per node
  * (manifest, enter/exit, energy), not for the records of events. */

@@ -30,7 +30,6 @@
 int mpirank = -1; /* -1 until it is known: a guess from the launcher's
                    * environment at startup (enter_exit.c), the rank in
                    * MPI_COMM_WORLD after MPI_Init */
-__thread void *mpi_codeptr = NULL;
 int MPI_domain_index;
 domain_info_t *MPI_domain_info;
 domain_trace_config_t *MPI_trace_config;
@@ -174,27 +173,28 @@ int MPI_get_rank(void) {
   pinsight_check_pause(); /* cooperative pause for introspection */            \
   /* OFF/STANDBY killswitch: lgp = NULL signals epilogue to skip entirely */   \
   lexgion_t *lgp = NULL;                                                       \
-  /* the calling thread's object (registers the thread on its first call); \
+  /* the calling thread's object (registers the thread on its first call);     \
    * set whenever lgp is */                                                    \
   pinsight_thread_t *_pt = NULL;                                               \
-  if (DOMAIN_TRACE_ACTIVE(                                                  \
-          domain_trace_config[MPI_domain_index].mode)) {               \
+  /* the address the MPI call returns to: the call site. A local of the        \
+   * wrapper, passed to the records with _pt */                                \
+  const void *mpi_codeptr = NULL;                                              \
+  if (DOMAIN_TRACE_ACTIVE(domain_trace_config[MPI_domain_index].mode)) {       \
     _pt = pinsight_thread_self();                                              \
     mpi_codeptr = __builtin_return_address(0);                                 \
     lexgion_record_t *_record =                                                \
-        lexgion_begin(_pt, MPI_domain_index, MPI_FUNC##_LEXGION,               \
-                      mpi_codeptr);                                            \
+        lexgion_begin(_pt, MPI_domain_index, MPI_FUNC##_LEXGION, mpi_codeptr); \
     /* NULL on lexgion-table overflow: lgp stays NULL, epilogue skips */       \
     lgp = _record ? _record->lgp : NULL;                                       \
     /* Name resolution for named lexgion config matching. Runs once per        \
      * unique call site per reload cycle. MPI event names are static strings   \
-     * in domain_info_table — zero allocation. */                              \
-    if (lgp && lgp->name_resolved_gen != config_change_counter) {       \
-      lgp->name = domain_info_table[MPI_domain_index]                         \
-                      .event_table[lgp->type].name;                           \
+     * in domain_info_table — zero allocation. */                            \
+    if (lgp && lgp->name_resolved_gen != config_change_counter) {              \
+      lgp->name =                                                              \
+          domain_info_table[MPI_domain_index].event_table[lgp->type].name;     \
       lgp->filename_hint = NULL;                                               \
-      lgp->name_resolved_gen = config_change_counter;                   \
-      lgp->config_change_counter = (unsigned int)-1;                    \
+      lgp->name_resolved_gen = config_change_counter;                          \
+      lgp->config_change_counter = (unsigned int)-1;                           \
     }                                                                          \
     /* Rate decision and LTTng only in TRACING mode */                         \
     if (lgp && PINSIGHT_SHOULD_TRACE(MPI_domain_index) &&                      \
@@ -202,8 +202,8 @@ int MPI_get_rank(void) {
                                             MPI_FUNC##_LEXGION)) {             \
       _record->trace_bit = 1; /* the end reads it from this instance */        \
       lexgion_trace_commit(lgp);                                               \
-      lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_begin,          \
-                           __VA_ARGS__);                                       \
+      lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_begin, _pt,     \
+                           mpi_codeptr, __VA_ARGS__);                          \
     }                                                                          \
   }
 
@@ -213,8 +213,8 @@ int MPI_get_rank(void) {
     lexgion_end_match_bit(_pt, mpi_codeptr, NULL, &_traced);                   \
     lgp->end_codeptr_ra = mpi_codeptr;                                         \
     if (PINSIGHT_SHOULD_TRACE(MPI_domain_index) && _traced) {                  \
-      lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_end,            \
-                           __VA_ARGS__);                                       \
+      lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_end, _pt,       \
+                           mpi_codeptr, __VA_ARGS__);                          \
       lexgion_post_trace_update(lgp);                                          \
     }                                                                          \
   }
