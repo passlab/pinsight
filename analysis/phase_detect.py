@@ -64,9 +64,11 @@ def collect(dirs, bin_ms=BASE_MS):
             if ev.name == "parallel_begin":
                 bins[b]["par"] += 1
             elif ev.name.endswith("sync_wait_begin"):
-                open_mpi[("omp", ev.i("tid"), ev.name[:-6])] = (ev.t_ns, b)
+                # the thread is (host, pid, tid): the OS thread id alone can be
+                # the same in two processes on two nodes
+                open_mpi[("omp", ev.host, ev.i("pid"), ev.i("tid"), ev.name[:-6])] = (ev.t_ns, b)
             elif ev.name.endswith("sync_wait_end"):
-                st = open_mpi.pop(("omp", ev.i("tid"), ev.name[:-4]), None)
+                st = open_mpi.pop(("omp", ev.host, ev.i("pid"), ev.i("tid"), ev.name[:-4]), None)
                 if st: bins[st[1]]["omp_sync"] += ev.t_ns - st[0]
     if t0 is None: return [], 0, (0, 0), bin_ms
     nb = int((t1 - t0) // bin_ns) + 1

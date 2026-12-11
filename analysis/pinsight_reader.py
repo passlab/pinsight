@@ -271,34 +271,94 @@ def _domains_parse(text):
         out[name] = int(num) if num else None
     return out
 
-def thread_table(evs):
-    """The threads of a trace, from its thread_info records, by the rule
-    above. evs: Events in time order (events(...) or events_from_text(...)).
-    Returns a list of dicts, one per life of a thread, in the order the lives
-    start: host, pid, tid, role, is_main, domains ({name: number or None}),
-    first_ns (time of the first record), exit_ns (time of the exit record;
-    None if the trace has none: the main thread, a thread alive at the end)."""
-    lives, cur = [], {}
-    for ev in evs:
+class ThreadTable:
+    """The threads of a trace, built record by record by the rule above.
+    add(ev) takes the Events in time order (other records than thread_info
+    are ignored); lives is the list of dicts, one per life of a thread, in
+    the order the lives start: host, pid, tid, role, is_main, domains
+    ({name: number or None}), first_ns (time of the first record about it),
+    exit_ns (time of the exit record; None if the trace has none: the main
+    thread, a thread alive at the end), and num."""
+    def __init__(self):
+        self.lives = []
+        self._cur = {}      # (host, pid, tid) -> the life that is open
+        self._count = {}    # (host, pid) -> lives started so far
+
+    def _start(self, key, t_ns, role="", is_main=0):
+        proc = key[:2]
+        # num: the thread's number in its process, 0, 1, 2, ... in the order
+        # the threads first appear. For display only: it is not in the trace,
+        # and a thread's OS thread id differs from run to run.
+        life = {"host": key[0], "pid": key[1], "tid": key[2], "role": role,
+                "is_main": is_main, "domains": {}, "first_ns": t_ns,
+                "exit_ns": None, "num": self._count.get(proc, 0)}
+        self._count[proc] = life["num"] + 1
+        self.lives.append(life)
+        self._cur[key] = life
+        return life
+
+    def add(self, ev):
         if ev.provider != "pinsight_thread" or ev.name != "thread_info":
-            continue
+            return
         key = (ev.host, ev.i("pid"), ev.i("tid"))
         reason = ev.s("reason")
-        life = cur.get(key)
+        life = self._cur.get(key)
         if life is not None and life["exit_ns"] is not None and reason != "register":
-            continue                      # after its exit: not this thread
-        if life is None or reason == "register":
-            life = {"host": key[0], "pid": key[1], "tid": key[2],
-                    "role": ev.s("role"), "is_main": ev.i("is_main", 0),
-                    "domains": {}, "first_ns": ev.t_ns, "exit_ns": None}
-            lives.append(life)
-            cur[key] = life
+            return                        # after its exit: not this thread
+        # A register record starts a new life, unless the open one was begun
+        # by life_of() for a record that came before the thread's own first
+        # record (a stack sample of a thread that had not called PInsight
+        # yet): that one is the same thread.
+        if life is None or (reason == "register" and life["role"]):
+            life = self._start(key, ev.t_ns)
+        if not life["role"]:
+            life["role"] = ev.s("role") or ""
+            life["is_main"] = ev.i("is_main", 0)
         for name, num in _domains_parse(ev.s("domains")).items():
             if num is not None or name not in life["domains"]:
                 life["domains"][name] = num
         if reason == "exit":
             life["exit_ns"] = ev.t_ns
-    return lives
+
+    def life_of(self, host, pid, tid, t_ns=None):
+        """The life a record of thread (host, pid, tid) belongs to: the one
+        that is open. With t_ns, a thread that has a record but no thread
+        record yet (a session without the thread provider, or the record
+        comes first) gets a life with an empty role and no domains."""
+        key = (host, pid, tid)
+        life = self._cur.get(key)
+        if t_ns is not None and (life is None or life["exit_ns"] is not None):
+            life = self._start(key, t_ns)
+        return life
+
+def thread_table(evs):
+    """The threads of a trace, from its thread_info records. evs: Events in
+    time order (events(...) or events_from_text(...)). Returns
+    ThreadTable.lives."""
+    table = ThreadTable()
+    for ev in evs:
+        table.add(ev)
+    return table.lives
+
+def thread_label(life):
+    """A short name for a thread, from its thread record: "main", "Python 2",
+    "OpenMP 3" (the domain's own number of the thread), "MPI", "CUDA" or
+    "HIP" (a domain that has no number for it), "PInsight" (one of
+    PInsight's own threads), "thread" (no domain has used it, or it has no
+    thread record). The OpenMP number is the thread's number in its team when
+    OpenMP first used it: threads of nested teams can share one."""
+    if life["role"] == "utility":
+        return "PInsight"
+    if life["is_main"]:
+        return "main"
+    d = life["domains"]
+    for name in ("Python", "OpenMP"):
+        if d.get(name) is not None:
+            return f"{name} {d[name]}"
+    for name in ("OpenMP", "Python", "MPI", "CUDA", "HIP"):
+        if name in d:
+            return name
+    return "thread"
 
 def threads(trace_dirs, babeltrace="babeltrace2"):
     """thread_table of the traces in trace_dirs."""

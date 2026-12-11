@@ -59,6 +59,7 @@ $PM node ./myrun                   # optional: this node's hardware/env
 lttng create myrun --output=./myrun/traces/$(hostname)
 lttng enable-event -u 'pmpi_pinsight_lttng_ust:*'          # …and the other
 lttng enable-event -u 'pinsight_manifest_lttng_ust:*'      # providers you built
+lttng enable-event -u 'pinsight_thread_lttng_ust:*'        # thread records
 lttng start
 
 mpirun -np 4 env LD_PRELOAD=<pinsight>/build/libpinsight.so ./myapp
@@ -98,6 +99,7 @@ chmod +x $WRAP
 
 lttng create myrun --output=$RUNDIR/traces/$(hostname)
 lttng enable-event -u 'pmpi_pinsight_lttng_ust:*'    # …etc.
+lttng enable-event -u 'pinsight_thread_lttng_ust:*'  # thread records
 lttng start
 srun -n4 $WRAP ./myapp args...
 lttng stop && lttng destroy
@@ -134,6 +136,7 @@ flux run -N$NODES -n$NRANKS bash -c '            # srun -N... -n... for Slurm
   lttng create run-$H --output=$OUT/$H            >/dev/null 2>&1
   lttng enable-event -u "pmpi_pinsight_lttng_ust:*"       >/dev/null 2>&1
   lttng enable-event -u "pinsight_manifest_lttng_ust:*"   >/dev/null 2>&1
+  lttng enable-event -u "pinsight_thread_lttng_ust:*"     >/dev/null 2>&1
   # ...remaining providers...
   lttng start                                     >/dev/null 2>&1
 

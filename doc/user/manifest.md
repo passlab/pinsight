@@ -126,8 +126,8 @@ process = (`run_id`, `hostname`, `pid`).
 
 ## 5. What information a burst contains
 
-`manifest_process` fields: `hostname`, `pid` (common to all PInsight
-events), `seq`, `reason`, `mpirank`, `exe`, `window_gen` (which cyclic
+`manifest_process` fields: `hostname`, `pid`, `seq`, `reason`, `mpirank`,
+`exe`, `window_gen` (which cyclic
 tracing window this burst belongs to), `nprocs_hint` (job size from
 launcher env, −1 unknown).
 
@@ -148,6 +148,16 @@ launcher env, −1 unknown).
 | `host.exe` | resolved executable path (`/proc/self/exe`) |
 | `host.exe_build_id` | GNU build-id of the executable — identifies the exact binary even when paths are reused |
 | `host.cwd`, `host.cmdline` | working directory and command line (truncated at 256 bytes) |
+
+**The thread table.** A burst also lists every live thread of the process,
+one `thread_info` record each with `reason = "manifest"` and the burst's
+`seq`, if the session enables the thread provider
+(`lttng enable-event -u 'pinsight_thread_lttng_ust:*'`). A session that
+starts after the threads exist, or a snapshot window, then still has the
+thread table. Each of the two providers is written for its own sake: a
+session with only the thread provider gets the thread records of each
+burst. The record and how to read it:
+[trace_records.md](trace_records.md).
 
 Notes: values are capped at 256 bytes (`...` marks truncation). If the
 "executable" is a script, `host.exe`/build-id describe the interpreter

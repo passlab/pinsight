@@ -152,6 +152,7 @@ lttng enable-event --userspace 'roctracer_pinsight_lttng_ust:*'  # AMD HIP/ROCm
 lttng enable-event --userspace 'pysysmon_pinsight_lttng_ust:*'   # Python
 lttng enable-event --userspace 'pinsight_enter_exit_lttng_ust:*' # process enter/exit
 lttng enable-event --userspace 'pinsight_manifest_lttng_ust:*'   # trace manifest (provenance)
+lttng enable-event --userspace 'pinsight_thread_lttng_ust:*'     # thread records (the thread table)
 
 # 3. Start tracing
 lttng start
@@ -381,6 +382,11 @@ Cycle 3: ...
 - Function call/return (PyFunction), named-lexgion filtering by qualified name
 - Per-thread tracing with rate control, integrating into the same lexgion/mode hierarchy
 
+### Thread Records (provider `pinsight_thread_lttng_ust`)
+- Every record of every domain carries `pid` and `tid`, the OS thread id: one thread has one id in its OpenMP, MPI, CUDA, HIP and Python records
+- `thread_info` — one thread's role (application, or one of PInsight's own), whether it is the main thread, and the domains that have used it with their own number of the thread (`Python:1,OpenMP:0,CUDA`); written when the thread starts, when a domain first uses it, when it ends, and for every live thread in each manifest burst
+- `python3 analysis/thread_table.py <trace>` lists the threads of a trace; see [doc/user/trace_records.md](doc/user/trace_records.md)
+
 ### Manifest Events (provenance, provider `pinsight_manifest_lttng_ust`)
 - `manifest_process` — per-process provenance burst: sequence number, reason (`init`, `mpi_init`, periodic, window/config transitions), MPI rank, executable path, window generation
 - `manifest_kv` — generic `(key, value)` facts (run id, binding as seen, binary build-id, effective-config hash, launcher/GPU/host facts); new facts need no schema change
@@ -416,6 +422,7 @@ guide; see [`doc/README.md`](doc/README.md) for the index.
 |----------|-------------|
 | [`doc/user/trace_config_format.md`](doc/user/trace_config_format.md) | Config file format specification |
 | [`doc/user/manifest.md`](doc/user/manifest.md) | Trace manifest: self-describing traces + run sidecar (`pinsight-manifest.sh`) |
+| [`doc/user/trace_records.md`](doc/user/trace_records.md) | Fields of every record, thread identity (`tid`), the thread record and the thread table |
 | [`doc/user/scheduler_launching.md`](doc/user/scheduler_launching.md) | Running under Flux/Slurm: per-node sessions, multi-node recipes, GPU binding |
 | [`doc/user/domain_trace_modes.md`](doc/user/domain_trace_modes.md) | Domain trace modes and benchmark results |
 | [`doc/user/rate-limit-tracing.md`](doc/user/rate-limit-tracing.md) | Rate-controlled tracing |

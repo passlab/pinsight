@@ -67,7 +67,10 @@
 		</location>
 	
 		<location id="OMPGlobalThread">
-			<stateAttribute type="constant" value="OMP Global Thread" />
+			<!-- the thread of the record: tid is the OS thread id, in the records of
+			     every domain (it was PInsight's "global thread number" until
+			     2026-12; the location keeps its id, the row its place) -->
+			<stateAttribute type="constant" value="Thread" />
 			<stateAttribute type="eventField" value="tid" />
 		</location>
 
@@ -197,6 +200,10 @@
 		</eventHandler>
 		
 		<eventHandler eventName="pinsight_enter_exit_lttng_ust:enter_pinsight">
+			<!-- No state change on the OpenMP team/thread rows here: the enter and
+			     exit records carry pid and tid, not omp_team_num and omp_thread_num
+			     (since 2026-12-10), so those rows cannot be addressed from them.
+			     They get their states from the OpenMP records. -->
 			<stateChange>
 				<stateAttribute type="location" value="Processor"/>
 				<stateValue type="int" value="$PINSIGHT_STATE_STARTED" />
@@ -208,22 +215,14 @@
 			<stateChange>
 				<stateAttribute type="location" value="ProcessorOSThreadOMPGlobalThread"/>
 				<stateValue type="int" value="$PINSIGHT_STATE_STARTED" />
-			</stateChange>
-			<stateChange>
-				<stateAttribute type="location" value="ProcessorOSThreadOMPGlobalThreadOMPTeamThread"/>
-				<stateValue type="int" value="$PINSIGHT_STATE_STARTED" />
-			</stateChange>
-			<stateChange>
-				<stateAttribute type="location" value="OMPTeamThread"/>
-				<stateValue type="int" value="$PINSIGHT_STATE_STARTED" />
-			</stateChange>
-			<stateChange>
-				<stateAttribute type="location" value="OMPTeamThreadProcessor"/>
-				<stateValue type="eventField" value="cpu" />
 			</stateChange>
 		</eventHandler>
 
 		<eventHandler eventName="pinsight_enter_exit_lttng_ust:exit_pinsight">
+			<!-- No state change on the OpenMP team/thread rows here: the enter and
+			     exit records carry pid and tid, not omp_team_num and omp_thread_num
+			     (since 2026-12-10), so those rows cannot be addressed from them.
+			     They get their states from the OpenMP records. -->
 			<stateChange>
 				<stateAttribute type="location" value="Processor"/>
 				<stateValue type="int" value="$PINSIGHT_STATE_TERMINATED" />
@@ -235,18 +234,6 @@
 			<stateChange>
 				<stateAttribute type="location" value="ProcessorOSThreadOMPGlobalThread"/>
 				<stateValue type="int" value="$PINSIGHT_STATE_TERMINATED" />
-			</stateChange>
-			<stateChange>
-				<stateAttribute type="location" value="ProcessorOSThreadOMPGlobalThreadOMPTeamThread"/>
-				<stateValue type="int" value="$PINSIGHT_STATE_TERMINATED" />
-			</stateChange>
-			<stateChange>
-				<stateAttribute type="location" value="OMPTeamThread"/>
-				<stateValue type="int" value="$PINSIGHT_STATE_TERMINATED" />
-			</stateChange>
-			<stateChange>
-				<stateAttribute type="location" value="OMPTeamThreadProcessor"/>
-				<stateValue type="eventField" value="cpu" />
 			</stateChange>
 		</eventHandler>
 
@@ -1694,7 +1681,7 @@
 					<entry path="*" displayText="true"><display type="self" /> <!-- context._vtid  -->
 						<entry path="*" displayText="true"><display type="self" /> <!-- OSThread state value  -->
 						</entry>
-						<entry path="*" displayText="true"><display type="self" /> <!--  OMP Global Thread -->
+						<entry path="*" displayText="true"><display type="self" /> <!--  Thread -->
 							<entry path="*" displayText="true"><display type="self" /> <!-- tid attribute (OS thread id)  -->
 								<entry path="*" displayText="true"><display type="self" /> <!-- OMPGlobalThread state value  -->
 								</entry>
