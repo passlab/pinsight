@@ -3,6 +3,7 @@
  * CMake target_compile_definitions for the pinsight library target). */
 #include <execinfo.h>
 #include <inttypes.h>
+#include <omp.h> /* omp_get_thread_num: a thread's number in the thread record */
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef OMPT_USE_LIBUNWIND
@@ -27,9 +28,6 @@ static int debug_on;
 int OpenMP_domain_index;
 domain_info_t *OpenMP_domain_info;
 domain_trace_config_t *OpenMP_trace_config;
-
-extern int __kmpc_global_thread_num(void *);
-extern int __kmpc_global_num_threads(void *);
 
 /* What the OpenMP domain keeps for one thread: one object per thread, in the
  * OpenMP slot of the thread's object (t->domain[OpenMP_domain_index].data);
@@ -123,9 +121,6 @@ typedef struct pinsight_openmp_thread {
 #define LTTNG_UST_TRACEPOINT_DEFINE
 #include "ompt_lttng_ust_tracepoint.h"
 
-#define get_global_thread_num() __kmpc_global_thread_num(NULL)
-#define get_global_num_threads() __kmpc_global_num_threads(NULL)
-
 /* The type of an OpenMP lexgion (lexgion_t.type): the construct, not the OMPT
  * callback that reports it. One callback reports several constructs: `work`
  * every worksharing construct and taskloop, `parallel_begin` parallel and
@@ -212,8 +207,13 @@ pinsight_openmp_thread_create(pinsight_thread_t *t) {
     s->cur.task_record_id = (unsigned int)-1;
   }
   t->domain[OpenMP_domain_index].data = s;
-  /* The OpenMP number of the thread is the runtime's global thread number. */
-  pinsight_thread_bind(t, OpenMP_domain_index, get_global_thread_num());
+  /* The OpenMP number of the thread in the thread record: its thread number
+   * (omp_get_thread_num, the standard call; the same number the
+   * `OpenMP.thread` punit tests) at the time OpenMP first uses the thread.
+   * It is a label, not an identity: the number is per team, so the threads
+   * of nested teams share numbers, and a thread's number in a later region
+   * can differ. The records of events carry the current omp_thread_num. */
+  pinsight_thread_bind(t, OpenMP_domain_index, omp_get_thread_num());
   return s;
 }
 

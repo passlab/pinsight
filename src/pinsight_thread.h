@@ -26,8 +26,26 @@
  *     objects is therefore the largest number of threads that were alive at
  *     the same time, not the number of threads ever created.
  *
- * Design: pinsight-eval/docs/design/thread_management_design.md and
- * thread_management_step1_impl.md.
+ * The thread record:
+ *   - What the trace says about a thread is one record, thread_info (provider
+ *     pinsight_thread_lttng_ust): the OS thread id, the role, and the domains
+ *     that have used the thread with their own numbers for it. Every record
+ *     is complete. It is written when the thread registers, when a domain
+ *     binds it or sets its number, when it exits, and for every live thread
+ *     in each manifest burst (pinsight_thread_table_emit), so that a session
+ *     that starts late still gets the thread table.
+ *   - A burst is written by one thread about the others, without a lock, so
+ *     a burst's record about a thread can land just after that thread's exit
+ *     record or carry an older domain list than a record before it. A reader
+ *     therefore follows this rule: a thread's life in the trace starts with
+ *     a `register` record, or with the first record about its tid; it ends
+ *     with an `exit` record, and after that only a `register` record starts
+ *     a thread with this tid again (a `manifest` record after an `exit`
+ *     record is ignored); domains are only added, so a thread's domain list
+ *     is the union of the lists of its records.
+ *
+ * Design: pinsight-eval/docs/design/thread_management_design.md,
+ * thread_management_step1_impl.md and thread_management_step2_design.md.
  */
 #ifndef PINSIGHT_THREAD_H
 #define PINSIGHT_THREAD_H
@@ -37,6 +55,8 @@
 #error "include pinsight.h, not pinsight_thread.h"
 #endif
 
+#include <stdint.h>
+
 typedef enum pinsight_thread_role {
   PINSIGHT_THREAD_APPLICATION = 0, /* a thread of the application or of one
                                     * of its runtimes (OpenMP worker, ...) */
@@ -45,11 +65,24 @@ typedef enum pinsight_thread_role {
 } pinsight_thread_role_t;
 
 typedef enum pinsight_thread_state {
-  PINSIGHT_THREAD_SETUP = 0,  /* being filled in by the thread that takes it;
-                               * other threads must not read it */
-  PINSIGHT_THREAD_LIVE = 1,   /* belongs to a running thread */
-  PINSIGHT_THREAD_EXITED = 2, /* its thread has exited; free to be taken */
+  PINSIGHT_THREAD_SETUP = 0,   /* being filled in by the thread that takes it;
+                                * other threads must not read it */
+  PINSIGHT_THREAD_LIVE = 1,    /* belongs to a running thread */
+  PINSIGHT_THREAD_EXITED = 2,  /* its thread has exited; free to be taken */
+  PINSIGHT_THREAD_EXITING = 3, /* its thread is in the registry's exit work:
+                                * still the owner's, no longer visited by
+                                * pinsight_thread_foreach, so that no burst
+                                * writes a record about it after its exit
+                                * record */
 } pinsight_thread_state_t;
+
+/* Why a thread_info record is written (its field `reason`). */
+typedef enum pinsight_thread_record_reason {
+  PINSIGHT_THREAD_RECORD_REGISTER = 0, /* the thread's first call */
+  PINSIGHT_THREAD_RECORD_BIND = 1,     /* a domain bound it or set its number */
+  PINSIGHT_THREAD_RECORD_EXIT = 2,     /* the thread exits */
+  PINSIGHT_THREAD_RECORD_MANIFEST = 3, /* a manifest burst lists it */
+} pinsight_thread_record_reason_t;
 
 typedef enum pinsight_thread_discovery {
   PINSIGHT_THREAD_BY_FIRST_TOUCH = 0,   /* its first callback into PInsight */
@@ -62,8 +95,12 @@ typedef enum pinsight_thread_discovery {
  * Who may touch what:
  *   - `next` is written once, when the object is put on the list.
  *   - `state` is changed with atomic operations: by the owner (to LIVE, to
- *     EXITED) and by a thread that takes over an exited object (EXITED to
- *     SETUP, with compare-and-swap).
+ *     EXITING, to EXITED) and by a thread that takes over an exited object
+ *     (EXITED to SETUP, with compare-and-swap).
+ *   - `generation` is raised by one each time the object gets an owner,
+ *     while the state is SETUP. A thread that reads the fields of another
+ *     thread's object reads it before and after: if it changed, the object
+ *     changed owner in between and what was read is not one thread's.
  *   - The identity fields are written by the owner while the state is SETUP.
  *     Any thread may read them without a lock while the state is LIVE. They
  *     change when the object is taken over after its thread has exited, so a
@@ -77,6 +114,7 @@ typedef enum pinsight_thread_discovery {
  */
 typedef struct pinsight_thread {
   struct pinsight_thread *next; /* the list of all objects; see above */
+  unsigned int generation;      /* the number of owners the object has had */
 
   /* ---- identity ---- */
   int tid;                     /* the OS thread id, gettid() */
@@ -99,7 +137,9 @@ typedef struct pinsight_thread {
     long local_id; /* the domain's own number for this thread (OpenMP: the
                     * runtime's thread number; Python: PyThreadState.id);
                     * -1 = none. A domain that binds the thread with -1
-                    * may set its number once, later (Python does). */
+                    * may set its number once, later, with
+                    * pinsight_thread_set_local_id (Python does). Another
+                    * thread reads it with an atomic load. */
     void *data;    /* the domain's own per-thread state; NULL = none. The
                     * domain owns it: it allocates it however it likes and
                     * frees it in its exit hook (see
@@ -164,9 +204,34 @@ static inline pinsight_thread_t *pinsight_thread_self(void) {
 }
 
 /**
+ * Write a thread_info record about the thread with object `t`
+ * (pinsight_thread_record.c; nothing is done when no session records the
+ * event). The registry calls it at register, bind and exit;
+ * pinsight_thread_table_emit calls it for a burst. `reason` is a
+ * pinsight_thread_record_reason_t; `seq` is the burst's number for
+ * PINSIGHT_THREAD_RECORD_MANIFEST and 0 otherwise. pinsight_thread.c has an
+ * empty weak definition, for a program that links the registry without the
+ * record's file.
+ */
+void pinsight_thread_record(pinsight_thread_t *t, int reason, uint64_t seq);
+
+/**
+ * 1 if a session records thread_info: a manifest burst is worth writing for
+ * the thread table alone.
+ */
+int pinsight_thread_record_enabled(void);
+
+/**
+ * Write one thread_info record (reason `manifest`) for every live thread, as
+ * part of manifest burst number `seq`. Called by pinsight_manifest_emit; the
+ * one place to turn the replay of the thread table off.
+ */
+void pinsight_thread_table_emit(uint64_t seq);
+
+/**
  * A domain marks the thread as one it uses, and records its own number for
  * it. Called by the thread itself. Only the first call for a domain has an
- * effect.
+ * effect; it writes a thread_info record.
  *
  * @param t        the calling thread's object
  * @param domain   the domain's index (OpenMP_domain_index, ...)
@@ -184,7 +249,18 @@ static inline int pinsight_thread_bind(pinsight_thread_t *t, int domain,
    * local_id visible to another thread no later than the bit (see
    * pinsight_thread_is_bound). */
   __atomic_store_n(&t->bound, t->bound | bit, __ATOMIC_RELEASE);
+  pinsight_thread_record(t, PINSIGHT_THREAD_RECORD_BIND, 0);
   return 1;
+}
+
+/**
+ * A domain that bound the thread without a number sets the number, once.
+ * Called by the thread itself; writes a thread_info record.
+ */
+static inline void pinsight_thread_set_local_id(pinsight_thread_t *t,
+                                                int domain, long local_id) {
+  __atomic_store_n(&t->domain[domain].local_id, local_id, __ATOMIC_RELEASE);
+  pinsight_thread_record(t, PINSIGHT_THREAD_RECORD_BIND, 0);
 }
 
 /**

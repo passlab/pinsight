@@ -13,8 +13,9 @@ from dataclasses import dataclass
 
 _ts_re  = re.compile(r'^\[(\d\d):(\d\d):(\d\d)\.(\d{9})\]')
 # All PInsight providers end in _lttng_ust; most are named <X>_pinsight_lttng_ust
-# (provider reported as "<X>"), but two are pinsight_<X>_lttng_ust
-# (pinsight_enter_exit, pinsight_manifest — reported with that full prefix).
+# (provider reported as "<X>"), but three are pinsight_<X>_lttng_ust
+# (pinsight_enter_exit, pinsight_manifest, pinsight_thread — reported with
+# that full prefix).
 # The old pattern (\S+?)_pinsight_lttng_ust silently dropped those two.
 _ev_re  = re.compile(r'(\S+?)_lttng_ust:(\w+):')
 _host_re= re.compile(r'hostname = "([^"]*)"')
@@ -33,7 +34,7 @@ class Event:
     t_ns: int
     host: str
     provider: str   # pmpi | roctracer | cupti | ompt | pysysmon | energy |
-                    # pinsight_enter_exit | pinsight_manifest
+                    # pinsight_enter_exit | pinsight_manifest | pinsight_thread
     name: str       # e.g. MPI_Isend_begin, hipKernelActivity, manifest_kv
     fields: dict    # raw string values keyed by field name
 
@@ -50,6 +51,29 @@ class Event:
 def _to_ns(h, mi, s, f):
     return ((int(h)*3600+int(mi)*60+int(s))*1_000_000_000)+int(f)
 
+def _parse_line(line):
+    """One line of babeltrace2 text -> Event, or None if it is not a record."""
+    tm = _ts_re.match(line)
+    if not tm: return None
+    em = _ev_re.search(line)
+    if not em: return None
+    hm = _host_re.search(line) or _tracehost_re.match(line)
+    prov = em.group(1)
+    if prov.endswith("_pinsight"):
+        prov = prov[:-9]   # pmpi_pinsight -> pmpi (etc.)
+    return Event(t_ns=_to_ns(*tm.groups()),
+                 host=hm.group(1) if hm else "",
+                 provider=prov, name=em.group(2),
+                 fields=dict(_fld_re.findall(line)))
+
+def events_from_text(path):
+    """Events of a file that holds babeltrace2's text output of a trace."""
+    with open(path, errors="replace") as f:
+        for line in f:
+            ev = _parse_line(line)
+            if ev is not None:
+                yield ev
+
 def _events_one(trace_dirs, babeltrace="babeltrace2"):
     """Sequential path: one babeltrace2 over the given dirs (merged stream)."""
     proc = subprocess.Popen([babeltrace] + list(trace_dirs),
@@ -57,18 +81,9 @@ def _events_one(trace_dirs, babeltrace="babeltrace2"):
                             text=True, bufsize=1<<20)
     try:
         for line in proc.stdout:
-            tm = _ts_re.match(line)
-            if not tm: continue
-            em = _ev_re.search(line)
-            if not em: continue
-            hm = _host_re.search(line) or _tracehost_re.match(line)
-            prov = em.group(1)
-            if prov.endswith("_pinsight"):
-                prov = prov[:-9]   # pmpi_pinsight -> pmpi (etc.)
-            yield Event(t_ns=_to_ns(*tm.groups()),
-                        host=hm.group(1) if hm else "",
-                        provider=prov, name=em.group(2),
-                        fields=dict(_fld_re.findall(line)))
+            ev = _parse_line(line)
+            if ev is not None:
+                yield ev
     finally:
         # No orphaned decoders: kill on abnormal exit (harmless after normal
         # completion). Workers convert SIGTERM to SystemExit so this runs.
@@ -226,6 +241,68 @@ def manifests(trace_dirs, at_ns=None, babeltrace="babeltrace2"):
             if k:
                 d[k] = ev.s("value", "")
     return out
+
+# ---------------- threads ---------------------------------------------------
+# What PInsight knows about a thread is the record thread_info (provider
+# pinsight_thread): tid, role, is_main and the domains that have used the
+# thread, each with the domain's own number where it has one
+# ("Python:1,OpenMP:0,CUDA"). Every record is complete. Its `reason` says why
+# it was written: register (the thread's first call into PInsight), bind (a
+# domain used it for the first time or set its number), exit, or manifest
+# (every manifest burst lists every live thread, so a session that starts
+# late still gets the table).
+#   A burst is written by one thread about the others, without a lock, so a
+# manifest record about a thread can come just after that thread's exit
+# record, or carry an older domain list than the record before it. The rule:
+#   - a thread's life starts with a register record, or with the first record
+#     about its (host, pid, tid) when the session started later;
+#   - it ends with an exit record; after that only a register record starts a
+#     thread with this tid again (the OS reuses thread ids), and a manifest
+#     record is ignored;
+#   - domains are only added: a life's domains are the union over its
+#     records, and a domain's number is the one any record gives.
+
+def _domains_parse(text):
+    out = {}
+    for item in (text or "").split(","):
+        if not item:
+            continue
+        name, _, num = item.partition(":")
+        out[name] = int(num) if num else None
+    return out
+
+def thread_table(evs):
+    """The threads of a trace, from its thread_info records, by the rule
+    above. evs: Events in time order (events(...) or events_from_text(...)).
+    Returns a list of dicts, one per life of a thread, in the order the lives
+    start: host, pid, tid, role, is_main, domains ({name: number or None}),
+    first_ns (time of the first record), exit_ns (time of the exit record;
+    None if the trace has none: the main thread, a thread alive at the end)."""
+    lives, cur = [], {}
+    for ev in evs:
+        if ev.provider != "pinsight_thread" or ev.name != "thread_info":
+            continue
+        key = (ev.host, ev.i("pid"), ev.i("tid"))
+        reason = ev.s("reason")
+        life = cur.get(key)
+        if life is not None and life["exit_ns"] is not None and reason != "register":
+            continue                      # after its exit: not this thread
+        if life is None or reason == "register":
+            life = {"host": key[0], "pid": key[1], "tid": key[2],
+                    "role": ev.s("role"), "is_main": ev.i("is_main", 0),
+                    "domains": {}, "first_ns": ev.t_ns, "exit_ns": None}
+            lives.append(life)
+            cur[key] = life
+        for name, num in _domains_parse(ev.s("domains")).items():
+            if num is not None or name not in life["domains"]:
+                life["domains"][name] = num
+        if reason == "exit":
+            life["exit_ns"] = ev.t_ns
+    return lives
+
+def threads(trace_dirs, babeltrace="babeltrace2"):
+    """thread_table of the traces in trace_dirs."""
+    return thread_table(events(trace_dirs, babeltrace))
 
 def load_run_manifest(path):
     """The run-level sidecar (run_manifest.json, written by

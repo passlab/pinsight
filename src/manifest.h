@@ -15,9 +15,12 @@
  * constructor after config load, before the first emit. */
 void pinsight_manifest_init(void);
 
-/* Emit one burst. reason = "init" | "mpi_init" | "periodic" | "window" |
+/* Emit one burst: one manifest_process + N manifest_kv, then one thread_info
+ * per live thread (the thread table, pinsight_thread.h), all sharing `seq`.
+ * reason = "init" | "mpi_init" | "periodic" | "window" |
  * "fini". Never fails; skips unknowable keys; skips even the fact-gathering
- * when no session subscribes to the provider (tracepoint_enabled guard).
+ * when no session subscribes to either provider (tracepoint_enabled guard;
+ * each part is written only if its own provider is recorded).
  * Thread-safety: callers are the constructor/MPI_Init wrapper (app thread)
  * and the control thread; concurrent bursts would interleave kv events but
  * per-(seq) payloads stay self-consistent — consumers pair by seq. */

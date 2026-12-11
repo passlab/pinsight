@@ -134,7 +134,7 @@ static inline void pysysmon_ensure_thread_init(pinsight_thread_t *t,
      * take that one, so samples and trace records agree. */
     int adopted = pysysmon_sampler_adopt_thread_id(PyThreadState_Get());
     if (adopted >= 0 && t->domain[Python_domain_index].local_id < 0)
-      t->domain[Python_domain_index].local_id = adopted;
+      pinsight_thread_set_local_id(t, Python_domain_index, adopted);
     /* The only atomic step: take the next domain-specific ID, unless the
      * thread has one (idempotent per thread; kept in the slot's local_id). */
     int py_tid = pysysmon_get_thread_id();

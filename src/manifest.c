@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "manifest.h"
+#include "pinsight.h"
 #include "pinsight_config.h"
 #include "trace_config.h"
 
@@ -270,12 +271,8 @@ static const char *gpu_dev_offset_str(char *buf, size_t cap) {
   return buf;
 }
 
-void pinsight_manifest_emit(const char *reason) {
-  /* Skip even the fact-gathering when no session subscribes. */
-  if (!lttng_ust_tracepoint_enabled(pinsight_manifest_lttng_ust, manifest_process))
-    return;
-
-  uint64_t seq = __atomic_fetch_add(&manifest_seq, 1, __ATOMIC_SEQ_CST);
+/* The process part of a burst: manifest_process and the manifest_kv facts. */
+static void manifest_emit_process(uint64_t seq, const char *reason) {
   uint32_t wgen = lexgion_default_trace_config
                       ? lexgion_default_trace_config->end_action.generation
                       : 0;
@@ -334,4 +331,21 @@ void pinsight_manifest_emit(const char *reason) {
       }
     }
   }
+}
+
+void pinsight_manifest_emit(const char *reason) {
+  /* Skip even the fact-gathering when no session subscribes. A burst has two
+   * parts, each recorded by its own provider: the process facts and the
+   * thread table (one thread_info per live thread, pinsight_thread.h). */
+  int want_process = lttng_ust_tracepoint_enabled(pinsight_manifest_lttng_ust,
+                                                  manifest_process);
+  int want_threads = pinsight_thread_record_enabled();
+  if (!want_process && !want_threads)
+    return;
+
+  uint64_t seq = __atomic_fetch_add(&manifest_seq, 1, __ATOMIC_SEQ_CST);
+  if (want_process)
+    manifest_emit_process(seq, reason);
+  if (want_threads)
+    pinsight_thread_table_emit(seq);
 }

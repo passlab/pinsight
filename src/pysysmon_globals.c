@@ -39,12 +39,14 @@ void pinsight_control_python_apply_mode(void) {
 
 int pysysmon_get_thread_id(void) {
   pinsight_thread_t *t = pinsight_thread_self();
-  long *id = &t->domain[Python_domain_index].local_id;
-  if (__builtin_expect(*id < 0, 0)) {
-    /* the thread's first request: take the next number. The number is set
-     * before the bit of the binding, for a thread that reads both. */
-    *id = __atomic_fetch_add(&pysysmon_thread_counter, 1, __ATOMIC_RELAXED);
-    pinsight_thread_bind(t, Python_domain_index, *id);
+  long id = t->domain[Python_domain_index].local_id;
+  if (__builtin_expect(id < 0, 0)) {
+    /* the thread's first request: take the next number. A thread that the
+     * Python domain bound without a number (when it made the thread's
+     * Python state) gets the number set; both write the thread record. */
+    id = __atomic_fetch_add(&pysysmon_thread_counter, 1, __ATOMIC_RELAXED);
+    if (!pinsight_thread_bind(t, Python_domain_index, id))
+      pinsight_thread_set_local_id(t, Python_domain_index, id);
   }
-  return (int)*id;
+  return (int)id;
 }

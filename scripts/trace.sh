@@ -110,6 +110,7 @@ fi
 # list keeps every PInsight domain traced even if that catch-all is disabled.)
 lttng enable-event --userspace ${CHANNEL_OPT} pinsight_enter_exit_lttng_ust:'*'
 lttng enable-event --userspace ${CHANNEL_OPT} pinsight_manifest_lttng_ust:'*'       # Manifest
+lttng enable-event --userspace ${CHANNEL_OPT} pinsight_thread_lttng_ust:'*'         # Thread records
 lttng enable-event --userspace ${CHANNEL_OPT} ompt_pinsight_lttng_ust:'*'
 lttng enable-event --userspace ${CHANNEL_OPT} pmpi_pinsight_lttng_ust:'*'
 lttng enable-event --userspace ${CHANNEL_OPT} cupti_pinsight_lttng_ust:'*'

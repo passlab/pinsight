@@ -71,6 +71,8 @@ set(SOURCE_FILES
         src/manifest.c
         src/manifest.h
         src/manifest_lttng_ust_tracepoint.h
+        src/pinsight_thread_record.c
+        src/pinsight_thread_lttng_ust_tracepoint.h
         src/common_tp_fields_global_lttng_ust_tracepoint.h
         src/app_knob.h
         src/app_knob.c

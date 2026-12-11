@@ -18,6 +18,14 @@
 #   T7  Python + MPI + OpenMP (+ CUDA when there is a GPU), two ranks
 #   T8  native MPI + OpenMP + CUDA, two ranks
 #
+# The thread record, thread_info (design: thread_management_step2_design.md):
+#   T9  a session that starts after the threads exist gets the thread table
+#       from the next manifest burst
+#   T10 a thread's life: register, bind and exit records
+#   T11 manifest bursts while threads come and go: the reader's rule gives
+#       the right thread table
+#   T12 the domains of a thread in its record (Python, OpenMP, MPI, CUDA)
+#
 # A check marked XFAIL is a known failure of the code as it is today
 # (design: pinsight-eval/docs/design/thread_management_design.md). It does not
 # fail the script. When such a check starts to pass the script reports XPASS
@@ -40,7 +48,7 @@ BT=$(command -v babeltrace2 || command -v babeltrace)
 LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 S=thrid
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-T1 T2 T3 T4 T5 T6 T7 T8}
+CASES=${*:-T1 T2 T3 T4 T5 T6 T7 T8 T9 T10 T11 T12}
 PASS=0; FAIL=0; XFAIL=0; XPASS=0; SKIP=0
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -59,7 +67,13 @@ finish() { lttng destroy $S >/dev/null; "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"; 
 cfg() { printf '%s\n' "$@" > "$W/cfg"; }
 OMP=ompt_pinsight_lttng_ust; CUDA=cupti_pinsight_lttng_ust; PY=pysysmon_pinsight_lttng_ust
 MPI=pmpi_pinsight_lttng_ust
+THR=pinsight_thread_lttng_ust; MAN=pinsight_manifest_lttng_ust
 
+handles_usr1() { # wait (at most 10 s) until process $1 catches SIGUSR1: PInsight has started in it
+  local i m; for i in $(seq 200); do
+    m=$(sed -n 's/^SigCgt:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null) || return 1
+    [ -n "$m" ] && [ $(( 0x$m & 0x200 )) -ne 0 ] && return 0; sleep 0.05
+  done; return 1; }
 have_python() { [ -e "$LIBDIR/_pinsight_python.so" ] && "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; }
 have_cuda() { command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 && echo '#include <cuda_runtime_api.h>' | $CLANG -fsyntax-only -x c - 2>/dev/null; }
 have_mpi() { command -v "$MPICC" >/dev/null && command -v "$MPIRUN" >/dev/null && ldd "$PINSIGHT_LIB" | grep -q libmpi; }
@@ -270,6 +284,87 @@ T8)
   ok "MPI begin/end difference" "$(st begin_end_diff mpi)" 0
   ok "OpenMP begin/end difference" "$(st begin_end_diff openmp)" 0
   ok "CUDA begin/end difference" "$(st begin_end_diff cuda)" 0
+  ;;
+T9)
+  echo "== T9: thread records for a session that starts late =="
+  $CLANG -fopenmp -g -O1 -o "$W/thread_late" "$HERE/thread_late.c" || { ok "compile" failed ok; continue; }
+  cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
+  lttng destroy $S >/dev/null 2>&1
+  PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/thread_late" 30 >"$W/out" 2>"$W/err" & LATE=$!
+  handles_usr1 $LATE; sleep 0.5          # the team of 4 exists, no session yet
+  session $OMP $THR $MAN; sleep 0.3
+  kill -USR1 $LATE; wait $LATE; finish   # the reload writes a manifest burst
+  ok "program output" "$(grep -c '^thread_late 180$' "$W/out")" 1
+  ok "register records (the threads registered before the session)" "$(st ti_count register)" 0
+  ok "OS threads with OpenMP records" "$(st threads openmp)" 4
+  ok "... without a thread record that names OpenMP" "$(st ti_threads_without openmp OpenMP)" 0
+  ok "OpenMP numbers of the four threads" "$(st ti_numbers OpenMP)" "0,1,2,3"
+  ok "threads by role" "$(st ti_roles)" "application=4,utility=1"
+  ok "thread records a thread wrote about itself: tid is not the OS thread id" "$(st ti_tid_not_vtid)" 0
+  ok "main thread in the last burst" "$(st ti_main_in_last_burst)" 1
+  ;;
+T10)
+  echo "== T10: the thread records of a thread's life =="
+  $CLANG -fopenmp -g -O1 -o "$W/thread_life" "$HERE/thread_life.c" -lpthread || { ok "compile" failed ok; continue; }
+  cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
+  session $OMP $THR $MAN; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/thread_life" 400 8 >"$W/out" 2>"$W/err"; finish
+  ok "program output" "$(cat "$W/out")" "thread_life 1200"
+  ok "OS threads with OpenMP records (400 threads and at most 8 workers), in range" \
+     "$(n=$(st threads openmp); [ "$n" -ge 401 ] && [ "$n" -le 408 ] && echo 1 || echo 0)" 1
+  ok "... without a thread record that names OpenMP" "$(st ti_threads_without openmp OpenMP)" 0
+  ok "lives in the thread table == exit records + 1 (the main thread)" "$(st ti_lives)" "$(( $(st ti_count exit) + 1 ))"
+  ok "lives without an exit record that are not the main thread" "$(st ti_lives_open_not_main)" 0
+  ok "exit records of the main thread" "$(st ti_main_exits)" 0
+  ok "main thread in the last burst" "$(st ti_main_in_last_burst)" 1
+  ok "bind records >= OpenMP threads (1 = yes)" "$([ "$(st ti_count bind)" -ge "$(st threads openmp)" ] && echo 1 || echo 0)" 1
+  ok "thread records a thread wrote about itself: tid is not the OS thread id" "$(st ti_tid_not_vtid)" 0
+  ok "threads that wrote a record after their exit record" "$(st ti_exit_not_last)" 0
+  ok "OpenMP begin/end difference" "$(st begin_end_diff openmp)" 0
+  ;;
+T11)
+  echo "== T11: manifest bursts while threads come and go =="
+  $CLANG -fopenmp -g -O1 -o "$W/thread_life" "$HERE/thread_life.c" -lpthread || { ok "compile" failed ok; continue; }
+  cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
+  session $THR $MAN
+  PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/thread_life" 20000 8 >"$W/out" 2>"$W/err" & LIFE=$!
+  handles_usr1 $LIFE                     # PInsight's handler is installed
+  while kill -USR1 $LIFE 2>/dev/null; do sleep 0.002; done; wait $LIFE; RC=$?; finish
+  ok "exit status" "$RC" 0
+  ok "program output" "$(cat "$W/out" | tail -1)" "thread_life 60000"
+  ok "bursts during the run, more than 50 (1 = yes)" "$([ "$(grep -c "$MAN:manifest_process:" "$W/t.txt")" -gt 50 ] && echo 1 || echo 0)" 1
+  ok "burst records about a thread before its register record" "$(st ti_manifest_before_register)" 0
+  ok "lives in the thread table == exit records + 1 (the main thread)" "$(st ti_lives)" "$(( $(st ti_count exit) + 1 ))"
+  ok "lives without an exit record that are not the main thread" "$(st ti_lives_open_not_main)" 0
+  ok "thread records a thread wrote about itself: tid is not the OS thread id" "$(st ti_tid_not_vtid)" 0
+  ;;
+T12)
+  echo "== T12: the domains of a thread in its thread record =="
+  if have_python; then
+    build_ompwork || { ok "compile" failed ok; continue; }
+    cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
+    session $PY $OMP $THR $MAN; pyrun "$HERE/py_omp.py" "$W/libompwork.so"; finish
+    ok "Python + OpenMP: program output" "$(grep -x '[0-9]*' "$W/out" | head -1)" 4995000
+    ok "Python + OpenMP: threads named by both, each with a number" "$(st ti_threads_with numbered Python OpenMP)" 2
+    ok "Python + OpenMP: Python numbers" "$(st ti_numbers Python)" "0,1"
+    ok "Python + OpenMP: OpenMP threads without a thread record that names OpenMP" "$(st ti_threads_without openmp OpenMP)" 0
+  else skip "Python + OpenMP: no Python support next to $PINSIGHT_LIB"; fi
+  if have_mpi; then
+    $MPICC -fopenmp -g -O1 -o "$W/mpi_omp" "$HERE/mpi_omp.c" -lpthread 2>"$W/err" || { ok "compile" failed ok; continue; }
+    cfg '[MPI.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
+    session $MPI $OMP $THR $MAN
+    $MPIRUN -np 2 env PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/mpi_omp" >"$W/out" 2>"$W/err"; finish
+    ok "MPI + OpenMP: ranks that finished" "$(grep -c '^mpi_omp rank [01]: 3 100 1$' "$W/out")" 2
+    ok "MPI + OpenMP: threads named by MPI (main, worker, pthread per rank)" "$(st ti_threads_with MPI)" 6
+    ok "MPI + OpenMP: threads named by both" "$(st ti_threads_with MPI OpenMP)" 4
+    ok "MPI + OpenMP: MPI threads without a thread record that names MPI" "$(st ti_threads_without mpi MPI)" 0
+  else skip "MPI + OpenMP: no MPI, or $PINSIGHT_LIB built without MPI"; fi
+  if have_cuda; then
+    $CLANG -fopenmp -g -O1 -o "$W/omp_cuda" "$HERE/omp_cuda.c" -lcudart || { ok "compile" failed ok; continue; }
+    cfg '[OpenMP.tracing]' '    trace_mode = TRACING' '[CUDA.tracing]' '    trace_mode = TRACING'
+    session $OMP $CUDA $THR $MAN; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/omp_cuda" >"$W/out" 2>"$W/err"; finish
+    ok "OpenMP + CUDA: threads named by both" "$(st ti_threads_with OpenMP CUDA)" 2
+    ok "OpenMP + CUDA: CUDA threads without a thread record that names CUDA" "$(st ti_threads_without cuda CUDA)" 0
+  else skip "OpenMP + CUDA: no GPU or no CUDA headers"; fi
   ;;
 *) echo "unknown case $c"; FAIL=$((FAIL+1));;
 esac; done

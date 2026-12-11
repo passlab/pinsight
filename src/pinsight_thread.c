@@ -47,6 +47,18 @@ static size_t entry_bytes; /* sizeof(pinsight_thread_t), in whole pages */
 static void (*thread_exit_hook[MAX_NUM_DOMAINS])(pinsight_thread_t *t);
 
 PINSIGHT_THREAD_TLS pinsight_thread_t *pinsight_thread = NULL;
+
+/* The thread record is written by pinsight_thread_record.c. These two are
+ * what a program gets that links the registry without that file (the
+ * registry's own test, the config parser test): no record. */
+__attribute__((weak)) void pinsight_thread_record(pinsight_thread_t *t,
+                                                  int reason, uint64_t seq) {
+  (void)t;
+  (void)reason;
+  (void)seq;
+}
+__attribute__((weak)) int pinsight_thread_record_enabled(void) { return 0; }
+
 /* How often this thread's exit function has put itself off. */
 static __thread unsigned char exit_rounds;
 
@@ -58,8 +70,8 @@ static pinsight_thread_t out_of_memory_thread;
 
 /* ---- objects ---- */
 
-/* The fields a thread starts with. Leaves `next` and the two arrays alone;
- * `state` becomes SETUP. */
+/* The fields a thread starts with. Leaves `next`, `generation` and the two
+ * arrays alone; `state` becomes SETUP. */
 static void entry_init_fields(pinsight_thread_t *t, int tid, int role,
                               int is_main) {
   size_t from = offsetof(pinsight_thread_t, tid);
@@ -143,6 +155,13 @@ static void pinsight_thread_exit(void *arg) {
     return;
   }
 
+  /* The exit record, while the domains' slots are whole. The state goes to
+   * EXITING first: a manifest burst visits live threads only, so it writes
+   * no record about this thread from here on (one that read the state just
+   * before may still write one; see the reader's rule in the header). */
+  __atomic_store_n(&t->state, PINSIGHT_THREAD_EXITING, __ATOMIC_RELEASE);
+  pinsight_thread_record(t, PINSIGHT_THREAD_RECORD_EXIT, 0);
+
   /* A domain owns its data and frees it in its own hook; the registry only
    * clears the pointer, so that no stale pointer stays in the object. */
   for (int d = 0; d < MAX_NUM_DOMAINS; d++) {
@@ -218,14 +237,19 @@ pinsight_thread_t *pinsight_thread_register(int role) {
   }
 
   entry_init_fields(t, tid, role, is_main);
-  __atomic_store_n(&t->state, PINSIGHT_THREAD_LIVE, __ATOMIC_RELEASE);
-  if (is_new)
-    entry_add_to_list(t); /* other threads see it now */
-
+  __atomic_store_n(&t->generation, t->generation + 1, __ATOMIC_RELEASE);
   pinsight_thread = t;
   /* The exit function is not called for a thread that is still running when
    * the process ends; that is the usual case for the main thread. */
   pthread_setspecific(exit_key, t);
+
+  /* The register record is written before other threads can see the object
+   * (LIVE and on the list), so that no manifest burst writes a record about
+   * this thread before it. */
+  pinsight_thread_record(t, PINSIGHT_THREAD_RECORD_REGISTER, 0);
+  __atomic_store_n(&t->state, PINSIGHT_THREAD_LIVE, __ATOMIC_RELEASE);
+  if (is_new)
+    entry_add_to_list(t); /* other threads see it now */
   return t;
 }
 

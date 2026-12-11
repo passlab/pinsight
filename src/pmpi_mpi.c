@@ -181,6 +181,8 @@ int MPI_get_rank(void) {
   const void *mpi_codeptr = NULL;                                              \
   if (DOMAIN_TRACE_ACTIVE(domain_trace_config[MPI_domain_index].mode)) {       \
     _pt = pinsight_thread_self();                                              \
+    /* MPI uses the thread: its thread record names MPI from the first call */ \
+    pinsight_thread_bind(_pt, MPI_domain_index, -1);                           \
     mpi_codeptr = __builtin_return_address(0);                                 \
     lexgion_record_t *_record =                                                \
         lexgion_begin(_pt, MPI_domain_index, MPI_FUNC##_LEXGION, mpi_codeptr); \

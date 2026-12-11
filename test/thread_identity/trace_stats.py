@@ -12,6 +12,12 @@ step 3).
 import collections
 import re
 import sys
+import os
+
+# The thread table is built by the reader's own function, so that the rule
+# for thread_info records exists once (analysis/pinsight_reader.py).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'analysis'))
+import pinsight_reader
 
 EV = re.compile(r' (\w+_lttng_ust):(\w+): ')
 VTID = re.compile(r'\bvtid = (\d+)')
@@ -27,6 +33,27 @@ NOT_THREAD_RECORDS = {'cuda_clock_calibration', 'code_manifest', 'stack_sample'}
 
 def thread_record(event):
     return event not in NOT_THREAD_RECORDS and not event.endswith('Activity')
+
+THREAD_PROVIDER = 'pinsight_thread_lttng_ust'
+REASON = re.compile(r'\breason = "(\w+)"')
+SEQ = re.compile(r'\bseq = (\d+)')
+
+
+def thread_infos(path):
+    """(writer (pid, vtid), pid, tid, reason, seq, line number) per thread_info record."""
+    for n, line in enumerate(open(path, errors='replace')):
+        if ' ' + THREAD_PROVIDER + ':thread_info: ' not in line:
+            continue
+        v = VTID.search(line)
+        pid = VPID.search(line)
+        w = (int(pid.group(1)), int(v.group(1))) if v and pid else None
+        yield (w, w[0] if w else 0, int(TID.search(line).group(1)),
+               REASON.search(line).group(1), int(SEQ.search(line).group(1)), n)
+
+
+def thread_lives(path):
+    return pinsight_reader.thread_table(pinsight_reader.events_from_text(path))
+
 
 PROVIDER = {'openmp': 'ompt_pinsight_lttng_ust', 'cuda': 'cupti_pinsight_lttng_ust',
             'python': 'pysysmon_pinsight_lttng_ust', 'mpi': 'pmpi_pinsight_lttng_ust'}
@@ -104,6 +131,64 @@ def main():
         want = {PROVIDER[p] for p in args}
         print(sum(1 for p, e, v, g, _ in records(path)
                   if p in want and thread_record(e) and v is not None and g != v[1]))
+    elif metric == 'ti_count':                # thread_info records with the given reason
+        print(sum(1 for _, _, _, r, _, _ in thread_infos(path) if r == args[0]))
+    elif metric == 'ti_tid_not_vtid':         # records a thread writes about itself whose tid is not the writer's
+        print(sum(1 for w, _, t, r, _, _ in thread_infos(path) if r != 'manifest' and w[1] != t))
+    elif metric == 'ti_exit_not_last':        # threads that wrote a record after their exit record
+        last, ex = {}, {}
+        for n, line in enumerate(open(path, errors='replace')):
+            v, pid = VTID.search(line), VPID.search(line)
+            if v and pid and EV.search(line):
+                last[(int(pid.group(1)), int(v.group(1)))] = n
+        for w, _, _, r, _, n in thread_infos(path):
+            if r == 'exit':
+                ex[w] = n
+        print(sum(1 for w, n in ex.items() if last[w] != n))
+    elif metric == 'ti_manifest_before_register':  # a burst's record about a thread before the thread's own register record
+        seen, bad = set(), 0
+        for _, pid, t, r, _, _ in thread_infos(path):
+            if r == 'register' and (pid, t) in seen:
+                bad += 1
+            if r == 'exit':
+                seen.discard((pid, t))
+            elif r == 'manifest':
+                seen.add((pid, t))
+        print(bad)
+    elif metric == 'ti_lives':                # lives of threads in the thread table
+        print(len(thread_lives(path)))
+    elif metric == 'ti_lives_open':           # lives without an exit record
+        print(sum(1 for l in thread_lives(path) if l['exit_ns'] is None))
+    elif metric == 'ti_lives_open_not_main':  # ... that are not a main thread
+        print(sum(1 for l in thread_lives(path) if l['exit_ns'] is None and not l['is_main']))
+    elif metric == 'ti_main_exits':           # exit records of a main thread
+        print(sum(1 for l in thread_lives(path) if l['is_main'] and l['exit_ns'] is not None))
+    elif metric == 'ti_roles':                # lives per role, "application=N,utility=M"
+        c = collections.Counter(l['role'] for l in thread_lives(path))
+        print(','.join('%s=%d' % kv for kv in sorted(c.items())))
+    elif metric == 'ti_main_in_last_burst':   # processes whose last burst lists the main thread
+        last, mains = {}, collections.defaultdict(set)
+        lives = thread_lives(path)
+        main_tid = {(l['pid'], l['tid']) for l in lives if l['is_main']}
+        for _, pid, t, r, seq, _ in thread_infos(path):
+            if r == 'manifest':
+                last[pid] = max(last.get(pid, -1), seq)
+                if (pid, t) in main_tid:
+                    mains[pid].add(seq)
+        print(sum(1 for pid, seq in last.items() if seq in mains[pid]))
+    elif metric == 'ti_threads_without':      # ti_threads_without PROVIDER DOMAIN: OS threads with records of the
+        # provider whose thread table entry is missing or does not name the domain
+        by, _, _ = numbers_by_thread(path, [args[0]])
+        named = {(l['pid'], l['tid']) for l in thread_lives(path) if args[1] in l['domains']}
+        print(sum(1 for v in by if v not in named))
+    elif metric == 'ti_threads_with':         # ti_threads_with [numbered] DOMAIN...: lives that name every domain
+        numbered = args[0] == 'numbered'      # numbered: ... each with a number
+        doms = args[1:] if numbered else args
+        print(sum(1 for l in thread_lives(path)
+                  if all(d in l['domains'] and (not numbered or l['domains'][d] is not None) for d in doms)))
+    elif metric == 'ti_numbers':              # ti_numbers DOMAIN: the domain's numbers of the lives that name it, sorted
+        print(','.join(str(n) for n in sorted(l['domains'][args[0]] for l in thread_lives(path)
+                                              if l['domains'].get(args[0]) is not None)))
     elif metric in ('sample_ids_per_tstate_bad', 'sample_function_id_mismatch', 'sample_count'):
         samples = [l for p, e, _, _, l in records(path) if e == 'stack_sample']
         if metric == 'sample_count':

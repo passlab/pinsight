@@ -66,14 +66,16 @@ static void pinsight_early_rank_init(void) {
  * situation that this is not true
  */
 void enter_pinsight_func() {
-  /* Register the main thread first: its records read pinsight_thread->tid. */
-  pinsight_thread_self();
   pid = getpid();
   gethostname(hostname, 48);
   // printf("entering pinsight at host: %s by process: %d\n", hostname, pid);
 #ifdef PINSIGHT_MPI
   pinsight_early_rank_init();
 #endif
+  /* Register the main thread before anything writes a record: records read
+   * pinsight_thread->tid. After pid and the rank guess are set, because the
+   * registration writes the thread's own record, which carries them. */
+  pinsight_thread_self();
   /* Parse config first so energy `measure` (and domain node-policies) are known
    * before energy init / the activity pool decide who measures. */
   initial_setup_config();
