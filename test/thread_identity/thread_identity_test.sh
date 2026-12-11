@@ -203,6 +203,11 @@ T5)
   if [ "$RC" = 0 ]; then
     ok "thread number after a nested region: program output" "$(head -1 "$W/out")" "omp_threads 39990010"
     ok "thread number after a nested region: omp_thread_num of the sections begins" "$(grep "$OMP:work_begin:" "$W/t.txt" | grep 'wstype = 2,' | grep -o 'omp_thread_num = [0-9-]*' | sed 's/.* = //' | sort | tr '\n' ' ')" "0 1 "
+    # and the region the records name is the outer region again (the one
+    # region with two threads that is begun once), also after the region
+    # that was begun inside a task
+    OUTER=$(grep "$OMP:parallel_begin:" "$W/t.txt" | grep 'team_size = 2,' | grep -o 'parallel_codeptr = 0x[0-9A-F]*' | sort | uniq -c | awk '$1 == 1 {print $4}')
+    ok "thread number after a nested region: region named by the sections begins" "$(grep "$OMP:work_begin:" "$W/t.txt" | grep 'wstype = 2,' | grep -o 'parallel_codeptr = 0x[0-9A-F]*' | sed 's/.* = //' | sort -u | tr '\n' ' ')" "$OUTER "
     ok "thread number after a nested region: begin/end difference" "$(st begin_end_diff openmp)" 0
   fi
   ;;

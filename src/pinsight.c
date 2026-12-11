@@ -134,8 +134,6 @@ lexgion_record_t *push_lexgion(pinsight_thread_t *t, lexgion_t *lgp,
   record->lgp = lgp;
   record->record_id = record_id;
   record->trace_bit = 0;
-  record->enclosing = NULL;
-  record->enclosing_value = 0;
   t->stack_top = top;
 
   return record;
@@ -286,8 +284,6 @@ lexgion_record_t *lexgion_begin_detached(pinsight_thread_t *t,
   record->lgp = lgp;
   record->record_id = lgp->counter;
   record->trace_bit = 0;
-  record->enclosing = NULL;
-  record->enclosing_value = 0;
   return record;
 }
 

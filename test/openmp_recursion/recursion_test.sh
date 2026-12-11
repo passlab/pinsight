@@ -13,6 +13,9 @@
 #   R2  max_num_traces = 10 on the recursive region: exactly 10 of its 90
 #       instances traced (not 10 + nesting depth), all pairs balanced
 #   R3  tracing_rate = 3 on the recursive region: exactly 30 of 90
+#   R4  descend(40) twice: 80 regions nested 40 deep on one thread. Every
+#       record of the recursive region names it, at its begin and at its end
+#       (the thread's context is right at every depth and after every return)
 #
 # Usage: ./recursion_test.sh   (env: PINSIGHT_LIB, CLANG)
 set -u
@@ -25,12 +28,13 @@ W=$(mktemp -d); trap 'lttng destroy omprec >/dev/null 2>&1; rm -rf "$W"' EXIT
 $CLANG -fopenmp -g -O1 -o "$W/omp_recur" "$HERE/omp_recur.c" || { echo "compile failed"; exit 1; }
 PASS=0; FAIL=0
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
-run() { # $1 = config file; trace text goes to $W/t.txt
+run() { # $1 = config file, then the program's arguments; trace text goes to $W/t.txt
+  local cfg=$1; shift
   rm -rf "$W/tr"; lttng destroy omprec >/dev/null 2>&1
   lttng create omprec --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=4M >/dev/null &&
     lttng enable-event -u -c ch 'ompt_pinsight_lttng_ust:*' >/dev/null && lttng start >/dev/null
   # setarch -R: fixed load address, so the region's address can go in a config
-  PINSIGHT_CONFIG_FILE="$1" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" setarch -R "$W/omp_recur" >/dev/null 2>"$W/err"
+  PINSIGHT_CONFIG_FILE="$cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" setarch -R "$W/omp_recur" "$@" >"$W/out" 2>"$W/err"
   lttng destroy omprec >/dev/null
   "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"
 }
@@ -60,6 +64,13 @@ printf '[OpenMP.tracing]\n    trace_mode = TRACING\n[Lexgion(%s)]\n    tracing_r
 run "$W/rate.cfg"
 ok "recursive region traced" "$(rec begin)" 30
 ok "its ends" "$(rec end)" 30
+ok "begin/end kinds that differ" "$(unbalanced)" 0
+echo "== R4: 40 levels deep =="
+run "$W/all.cfg" 40 2
+ok "program output" "$(cat "$W/out")" "omp_recur depth 40 calls 2 work 160"
+ok "parallel_begin" "$(n parallel_begin)" 81
+CP=$(grep "parallel_begin:" "$W/t.txt" | grep -o "parallel_codeptr = 0x[0-9A-F]*" | sort | uniq -c | sort -rn | head -1 | awk '{print $4}')
+ok "recursive region begins, ends" "$(rec begin),$(rec end)" "78,78"
 ok "begin/end kinds that differ" "$(unbalanced)" 0
 echo; [ $FAIL -eq 0 ] && echo "ALL PASS ($PASS)" || echo "$FAIL FAILED, $PASS passed"
 exit $FAIL

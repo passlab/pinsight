@@ -40,15 +40,15 @@ struct pinsight_openmp_thread;
     lttng_ust_field_integer(int, tid, t->tid) \
     lttng_ust_field_integer(int, omp_team_num, s->pub.team_num) \
     lttng_ust_field_integer(int, omp_thread_num, s->pub.thread_num) \
-    lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(s->parallel_codeptr)) \
-    lttng_ust_field_integer(unsigned int, parallel_record_id, s->parallel_record_id)
+    lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(s->cur.parallel_codeptr)) \
+    lttng_ust_field_integer(unsigned int, parallel_record_id, s->cur.parallel_record_id)
 #define COMMON_LTTNG_UST_TP_FIELDS_OMPT \
     COMMON_LTTNG_UST_TP_FIELDS_PROCESS \
 	LTTNG_UST_TP_FIELDS_BACKTRACE \
     COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD
 // For future tasking extension of OpenMP
-//    lttng_ust_field_integer_hex(long int, task_codeptr, s->task_codeptr) \
-//    lttng_ust_field_integer(unsigned int, task_record_id, s->task_record_id)
+//    lttng_ust_field_integer_hex(long int, task_codeptr, s->cur.task_codeptr) \
+//    lttng_ust_field_integer(unsigned int, task_record_id, s->cur.task_record_id)
 
 /* Energy/power tracing has its own dedicated provider (energy_pinsight_lttng_ust);
  * it is no longer piggy-backed onto OMPT tracepoints. The old ENERGY_LTTNG_UST_TP_*

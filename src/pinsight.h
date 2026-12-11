@@ -133,26 +133,6 @@ typedef struct lexgion_record_t {
                            * thread (recursion), and because threads of an
                            * OpenMP team emit events of an instance after the
                            * lexgion has started its next one. */
-  struct lexgion_record_t *enclosing; /* the record of the region instance
-                           * that encloses this one, where that is not the
-                           * record below it on the stack; set by the domain,
-                           * NULL at push. OpenMP: an implicit task's record
-                           * points to the record of the parallel region it
-                           * belongs to (on another thread's stack for a
-                           * worker; the thread's initial region for an
-                           * initial task); a parallel region's record points
-                           * to the record of the parallel region it is
-                           * nested in, NULL for an outermost region. The
-                           * target must stay open longer than the record
-                           * that points to it. */
-  int enclosing_value; /* a value of the enclosing level that the domain
-                        * saves when the instance begins and puts back when
-                        * it ends; 0 at push. OpenMP: in a parallel region's
-                        * record, the number the thread that begins the
-                        * region has in the team it is in at that point
-                        * (parallel_end puts it back). With nested regions
-                        * the records on the stack hold one saved number
-                        * each. */
 } lexgion_record_t;
 
 extern domain_trace_config_t domain_trace_config[];
