@@ -283,6 +283,47 @@ static inline lexgion_record_t *top_lexgion(pinsight_thread_t *t) {
   return (t->stack_top >= 0) ? &t->lexgion_stack[t->stack_top] : NULL;
 }
 
+/* ---- Domains whose calls do not nest on a thread (CUDA, HIP) ----
+ * The enter callback of a call is the thread's consistent point for the
+ * domain: no call of the domain is open on it, so no record of the domain is
+ * on top of its stack. The exit callback obeys the enter: it ends the record
+ * the enter opened, if it opened one, and reads no mode.
+ * (pinsight-eval/docs/design/mode_switch_design.md, sections 4.2 and 5.3) */
+
+/* 1 if the top record of the thread belongs to the domain */
+static inline int lexgion_top_is_domain(pinsight_thread_t *t, int domain) {
+  int i = t->stack_top;
+  return i >= 0 && t->lexgion_stack[i].lgp != NULL &&
+         t->lexgion_stack[i].lgp->domain == domain;
+}
+
+/* At an enter: a record of the domain on top is a leftover of a call whose
+ * exit was not delivered (the domain's callbacks were disabled while the call
+ * was open). Drop it. */
+static inline void lexgion_drop_leftover(pinsight_thread_t *t, int domain) {
+  while (__builtin_expect(lexgion_top_is_domain(t, domain), 0))
+    t->stack_top--;
+}
+
+/* At an exit: end the call's record if it is the top record of the thread,
+ * and return its lexgion and the trace decision its enter took. NULL, and
+ * nothing is popped, if the top record is not this call's: its enter was not
+ * recorded. */
+static inline lexgion_t *lexgion_end_top(pinsight_thread_t *t, int domain,
+                                         const void *codeptr_ra,
+                                         unsigned int *trace_bit) {
+  int i = t->stack_top;
+  if (i < 0)
+    return NULL;
+  lexgion_record_t *record = &t->lexgion_stack[i];
+  lexgion_t *lgp = record->lgp;
+  if (lgp == NULL || lgp->domain != domain || lgp->codeptr_ra != codeptr_ra)
+    return NULL;
+  *trace_bit = record->trace_bit;
+  t->stack_top = i - 1;
+  return lgp;
+}
+
 /* Is `record` one of the open records of t's lexgion stack? */
 static inline int lexgion_on_stack(pinsight_thread_t *t,
                                    lexgion_record_t *record) {

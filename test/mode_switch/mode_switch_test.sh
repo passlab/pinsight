@@ -12,19 +12,34 @@
 #       MPI_Recv: the call that began traced gets its end record
 #   S5  the mode is raised (MONITORING -> TRACING) while a rank is blocked in
 #       MPI_Recv: the call that began untraced gets no end record
+#   C1  CUDA starts OFF; a reload asks for TRACING: ignored, with one message
+#   C2  CUDA starts STANDBY; a reload asks for TRACING: the next calls are traced
+#   C3  CUDA starts TRACING, is switched to OFF, then asked for TRACING again
+#   C4  TRACING -> MONITORING while a thread is blocked in
+#       cudaDeviceSynchronize: the call that began traced gets its end record
+#   C5  MONITORING -> TRACING while a thread is blocked: no end record for
+#       the call that began untraced; the calls after it are traced
+#   C6  STANDBY -> TRACING while a thread is blocked: the callbacks are
+#       enabled inside the call, its exit arrives without an enter and is
+#       left out; the calls after it are traced
+#   C7  TRACING -> STANDBY while a thread is blocked, then back to TRACING:
+#       the callbacks are disabled inside the call, so its exit is never
+#       delivered and its begin record has no end record (the one loss the
+#       design accepts); the calls after it are traced, begin and end
 #
-# Usage: ./mode_switch_test.sh [S1 S2 ...]     default: all cases
+# Usage: ./mode_switch_test.sh [S1 C2 ...]     default: all cases
 #   env: PINSIGHT_LIB  libpinsight.so (default ../../build/libpinsight.so)
 #        MPICC, MPIRUN default mpicc, mpirun
+#        NVCC          default nvcc
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
-MPICC=${MPICC:-mpicc}; MPIRUN=${MPIRUN:-mpirun}
+MPICC=${MPICC:-mpicc}; MPIRUN=${MPIRUN:-mpirun}; NVCC=${NVCC:-nvcc}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
 S=modesw
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-S1 S2 S3 S4 S5}
+CASES=${*:-S1 S2 S3 S4 S5 C1 C2 C3 C4 C5 C6 C7}
 PASS=0; FAIL=0; SKIP=0
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -38,13 +53,51 @@ session() { # $@ = providers to record
 finish() { lttng destroy $S >/dev/null; "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"; }
 cfg() { printf '%s\n' "$@" > "$W/cfg"; }
 count() { grep -c " $1:$2: " "$W/t.txt"; }   # records of provider $1, event $2
-MPI=pmpi_pinsight_lttng_ust
+MPI=pmpi_pinsight_lttng_ust; CUDA=cupti_pinsight_lttng_ust
+have_cuda() { command -v "$NVCC" >/dev/null && ldd "$PINSIGHT_LIB" | grep -q libcupti && nvidia-smi -L >/dev/null 2>&1; }
 have_mpi() { command -v "$MPICC" >/dev/null && command -v "$MPIRUN" >/dev/null && ldd "$PINSIGHT_LIB" | grep -q libmpi; }
 waitfor() { local i; for i in $(seq 500); do [ -e "$1" ] && return 0; sleep 0.02; done; return 1; }
 # switch: write the config, signal the processes, give the control thread time
-# to read it. $1 = mode of MPI, rest = process ids
-switch_mpi() { local m=$1; shift; cfg '[MPI.tracing]' "    trace_mode = $m"; kill -USR1 "$@"; sleep 0.5; }
+# to read it. $1 = domain, $2 = its mode, rest = process ids
+switch() { local d=$1 m=$2; shift 2; cfg "[$d.tracing]" "    trace_mode = $m"; kill -USR1 "$@"; sleep 0.5; }
+switch_mpi() { switch MPI "$@"; }
 build() { [ -x "$W/$1" ] || "$MPICC" -g -O1 -o "$W/$1" "$HERE/$1.c" 2>"$W/cc.err"; }
+build_cuda() { [ -x "$W/$1" ] || "$NVCC" -g -O1 -o "$W/$1" "$HERE/$1.cu" 2>"$W/cc.err"; }
+cupti_path() { local c; for c in /usr/lib/x86_64-linux-gnu "${CUDA_PATH:-/usr/local/cuda}/extras/CUPTI/lib64" "${CUDA_PATH:-/usr/local/cuda}/targets/x86_64-linux/lib"; do
+  [ -e "$c/libcupti.so" ] && { echo "$c"; return; }; done; }
+# CUDA phases: $1 = starting mode, then the mode before each later phase;
+# 50 calls of cudaDeviceSynchronize per phase
+cuda_phases() {
+  local start=$1; shift; rm -rf "$W/d"; mkdir "$W/d"
+  cfg '[CUDA.tracing]' "    trace_mode = $start"; session $CUDA
+  PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" LD_LIBRARY_PATH="$(cupti_path):${LD_LIBRARY_PATH:-}" \
+    "$W/cuda_phases" "$W/d" $(( $# + 1 )) 50 >"$W/out" 2>"$W/err" &
+  local app=$! n=2 m
+  waitfor "$W/d/pid" || { kill $app 2>/dev/null; return 1; }
+  sleep 0.3
+  for m in "$@"; do switch CUDA "$m" "$(cat "$W/d/pid")"; touch "$W/d/go$n"; n=$((n+1)); sleep 0.3; done
+  wait $app; finish
+}
+# CUDA open call: $1 = starting mode, $2 = mode switched to while the thread is
+# blocked in cudaDeviceSynchronize, $3 = mode switched to after the call
+# returned (- = none); then 20 more calls
+cuda_open_sync() {
+  rm -rf "$W/d"; mkdir "$W/d"
+  cfg '[CUDA.tracing]' "    trace_mode = $1"; session $CUDA
+  PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" LD_LIBRARY_PATH="$(cupti_path):${LD_LIBRARY_PATH:-}" \
+    "$W/cuda_open_sync" "$W/d" 20 >"$W/out" 2>"$W/err" &
+  local app=$! i
+  waitfor "$W/d/pid" && waitfor "$W/d/in_sync" || { kill $app 2>/dev/null; return 1; }
+  sleep 0.3   # the thread is inside cudaDeviceSynchronize
+  switch CUDA "$2" "$(cat "$W/d/pid")"
+  if [ "$3" != - ]; then
+    for i in $(seq 500); do grep -q '^blocked' "$W/out" 2>/dev/null && break; sleep 0.02; done
+    switch CUDA "$3" "$(cat "$W/d/pid")"
+  fi
+  touch "$W/d/go2"; wait $app; finish
+}
+sync_begin() { count $CUDA cudaDeviceSync_begin; }
+sync_end() { count $CUDA cudaDeviceSync_end; }
 # begin and end records of every MPI call kind: the number of kinds that differ
 unbalanced() {
   sed -n "s/.* $MPI:\([A-Za-z_0-9]*\)_\(begin\|end\): .*/\1 \2/p" "$W/t.txt" | sort | uniq -c |
@@ -74,10 +127,15 @@ open_recv() {
 }
 
 for c in $CASES; do
-  if ! have_mpi; then skip "$c: no MPI, or $PINSIGHT_LIB built without MPI"; continue; fi
+  case $c in
+  S*) if ! have_mpi; then skip "$c: no MPI, or $PINSIGHT_LIB built without MPI"; continue; fi ;;
+  C*) if ! have_cuda; then skip "$c: no CUDA compiler or GPU, or $PINSIGHT_LIB built without CUDA"; continue; fi ;;
+  esac
   case $c in
   S1|S2|S3) build mpi_phases || { ok "$c compile" failed ok; continue; } ;;
   S4|S5) build mpi_open_recv || { ok "$c compile" failed ok; continue; } ;;
+  C1|C2|C3) build_cuda cuda_phases || { ok "$c compile" failed ok; continue; } ;;
+  C4|C5|C6|C7) build_cuda cuda_open_sync || { ok "$c compile" failed ok; continue; } ;;
   esac
   case $c in
 S1)
@@ -120,6 +178,57 @@ S5)
   ok "MPI_Send begin records (the call began in TRACING)" "$(count $MPI MPI_Send_begin)" 1
   ok "MPI_Send end records" "$(count $MPI MPI_Send_end)" 1
   ok "call kinds whose begin and end counts differ" "$(unbalanced)" 0
+  ;;
+C1)
+  echo "== C1: CUDA starts OFF, a reload asks for TRACING =="
+  cuda_phases OFF TRACING
+  ok "program finished" "$(grep -c 'cuda_phases done' "$W/out")" 1
+  ok "CUDA records" "$(grep -c " $CUDA:" "$W/t.txt")" 0
+  ok "message that the request is ignored" "$(grep -c 'CUDA domain is OFF for the rest of the run' "$W/err")" 1
+  ;;
+C2)
+  echo "== C2: CUDA starts STANDBY, a reload asks for TRACING =="
+  cuda_phases STANDBY TRACING
+  ok "program finished" "$(grep -c 'cuda_phases done' "$W/out")" 1
+  ok "cudaDeviceSynchronize begin records (phase 2 only)" "$(sync_begin)" 50
+  ok "cudaDeviceSynchronize end records" "$(sync_end)" 50
+  ;;
+C3)
+  echo "== C3: CUDA starts TRACING, switched to OFF, then asked for TRACING =="
+  cuda_phases TRACING OFF TRACING
+  ok "program finished" "$(grep -c 'cuda_phases done' "$W/out")" 1
+  ok "cudaDeviceSynchronize begin records (phase 1 only)" "$(sync_begin)" 50
+  ok "cudaDeviceSynchronize end records" "$(sync_end)" 50
+  ok "message that the request is ignored" "$(grep -c 'CUDA domain is OFF for the rest of the run' "$W/err")" 1
+  ;;
+C4)
+  echo "== C4: TRACING -> MONITORING while a thread is inside cudaDeviceSynchronize =="
+  cuda_open_sync TRACING MONITORING -
+  ok "program finished" "$(grep -c 'cuda_open_sync done' "$W/out")" 1
+  ok "cudaDeviceSynchronize begin records (the two calls before the switch)" "$(sync_begin)" 2
+  ok "cudaDeviceSynchronize end records (the open call began traced)" "$(sync_end)" 2
+  ;;
+C5)
+  echo "== C5: MONITORING -> TRACING while a thread is inside cudaDeviceSynchronize =="
+  cuda_open_sync MONITORING TRACING -
+  ok "program finished" "$(grep -c 'cuda_open_sync done' "$W/out")" 1
+  ok "cudaDeviceSynchronize begin records (the 20 calls after the switch)" "$(sync_begin)" 20
+  ok "cudaDeviceSynchronize end records (none for the open call)" "$(sync_end)" 20
+  ;;
+C6)
+  echo "== C6: STANDBY -> TRACING while a thread is inside cudaDeviceSynchronize =="
+  cuda_open_sync STANDBY TRACING -
+  ok "program finished" "$(grep -c 'cuda_open_sync done' "$W/out")" 1
+  ok "cudaDeviceSynchronize begin records (the 20 calls after the switch)" "$(sync_begin)" 20
+  ok "cudaDeviceSynchronize end records (none for the open call)" "$(sync_end)" 20
+  ;;
+C7)
+  echo "== C7: TRACING -> STANDBY while a thread is inside cudaDeviceSynchronize, then TRACING =="
+  cuda_open_sync TRACING STANDBY TRACING
+  ok "program finished" "$(grep -c 'cuda_open_sync done' "$W/out")" 1
+  ok "cudaDeviceSynchronize begin records (2 before, 20 after)" "$(sync_begin)" 22
+  ok "cudaDeviceSynchronize end records (the open call lost its exit)" "$(sync_end)" 21
+  ok "kernel launch begin and end records" "$(count $CUDA cudaKernelLaunch_begin) $(count $CUDA cudaKernelLaunch_end)" "2 2"
   ;;
 *) echo "unknown case $c"; FAIL=$((FAIL+1)) ;;
   esac
