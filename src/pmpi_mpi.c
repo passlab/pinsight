@@ -216,7 +216,9 @@ int MPI_get_rank(void) { return mpirank; }
     unsigned int _traced = 0;                                                  \
     lexgion_end_match_bit(_pt, mpi_codeptr, NULL, &_traced);                   \
     lgp->end_codeptr_ra = mpi_codeptr;                                         \
-    if (PINSIGHT_SHOULD_TRACE(MPI_domain_index) && _traced) {                  \
+    /* the end obeys the begin: an end record if and only if the begin record  \
+     * was written, whatever the mode is now */                                \
+    if (_traced) {                                                             \
       lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_end, _pt,       \
                            mpi_codeptr, __VA_ARGS__);                          \
       lexgion_post_trace_update(lgp);                                          \

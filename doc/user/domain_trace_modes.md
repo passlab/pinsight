@@ -182,7 +182,7 @@ Modes can be changed at runtime via the config file and SIGUSR1 signal:
 > **Note:** Environment variables (`PINSIGHT_TRACE_OPENMP`, etc.) are read at process launch only. For runtime reconfiguration, use the config file.
 
 > [!WARNING]
-> OFF mode is **permanent**. Once a domain enters OFF, it cannot be reactivated via SIGUSR1. Use STANDBY for recoverable near-zero overhead.
+> OFF mode is **permanent**, in every domain (MPI included, since 2026-12): once a domain is OFF, a reload or a window end action that asks for another mode is ignored with a message. Use STANDBY for recoverable near-zero overhead. See "OFF is final" in [trace_config_format.md](trace_config_format.md).
 
 ## Per-Domain Mechanisms
 

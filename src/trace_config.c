@@ -65,6 +65,27 @@ int num_domain = 0;
 pinsight_config_defaults_t config_defaults;
 volatile unsigned int domain_own_keys[MAX_NUM_DOMAINS];
 
+/* OFF is final (D68, see trace_config.h) */
+unsigned char domain_off_final[MAX_NUM_DOMAINS];
+static int config_initial_done = 0; /* the configuration at start is read */
+
+int pinsight_domain_mode_request(int domain, domain_trace_mode_t mode) {
+  if (!domain_off_final[domain] || mode == PINSIGHT_TRACE_MODE_OFF)
+    return 1;
+  fprintf(stderr,
+          "PInsight: the %s domain is OFF for the rest of the run; the request "
+          "for %s is ignored (use STANDBY for a domain that is to be switched "
+          "on later)\n",
+          domain_info_table[domain].name, pinsight_trace_mode_str(mode));
+  return 0;
+}
+
+void pinsight_config_note_off(void) {
+  for (int d = 0; d < num_domain; d++)
+    if (domain_trace_config[d].mode == PINSIGHT_TRACE_MODE_OFF)
+      domain_off_final[d] = 1;
+}
+
 /* Set the value in effect of every key that is not the domain's own: the
  * default section's value if it wrote the key, the built-in value if not.
  * Called when a whole config file has been parsed. A changed mode is noted
@@ -80,11 +101,10 @@ void pinsight_config_resolve_defaults(void) {
       domain_trace_mode_t new_mode = (w & PINSIGHT_KEY_TRACE_MODE)
                                          ? config_defaults.trace_mode
                                          : domain_info_table[d].starting_mode;
-      if (new_mode != old_mode) {
+      if (new_mode != old_mode && pinsight_domain_mode_request(d, new_mode)) {
         domain_trace_config[d].last_mode = old_mode;
         domain_trace_config[d].mode = new_mode;
-        if (old_mode != PINSIGHT_TRACE_MODE_OFF)
-          domain_trace_config[d].mode_change_fired = 0;
+        domain_trace_config[d].mode_change_fired = 0;
       }
     }
     domain_sampling_config_t *sc = &domain_sampling_config[d];
@@ -351,6 +371,11 @@ void pinsight_load_config(char *filepath) {
                                    // cached trace_config pointers
   }
 
+  /* a domain that this reload switched to OFF stays OFF (at start the
+   * environment variables are still to be read: initial_setup_config) */
+  if (config_initial_done)
+    pinsight_config_note_off();
+
   /* Refresh the effective-config dump cache unconditionally — covers the
    * initial load, reloads, and the no-file/defaults case. Cheap in-memory
    * formatting; deterministic (same state -> same hash). */
@@ -427,6 +452,7 @@ void initial_setup_config() {
     domain_trace_config[i].mode_change_fired = 0;
     domain_trace_config[i].mode = domain_info_table[i].starting_mode;
     domain_trace_config[i].last_mode = PINSIGHT_TRACE_MODE_NONE;
+    domain_off_final[i] = 0;
     // Seed node-policy values from the DSL-declared defaults ([Domain.tracing]
     // parsing overrides them).
     for (int k = 0; k < domain_info_table[i].num_nodepolicy_keys; k++) {
@@ -459,8 +485,13 @@ void initial_setup_config() {
         NULL; // NULL for empty config
   }
 
+  config_initial_done = 0;
   pinsight_load_config(NULL);
   setup_config_env();
+  /* The modes PInsight starts with are known: a domain that is OFF now is OFF
+   * for the rest of the run (D68). */
+  pinsight_config_note_off();
+  config_initial_done = 1;
 
   /* Never-fires guard: the 'all' count policy fires only once every region this
    * thread has seen has capped; if a region is rare/never re-reached the TRACING

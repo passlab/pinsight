@@ -478,7 +478,8 @@ static void *pinsight_control_loop(void *arg) {
                 if (new_mode == PINSIGHT_TRACE_MODE_NONE)
                     continue;
                 if (!domain_trace_config[d].mode_change_fired &&
-                    new_mode != domain_trace_config[d].mode) {
+                    new_mode != domain_trace_config[d].mode &&
+                    pinsight_domain_mode_request(d, new_mode)) {
                     domain_trace_config[d].last_mode =
                         domain_trace_config[d].mode;
                     domain_trace_config[d].mode = new_mode;
@@ -493,6 +494,8 @@ static void *pinsight_control_loop(void *arg) {
                 if (new_mode == PINSIGHT_TRACE_MODE_TRACING)
                     cyclic_resume = 1;
             }
+            /* a domain that the action switched to OFF stays OFF (D68) */
+            pinsight_config_note_off();
 
             /* Phase 2 §6.9.6: apply per-domain device_activity targets
              * ("HIP:device_activity=off") — trace_mode untouched, so host

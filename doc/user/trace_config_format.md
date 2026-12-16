@@ -140,6 +140,8 @@ Additional punit constraints from other domains, separated by commas. **Only app
 
 #### Domain Tracing Configuration (`Domain.tracing`)
 - **Trace Mode**: `trace_mode = OFF|STANDBY|MONITORING|TRACING` — the domain-wide operating mode. Domain-wide only: not valid in `Domain.PunitKind(Set)` sections (a punit subset cannot have its own mode).
+  - **OFF is final.** A domain that is `OFF` when PInsight has read its configuration at start (the file, then the `PINSIGHT_TRACE_<DOMAIN>` variables), or that a reload or a window end action switches to `OFF` later, stays `OFF` for the rest of the run, in every domain. A later request for another mode is ignored, with the message `the <Domain> domain is OFF for the rest of the run`. `OFF` means PInsight takes its hooks out of the domain's runtime as far as that runtime allows, and a hook that is out cannot be put back in every runtime. To switch a domain on later, start it in `STANDBY`.
+  - **A switch takes effect at the next call.** For MPI: the wrapper reads the mode when the call begins, and the end of the call follows what its begin did. A call that is open while the mode is switched keeps the mode it began with, so every begin record has its end record.
 - **Punit Scope**: `Domain.PunitKind = (Range)` (e.g., `OpenMP.thread = (0-15)`) — which parallel units are traced. Domain-wide only. **Not yet effective at run time** (all domains, checked 2026-12-02 on OpenMP and Python): the range is parsed, printed and used to validate punit sets written elsewhere, but threads outside it are still traced. (Event names never contain a dot, so a dotted key is always a punit-scope key.)
 - **Event Control**: `EventName = on|off`
 - **GPU activity node-policy** (HIP/CUDA only): `device_activity = off | on | anyone_per_node | leader_per_node | rotate_per_node:<ms>` — controls *which ranks* open the GPU activity pool (ROCTracer/CUPTI). Default **`off`**. See **Node-Policy Keys** below.
@@ -221,9 +223,9 @@ The rule is per key: `[Python.sampling] interval_us = 0` leaves Python's
   because a reload is read on top of the state the process has. A window
   end action that changed a domain's mode counts as that domain's own value
   in the same way.
-- **A domain that starts in `OFF` may not come back.** This holds for a mode
-  taken from `[Tracing.default]` as for the domain's own: OpenMP that
-  starts `OFF` does not register its tool with the OpenMP runtime.
+- **A domain that is `OFF` does not come back.** This holds for a mode
+  taken from `[Tracing.default]` as for the domain's own, and for
+  `[RESET Domain.tracing]` (see "OFF is final" below).
 - **Minimum interval of a sampler.** A sampler can declare the shortest
   interval at which it is worth running. An `interval_us` that a domain
   takes from `[Sampling.default]` and that is below it is raised to it,

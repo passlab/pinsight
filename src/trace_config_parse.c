@@ -1192,14 +1192,16 @@ static void parse_key_value(char *line) {
         domain_trace_mode_t old_mode =
             domain_trace_config[current_domain_idx].mode;
         domain_trace_mode_t new_mode = parse_trace_mode_value(val);
-        domain_trace_config[current_domain_idx].last_mode = old_mode;
-        domain_trace_config[current_domain_idx].mode = new_mode;
-        /* the domain's own value: [Tracing.default] does not replace it */
-        domain_own_keys[current_domain_idx] |= PINSIGHT_KEY_TRACE_MODE;
-        /* Re-arm auto-trigger only when mode actually changed and
-         * old mode is not OFF (OFF is permanent, irreversible). */
-        if (new_mode != old_mode && old_mode != PINSIGHT_TRACE_MODE_OFF)
-          domain_trace_config[current_domain_idx].mode_change_fired = 0;
+        /* a domain that is OFF stays OFF: the request is ignored (D68) */
+        if (pinsight_domain_mode_request(current_domain_idx, new_mode)) {
+          domain_trace_config[current_domain_idx].last_mode = old_mode;
+          domain_trace_config[current_domain_idx].mode = new_mode;
+          /* the domain's own value: [Tracing.default] does not replace it */
+          domain_own_keys[current_domain_idx] |= PINSIGHT_KEY_TRACE_MODE;
+          /* Re-arm auto-trigger only when the mode actually changed */
+          if (new_mode != old_mode)
+            domain_trace_config[current_domain_idx].mode_change_fired = 0;
+        }
       }
       d = NULL; // handled; skip event lookup below
     }
@@ -1393,8 +1395,11 @@ static void reset_domain_trace_config(int domain_idx) {
       domain_info_table[domain_idx].eventInstallStatus;
   domain_trace_config[domain_idx].last_mode =
       domain_trace_config[domain_idx].mode;
-  domain_trace_config[domain_idx].mode =
-      domain_info_table[domain_idx].starting_mode;
+  /* a domain that is OFF stays OFF (D68) */
+  if (pinsight_domain_mode_request(domain_idx,
+                                   domain_info_table[domain_idx].starting_mode))
+    domain_trace_config[domain_idx].mode =
+        domain_info_table[domain_idx].starting_mode;
   domain_trace_config[domain_idx].mode_change_fired = 0;
   domain_trace_config[domain_idx].settings =
       pinsight_default_settings(domain_idx);

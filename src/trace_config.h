@@ -212,6 +212,21 @@ typedef struct {
   int param;
 } pinsight_nodepolicy_val_t;
 
+/* A domain that is OFF stays OFF for the rest of the run (decision D68):
+ * OFF means PInsight's hooks into the domain's runtime are removed as far as
+ * that runtime allows (not attached to OpenMP, not subscribed to CUPTI, no
+ * callbacks in Python), and a domain cannot be attached again later in every
+ * runtime. STANDBY is the mode for a domain that is to be switched on later.
+ *
+ * domain_off_final[d] is set once PInsight has read its configuration at
+ * start, and after every reload and window action, for each domain whose mode
+ * is OFF then. Every place that writes a mode asks
+ * pinsight_domain_mode_request() first: it returns 0, with one message, when
+ * the domain is OFF for good and the new mode is another one. */
+extern unsigned char domain_off_final[MAX_NUM_DOMAINS];
+extern int pinsight_domain_mode_request(int domain, domain_trace_mode_t mode);
+extern void pinsight_config_note_off(void);
+
 /* True if domain is active (MONITORING or TRACING — does lexgion work) */
 #define DOMAIN_TRACE_ACTIVE(mode) ((mode) >= PINSIGHT_TRACE_MODE_MONITORING)
 /* True if domain should emit LTTng tracepoints */

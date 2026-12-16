@@ -3181,6 +3181,72 @@ void test_default_sections() {
   unlink("default_sections_config.txt");
 }
 
+/* ---- OFF is final (D68): a domain that is OFF once PInsight has read its
+ * configuration stays OFF; a later request for another mode is ignored with
+ * a message. The parser asks pinsight_domain_mode_request(); the mark is set
+ * by pinsight_config_note_off() at the end of the start-up configuration,
+ * of a reload and of a window action. */
+void test_off_is_final() {
+  printf("\n===== OFF is final Tests =====\n");
+  int mpi = find_domain_index("MPI"), omp = find_domain_index("OpenMP");
+  if (mpi < 0 || omp < 0) {
+    printf("[FAIL] OF0: OpenMP or MPI domain not found\n");
+    return;
+  }
+  for (int i = 0; i < num_domain; i++)
+    domain_off_final[i] = 0;
+  df_reset_all();
+
+  /* OF1: before the mark is set (PInsight is still reading its start-up
+   * configuration) OFF can be replaced: the last value wins */
+  df_parse("[MPI.tracing]\n    trace_mode = OFF\n");
+  df_parse("[MPI.tracing]\n    trace_mode = TRACING\n");
+  df_check(domain_trace_config[mpi].mode == PINSIGHT_TRACE_MODE_TRACING,
+           "OF1: OFF replaced while the start-up configuration is read");
+
+  /* OF2: once noted, a request for another mode is ignored with a message */
+  df_parse("[MPI.tracing]\n    trace_mode = OFF\n");
+  pinsight_config_note_off();
+  df_check(domain_off_final[mpi] && !domain_off_final[omp],
+           "OF2a: MPI is marked, OpenMP is not");
+  df_check(df_stderr_has("[MPI.tracing]\n    trace_mode = TRACING\n"
+                         "[OpenMP.tracing]\n    trace_mode = MONITORING\n",
+                         "the MPI domain is OFF for the rest of the run"),
+           "OF2b: message for the ignored request");
+  df_check(domain_trace_config[mpi].mode == PINSIGHT_TRACE_MODE_OFF,
+           "OF2c: MPI stays OFF");
+  df_check(domain_trace_config[omp].mode == PINSIGHT_TRACE_MODE_MONITORING,
+           "OF2d: another domain in the same file is switched");
+
+  /* OF3: STANDBY, MONITORING too; a repeated OFF is no request to ignore */
+  df_parse("[MPI.tracing]\n    trace_mode = STANDBY\n");
+  df_check(domain_trace_config[mpi].mode == PINSIGHT_TRACE_MODE_OFF,
+           "OF3a: a request for STANDBY is ignored");
+  df_check(!df_stderr_has("[MPI.tracing]\n    trace_mode = OFF\n",
+                          "OFF for the rest of the run"),
+           "OF3b: no message when OFF is asked again");
+
+  /* OF4: the default section and a RESET of the domain's section do not
+   * bring it back either */
+  df_parse(
+      "[RESET MPI.tracing]\n[Tracing.default]\n    trace_mode = TRACING\n");
+  df_check(
+      domain_trace_config[mpi].mode == PINSIGHT_TRACE_MODE_OFF,
+      "OF4: [RESET MPI.tracing] with [Tracing.default] TRACING: still OFF");
+
+  /* OF5: a domain that a reload switches to OFF is final after the reload */
+  df_parse("[OpenMP.tracing]\n    trace_mode = OFF\n");
+  pinsight_config_note_off();
+  df_parse("[OpenMP.tracing]\n    trace_mode = TRACING\n");
+  df_check(domain_trace_config[omp].mode == PINSIGHT_TRACE_MODE_OFF,
+           "OF5: OFF set by a reload is final too");
+
+  for (int i = 0; i < num_domain; i++)
+    domain_off_final[i] = 0;
+  df_reset_all();
+  unlink("default_sections_config.txt");
+}
+
 int main() {
   // Setup mock domain info
   // ... (This part was in original file, assuming it's still there)
@@ -3203,7 +3269,8 @@ int main() {
 #ifdef PINSIGHT_PYTHON
   test_python_config();
 #endif
-  test_default_sections(); /* last: it resets every domain's own values */
+  test_default_sections(); /* it resets every domain's own values */
+  test_off_is_final();
 
   return 0;
 }
