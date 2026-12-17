@@ -20,12 +20,13 @@ in a loop.
 | `python.call` | a call of an empty Python function |
 | `python.ccall` | a call of `len()` |
 
-Each unit runs in seven cases:
+Each unit runs in seven cases (the OpenMP units in eight):
 
 | Case | What it shows |
 |---|---|
 | no PInsight | the cost of the operation itself |
 | OFF, STANDBY, MONITORING | the cost of PInsight being loaded, in each mode |
+| TRACING, then STANDBY (OpenMP units only) | the program starts in TRACING and is switched to STANDBY before the loop. The OpenMP callbacks that TRACING registered stay registered, so this costs more than a program that was in STANDBY all along |
 | TRACING, quota used up | a region whose `max_num_traces` is reached: it is no longer traced. This is most of a long run. A session is recording |
 | TRACING, no session | every event goes as far as the tracepoint; no session records it |
 | TRACING, session | every event is written to a session |
@@ -96,7 +97,10 @@ of the file is the history of the cost.
 Machine: Intel Xeon W-2133 (3.6 GHz, governor `performance`), TITAN RTX,
 LTTng 2.13.11, Open MPI 4.1.6, CPython 3.14, clang 21; build
 `RelWithDebInfo` with OpenMP, MPI, CUDA and Python; commit `f82a6ba`,
-2026-12-13. Full result:
+2026-12-13. The OpenMP rows are of 2026-12-16, after the change that made a
+mode switch take effect at the begin of a region tree; the machine was in use
+then, and their times are about 12 % above those of the first run (the
+instruction counts are not affected). Full result:
 [`test/overhead/results/Precision5820.csv`](../../test/overhead/results/Precision5820.csv)
 (`overhead.py --show` prints its tables).
 
@@ -105,9 +109,9 @@ a percentage of the unit without PInsight:
 
 | Unit | Without PInsight (ns) | OFF | STANDBY | MONITORING | TRACING, quota used up | TRACING, no session | TRACING, session | Records |
 |---|---|---|---|---|---|---|---|---|
-| `openmp.parallel.1` | 142 | 35 (25 %) | 34 (24 %) | 75 (53 %) | 125 (88 %) | 136 (96 %) | 738 (519 %) | 4 |
-| `openmp.parallel.4` | 930 | 38 (4 %) | 36 (4 %) | 85 (9 %) | 293 (31 %) | 246 (27 %) | 2,075 (223 %) | 26 |
-| `openmp.for.1` | 370 | 29 (8 %) | 30 (8 %) | 29 (8 %) | 127 (34 %) | 163 (44 %) | 1,146 (310 %) | 6 |
+| `openmp.parallel.1` | 162 | 3 (2 %) | 45 (28 %) | 88 (55 %) | 143 (89 %) | 166 (103 %) | 837 (517 %) | 4 |
+| `openmp.parallel.4` | 1,013 | 9 (1 %) | 85 (8 %) | 104 (10 %) | 386 (38 %) | 385 (38 %) | 3,344 (330 %) | 26 |
+| `openmp.for.1` | 458 | -13 (-3 %) | 31 (7 %) | 35 (8 %) | 148 (32 %) | 166 (36 %) | 1,315 (287 %) | 6 |
 | `mpi.sendrecv` | 116 | 5 (4 %) | 6 (5 %) | 26 (23 %) | 34 (29 %) | 35 (30 %) | 359 (310 %) | 2 |
 | `cuda.sync` | 390 | -15 (-4 %) | 2 (1 %) | 149 (38 %) | 186 (48 %) | 217 (56 %) | 612 (157 %) | 2 |
 | `cuda.launch` (see below) | 4,542 | 351 (8 %) | 596 (13 %) | 550 (12 %) | 898 (20 %) | 1,005 (22 %) | 1,588 (35 %) | 4 |
@@ -118,12 +122,21 @@ a percentage of the unit without PInsight:
 
 | Unit | Without PInsight | OFF | STANDBY | MONITORING | TRACING, quota used up | TRACING, no session | TRACING, session |
 |---|---|---|---|---|---|---|---|
-| `openmp.parallel.1` | 1,425 | 337 (24 %) | 337 (24 %) | 731 (51 %) | 1,264 (89 %) | 1,370 (96 %) | 7,401 (519 %) |
-| `openmp.for.1` | 4,346 | 242 (6 %) | 242 (6 %) | 242 (6 %) | 1,170 (27 %) | 1,420 (33 %) | 11,206 (258 %) |
+| `openmp.parallel.1` | 1,424 | 0 (0 %) | 378 (27 %) | 730 (51 %) | 1,196 (84 %) | 1,302 (91 %) | 7,327 (515 %) |
+| `openmp.for.1` | 4,352 | 0 (0 %) | 237 (5 %) | 237 (5 %) | 1,106 (25 %) | 1,357 (31 %) | 11,145 (256 %) |
 | `mpi.sendrecv` | 1,278 | 66 (5 %) | 66 (5 %) | 268 (21 %) | 344 (27 %) | 364 (28 %) | 3,569 (279 %) |
 | `cuda.sync` | 3,382 | -26 (-1 %) | 21 (1 %) | 1,522 (45 %) | 1,598 (47 %) | 1,818 (54 %) | 5,358 (158 %) |
 | `python.call` | 516 | 0 (0 %) | 0 (0 %) | 931 (180 %) | 1,541 (299 %) | 1,569 (304 %) | 6,045 (1,172 %) |
 | `python.ccall` | 400 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,015 (254 %) | 1,048 (262 %) | 9,042 (2,261 %) |
+
+**OpenMP after a switch to a lower mode.** The case "TRACING, then STANDBY"
+against a program that was in STANDBY all along:
+
+| Unit | STANDBY: ns | TRACING, then STANDBY: ns | STANDBY: instructions | TRACING, then STANDBY: instructions |
+|---|---|---|---|---|
+| `openmp.parallel.1` | 45 (28 %) | 63 (39 %) | 378 (27 %) | 453 (32 %) |
+| `openmp.parallel.4` | 85 (8 %) | 143 (14 %) | | |
+| `openmp.for.1` | 31 (7 %) | 87 (19 %) | 237 (5 %) | 620 (14 %) |
 
 How to read it:
 
@@ -132,11 +145,20 @@ How to read it:
   one to a counter. A program whose regions do work has the same added
   nanoseconds per event on a larger base: a Python function that runs for 10
   microseconds and is no longer traced loses 126 ns, about 1 %, not 318 %.
-- **OFF and STANDBY cost nothing in Python and in CUDA's runtime calls, and a
-  few instructions in MPI** (the wrapper and one test of the mode).
-- **The OpenMP numbers in OFF and STANDBY are not PInsight's.** An OpenMP
-  tool that registers no callback at all costs the same 337 and 242
-  instructions: it is what the OpenMP runtime does once any tool is attached.
+- **OFF costs nothing in OpenMP, Python and CUDA's runtime calls, and a few
+  instructions in MPI** (the wrapper and one test of the mode). With OpenMP
+  OFF when the program starts, PInsight does not attach to the OpenMP
+  runtime. STANDBY costs nothing in Python and CUDA.
+- **Most of OpenMP's STANDBY is not PInsight's.** An OpenMP tool that
+  registers no callback at all costs 337 instructions per region and 237 per
+  worksharing loop: it is what the OpenMP runtime does once any tool is
+  attached. PInsight adds 41 per region (the `parallel_begin` callback, which
+  it needs so that a switch to a higher mode can take effect) and nothing
+  per loop.
+- **A program that was traced and then put to STANDBY pays for the callbacks
+  that stay registered**: 75 instructions per region and 383 per worksharing
+  loop more than a program that was in STANDBY all along. The OpenMP runtime
+  calls every registered callback, and each returns after one test.
 - **A record costs 150 to 200 ns** (1,500 to 1,800 instructions) in OpenMP,
   MPI and CUDA, about 210 ns in a Python function, and about 380 ns for a
   Python C call.

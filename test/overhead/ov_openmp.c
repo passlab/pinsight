@@ -10,14 +10,21 @@
  *                          (max_num_traces) below that, the timed execution is
  *                          one that is no longer traced
  *
+ * With OV_SWITCH_TO=<mode> in the environment the program switches the OpenMP
+ * domain to <mode> after its first regions and before the timed loop (it
+ * rewrites PINSIGHT_CONFIG_FILE and sends itself SIGUSR1): the case "TRACING,
+ * then STANDBY".
+ *
  * The number of threads is OMP_NUM_THREADS. Prints the time of the loop:
  *   OVERHEAD ns=<nanoseconds> n=<N>
  */
 #include <omp.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define MAX_THREADS 256
 static struct {
@@ -32,6 +39,22 @@ static double now_ns(void) {
 }
 
 #define ENCLOSING_RUNS 20
+
+/* Switch the OpenMP domain to $OV_SWITCH_TO, if set, and give PInsight's
+ * control thread time to read the new config. */
+static void switch_mode(void) {
+  const char *mode = getenv("OV_SWITCH_TO");
+  const char *config = getenv("PINSIGHT_CONFIG_FILE");
+  if (mode == NULL || config == NULL)
+    return;
+  FILE *f = fopen(config, "w");
+  if (f == NULL)
+    exit(2);
+  fprintf(f, "[OpenMP.tracing]\n    trace_mode = %s\n", mode);
+  fclose(f);
+  kill(getpid(), SIGUSR1);
+  usleep(200000);
+}
 
 /* One parallel region with n worksharing loops; returns the time of the
  * loops. Not inlined: every call must be the same region (one address). */
@@ -64,6 +87,7 @@ int main(int argc, char **argv) {
   count[omp_get_thread_num()].v = 0;
 
   if (strcmp(argv[1], "parallel") == 0) {
+    switch_mode();
     double t0 = now_ns();
     for (long i = 0; i < n; i++) {
 #pragma omp parallel
@@ -73,6 +97,7 @@ int main(int argc, char **argv) {
   } else if (strcmp(argv[1], "for") == 0) {
     for (int i = 0; i < ENCLOSING_RUNS; i++)
       for_loops(1);
+    switch_mode();
     ns = for_loops(n);
     expected = n + ENCLOSING_RUNS;
   } else {

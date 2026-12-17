@@ -15,12 +15,10 @@
 
 /* OMPT callback declarations — resolved by linker against ompt_callback.o */
 
-/* Re-register or deregister OpenMP callbacks based on current domain mode.
- * Call after config reload to sync OMPT callbacks with new mode. */
-extern void pinsight_register_openmp_callbacks(void);
-
-/* Called by the control thread to apply OpenMP domain mode changes.
- * Tested safe from non-OpenMP pthread on LLVM libomp. */
+/* Called by the control thread after the mode of the OpenMP domain may have
+ * changed. It makes no call into the OpenMP runtime: the threads of the
+ * program take the mode at their next consistent point, and register the
+ * callbacks it needs there. */
 extern void pinsight_control_openmp_apply_mode(void);
 
 /* OMPT callback declarations — resolved by linker against ompt_callback.o */

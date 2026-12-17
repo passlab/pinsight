@@ -266,16 +266,13 @@ static void control_apply_all_modes(void) {
     pinsight_control_hip_apply_mode();
     pinsight_control_hip_apply_collect_state();
 #endif
-    /* OMPT note: calling ompt_set_callback from the control thread to
-     * register/deregister callbacks while OpenMP regions are active has
-     * not shown issues in practice (LLVM runtime uses simple pointer
-     * stores for callback slots). The volatile mode flag in each callback
-     * provides a safe fallback regardless.
-     *
-     * If crashes are observed during mode switches, disable this block
-     * and rely solely on the volatile mode flag killswitch. */
+    /* OpenMP: the control thread makes no call into the OpenMP runtime. A
+     * thread of the program takes the mode at its next consistent point (the
+     * begin of a parallel region outside a traced region tree) and registers
+     * there the callbacks the mode needs. Here: one message when OFF is set
+     * while the program runs. */
 #ifdef PINSIGHT_OPENMP
-    // pinsight_control_openmp_apply_mode();
+    pinsight_control_openmp_apply_mode();
 #endif
 #ifdef PINSIGHT_PYTHON
     /* Python: recompute the sys.monitoring event mask (scheduled on the main

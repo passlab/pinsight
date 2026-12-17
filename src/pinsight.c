@@ -366,16 +366,6 @@ lexgion_t *lexgion_end_match_bit(pinsight_thread_t *t, const void *codeptr_ra,
 int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
                                         int event) {
 
-  /* SIGUSR1 config reload is deferred to the sequential post-join point
-   * in on_ompt_callback_parallel_end, next to mode_change_requested.
-   * This avoids data races from reloading config or re-registering
-   * callbacks while other threads are in-flight. */
-
-  /* Auto-trigger mode changes are deferred to the sequential path:
-   * on_ompt_callback_parallel_end (after join) in ompt_callback.c
-   * checks mode_change_requested and calls
-   * pinsight_register_openmp_callbacks() when safe. */
-
   lexgion_trace_config_t *trace_config = lgp->trace_config;
 
   /* Re-resolve config if not yet set or if a reconfig has occurred since last

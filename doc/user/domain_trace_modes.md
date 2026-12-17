@@ -190,11 +190,14 @@ Modes can be changed at runtime via the config file and SIGUSR1 signal:
 
 | Mode | Mechanism |
 |------|-----------|
-| **OFF** | `ompt_finalize_tool()` — permanent OMPT shutdown |
-| **STANDBY** | `ompt_set_callback(event, NULL)` — deregistered but tool active |
-| **MONITOR/TRACE** | `ompt_set_callback(event, fn)` — registered |
+| **OFF**, when the program starts | The tool's initializer returns 0: PInsight is not attached to the OpenMP runtime. No callback, and none of what an attached tool costs (measured: a region costs what it costs without PInsight). The threads have no OpenMP number in their thread records |
+| **OFF**, set while the program runs | As STANDBY, with one message: the OpenMP runtime cannot detach a tool while the program runs. The domain stays OFF |
+| **STANDBY** | `parallel_begin` and the two thread callbacks are registered. A region that begins is not followed |
+| **MONITORING** | and `parallel_end`: regions are counted |
+| **TRACING** | all callbacks |
 
-- **Function**: `pinsight_register_openmp_callbacks()` — iterates `domain_info_t.event_table[]`, declared in `ompt_callback.h`, defined in `ompt_callback.c`
+- **Callbacks are registered when first needed, and stay.** The thread that begins a region in a mode that needs more callbacks registers them there (`pinsight_openmp_register()` in `ompt_callback.c`). The control thread makes no call into the OpenMP runtime. A callback is never removed (the runtime cannot do that safely while threads run), so a program that was traced and is then put back to STANDBY pays for the dispatch of every callback: see the case "TRACING, then STANDBY" in [overhead.md](overhead.md).
+- **A switch takes effect at the next parallel region that begins outside a traced region tree.** A region takes the mode when it begins, for itself and everything inside it. See "A switch takes effect" in [trace_config_format.md](trace_config_format.md).
 
 ### CUDA (CUPTI)
 

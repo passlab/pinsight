@@ -7,6 +7,10 @@ prints the time of the loop. This script runs every unit in seven cases:
 
     no PInsight               the floor
     OFF, STANDBY, MONITORING  the cost of being loaded, in each mode
+    TRACING, then STANDBY     (OpenMP only, an eighth case) the program starts
+                              in TRACING and is switched to STANDBY before the
+                              loop: the callbacks that TRACING registered stay
+                              registered, so this is not the cost of STANDBY
     TRACING, quota used up    a region that is no longer traced
                               (max_num_traces reached, session on)
     TRACING, no session       the cost up to the tracepoint
@@ -64,6 +68,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SESSION = f"pinsight-overhead-{os.getpid()}"
 QUOTA = 10  # max_num_traces of the case 'quota'
+# The domains with the case 'lowered': those in which a program that was
+# traced and then switched to STANDBY does not cost what STANDBY costs.
+LOWERED_DOMAINS = ("OpenMP",)
 PROVIDERS = ["pinsight_enter_exit", "pinsight_manifest", "pinsight_thread",
              "ompt_pinsight", "pmpi_pinsight", "cupti_pinsight",
              "roctracer_pinsight", "pysysmon_pinsight"]
@@ -72,6 +79,7 @@ CASES = [  # key, title, mode, session
     ("none", "no PInsight", None, False),
     ("off", "OFF", "OFF", False),
     ("standby", "STANDBY", "STANDBY", False),
+    ("lowered", "TRACING, then STANDBY", "TRACING", False),
     ("monitoring", "MONITORING", "MONITORING", False),
     ("quota", "TRACING, quota used up", "TRACING", True),
     ("nosession", "TRACING, no session", "TRACING", False),
@@ -257,6 +265,8 @@ def run_once(env, unit, case, n):
             if key == "quota":
                 f.write(f"[Lexgion({unit.domain}).default]\n    max_num_traces = {QUOTA}\n")
         e["PINSIGHT_CONFIG_FILE"] = cfg
+        if key == "lowered":  # the unit program switches before its loop
+            e["OV_SWITCH_TO"] = "STANDBY"
         if unit.domain == "OpenMP":
             e["OMP_TOOL_LIBRARIES"] = env.lib
         else:
@@ -509,6 +519,8 @@ def main():
                 continue
             urows = []
             for c in cases:
+                if c[0] == "lowered" and u.domain not in LOWERED_DOMAINS:
+                    continue
                 print(f"  {u.key}: {c[1]} ...", end="\r", file=sys.stderr, flush=True)
                 urows.append(measure(env, u, c, reps))
             print(" " * 70, end="\r", file=sys.stderr, flush=True)
