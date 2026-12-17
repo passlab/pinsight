@@ -595,9 +595,9 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
    * the bit its function_begin stored. */
   if (__builtin_expect(p->overflow_depth > 0, 0)) {
     int level = --p->overflow_depth;
-    if (pysysmon_overflow_get(p, level) &&
-        DOMAIN_TRACE_ACTIVE(domain_trace_config[Python_domain_index].mode) &&
-        PINSIGHT_SHOULD_TRACE(Python_domain_index)) {
+    /* the bit is set only if function_begin was written: the end follows it,
+     * whatever the mode is now */
+    if (pysysmon_overflow_get(p, level)) {
       if (PYSYSMON_TP_ENABLED(function_end)) {
         CodeInfo info;
         extract_code_info(code, &info);
@@ -630,8 +630,12 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
 
   /* traced is this instance's trace decision, made in on_py_start (punit
    * filter + rate control; set when function or C-call records are on) and
-   * kept in its stack record. */
-  if (PINSIGHT_SHOULD_TRACE(Python_domain_index) && traced) {
+   * kept in its stack record. The mode is not asked again: a function that
+   * began traced and ends after the mode was lowered to MONITORING (function
+   * events stay in the mask, so its end is delivered) gets its end record. A
+   * function that began in MONITORING has the bit 0 and gets none after the
+   * mode was raised. */
+  if (traced) {
     /* function_end follows function_begin's switch (pysysmon_py_func). */
     if (pysysmon_event_on(lgp, PYSYSMON_EVENT_PY_FUNC) &&
         PYSYSMON_TP_ENABLED(function_end)) {
