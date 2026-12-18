@@ -182,6 +182,38 @@ mode, so a call that is open while the mode is lowered loses its end record.
 | to OFF | as STANDBY | callbacks disabled and unsubscribed at once | as STANDBY, with a message | callbacks removed at the next safe point |
 | OFF to anything | ignored | ignored | ignored | ignored |
 
+## A program that forks
+
+PInsight does not trace the child of a `fork()`. It switches itself off in
+the child, and the child runs on its own:
+
+- every domain is OFF, and stays OFF (as after `trace_mode = OFF`);
+- nothing is sampled;
+- no record is written, and the child's exit leaves no exit marker.
+
+The parent goes on as before. A child that calls `exec` is a new program:
+if PInsight is preloaded into it, it starts there from the beginning.
+
+For Python's `multiprocessing` this means that no worker is traced. A worker
+started with the method `fork` is such a child. A worker started with
+`forkserver` (the default since Python 3.14) or `spawn` is a new interpreter
+that was not started through `python -m pinsight`.
+
+At each `fork()` PInsight also carries LTTng over the fork, with the
+functions LTTng provides for it: the child gets its own LTTng state and ends
+cleanly. (Without this, LTTng's clean-up at the child's exit can crash in a
+child that has started threads: an OpenMP child ended with a segmentation
+fault after its work was done.) This makes each `fork()` about 15 ms longer,
+nearly all of it LTTng's time to start anew in the child. A program that
+does not fork pays nothing. LTTng's own library for this,
+`liblttng-ust-fork.so`, need not be preloaded; if it is, PInsight leaves the
+work to it.
+
+A child made with `vfork()`, `posix_spawn()` or a direct `clone()` is not
+handled: those are meant to be followed by `exec`.
+
+Test: `test/fork/fork_test.sh`.
+
 ## Automatic switching at the end of a tracing window
 
 A tracing window ends when a region has been traced `max_num_traces` times,

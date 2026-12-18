@@ -2,9 +2,17 @@
 // Created by Yonghong Yan on 3/3/20.
 //
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* dl_iterate_phdr */
+#endif
 #include <pinsight.h>
 #include "pinsight_control_thread.h"
+#include <link.h>
+#include <lttng/ust-fork.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -61,6 +69,85 @@ static void pinsight_early_rank_init(void) {
 }
 #endif
 
+/* ---- A fork ----
+ *
+ * Of the parent's threads the child of a fork has only the one that called
+ * fork(); the control thread, the sampler threads and LTTng's own threads are
+ * not there. Two things are done at a fork.
+ *
+ * 1. PInsight is off in the child (pinsight_fork_child), so that the child
+ *    runs on its own:
+ *   - every domain is OFF, and OFF is final (domain_off_final): the callbacks
+ *     of the runtimes return at their first test;
+ *   - nothing is sampled, and the sampler's functions do nothing;
+ *   - no record of PInsight's own is written (thread table, manifest, the
+ *     exit marker);
+ *   - the destructor does nothing. Until 2026-12 it joined the control
+ *     thread, which the child does not have, and a child that left through
+ *     exit() never ended.
+ *
+ * 2. LTTng is carried over the fork with its own three functions
+ *    (<lttng/ust-fork.h>): before the fork LTTng takes its locks and blocks
+ *    the signals, after it the parent releases them and the child starts
+ *    LTTng anew (its own buffers, its own listener threads). Without this
+ *    the child shares the parent's buffers, and LTTng's destructor crashes
+ *    in a child that has started threads: it cancels its listener threads,
+ *    which the child does not have. These are the functions that LTTng's
+ *    liblttng-ust-fork.so calls from its wrapper of fork(); if that library
+ *    is loaded PInsight leaves the work to it (done twice, a fork took
+ *    300 ms).
+ *
+ * The cost is paid per fork and by no program that does not fork: about
+ * 15 ms, nearly all of it LTTng's. The parent goes on as before. A child
+ * that calls exec is a new program and starts PInsight anew. A child that
+ * forks again is handled the same way (LTTng runs in it). A child made with
+ * clone() directly, or with vfork() or posix_spawn(), runs no handler. */
+int pinsight_forked_child = 0;
+
+static int lttng_fork_lib_seen(struct dl_phdr_info *info, size_t size,
+                               void *found) {
+  (void)size;
+  if (info->dlpi_name && strstr(info->dlpi_name, "liblttng-ust-fork.so")) {
+    *(int *)found = 1;
+    return 1;
+  }
+  return 0;
+}
+
+/* 1: PInsight calls LTTng's fork functions; 0: liblttng-ust-fork.so does.
+ * Decided at the first fork: by then every preloaded library is mapped. */
+static int pinsight_fork_lttng = -1;
+/* the signal mask that lttng_ust_before_fork saves for the two functions
+ * after the fork, which run on the same thread */
+static __thread sigset_t pinsight_fork_sigset;
+
+static void pinsight_fork_prepare(void) {
+  if (pinsight_fork_lttng < 0) {
+    int found = 0;
+    dl_iterate_phdr(lttng_fork_lib_seen, &found);
+    pinsight_fork_lttng = !found;
+  }
+  if (pinsight_fork_lttng)
+    lttng_ust_before_fork(&pinsight_fork_sigset);
+}
+
+static void pinsight_fork_parent(void) {
+  if (pinsight_fork_lttng)
+    lttng_ust_after_fork_parent(&pinsight_fork_sigset);
+}
+
+static void pinsight_fork_child(void) {
+  pinsight_forked_child = 1;
+  for (int d = 0; d < MAX_NUM_DOMAINS; d++) {
+    domain_trace_config[d].mode = PINSIGHT_TRACE_MODE_OFF;
+    domain_off_final[d] = 1;
+    domain_sampling_config[d].interval_us = 0;
+  }
+  pinsight_control_thread_fork_child();
+  if (pinsight_fork_lttng)
+    lttng_ust_after_fork_child(&pinsight_fork_sigset);
+}
+
 /**
  * This has to be the initial/main thread of the main program and I do not see a
  * situation that this is not true
@@ -104,12 +191,17 @@ void enter_pinsight_func() {
    * the control thread never races with the initial enable calls. */
   pinsight_control_thread_start();
   pinsight_install_signal_handler();
+  pthread_atfork(pinsight_fork_prepare, pinsight_fork_parent,
+                 pinsight_fork_child);
 #ifdef PINSIGHT_BACKTRACE
 #endif
 }
 
 void exit_pinsight_func() {
   // printf("exiting pinsight at host: %s by process: %d\n", hostname, pid);
+  /* PInsight is off in a forked child: see pinsight_fork_child. */
+  if (pinsight_forked_child)
+    return;
   /* The thread that calls exit() need not be one that has registered. */
   pinsight_thread_self();
 #ifdef PINSIGHT_OPENMP

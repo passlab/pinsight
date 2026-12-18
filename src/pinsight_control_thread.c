@@ -614,7 +614,19 @@ void pinsight_control_thread_start(void) {
     }
 }
 
+/* In the child of a fork (called by the fork handler, enter_exit.c): there is
+ * no control thread. An application thread that was paused at the moment of
+ * the fork, or a pause lock held by a thread the child does not have, must
+ * not stop the child. */
+void pinsight_control_thread_fork_child(void) {
+    pinsight_app_paused = 0;
+    pthread_mutex_init(&pinsight_pause_mutex, NULL);
+    pthread_cond_init(&pinsight_pause_cond, NULL);
+}
+
 void pinsight_control_thread_stop(void) {
+    if (pinsight_forked_child)
+        return; /* the child has no control thread to join */
     control_shutdown = 1;
     sem_post(&control_sem);  /* Wake the thread so it can exit */
     pthread_join(control_thread, NULL);

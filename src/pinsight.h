@@ -176,6 +176,10 @@ pinsight_openmp_public(const pinsight_thread_t *t) {
 }
 #endif
 
+/* 1 in the child of a fork, where PInsight is off (enter_exit.c,
+ * pinsight_fork_child). */
+extern int pinsight_forked_child;
+
 // Forward declaration for auto-trigger (defined in pinsight.c)
 extern void pinsight_fire_window_end(lexgion_trace_config_t *tc);
 /* 'all' count-policy gate: 1 iff every finite-cap lexgion THIS THREAD has seen

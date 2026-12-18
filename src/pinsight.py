@@ -222,6 +222,17 @@ def _teardown_events():
     _current_mask = 0
 
 
+def _after_fork_in_child():
+    """A fork is not supported: PInsight is off in the child (see
+    pinsight_fork_child in enter_exit.c). Remove the callbacks, so that the
+    child runs as without PInsight. The C side has already set the domain OFF
+    and stopped sampling."""
+    _teardown_events()
+
+
+os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
 def deactivate():
     """
     Deactivates PInsight tracing/sampling for Python. Calling it again, or

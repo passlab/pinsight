@@ -316,7 +316,7 @@ void pysysmon_sampler_stop(void) {
     return;
   pinsight_probe_unregister(&python_stack_probe);
   probe_registered = 0;
-  if (probe_ticks > 0) {
+  if (probe_ticks > 0 && !pinsight_forked_child) {
     fprintf(stderr,
             "PInsight sampler: python_stack split: gil-wait ns mean/max = "
             "%llu/%llu (blocked, ~0 CPU), walk ns mean/max = %llu/%llu, "

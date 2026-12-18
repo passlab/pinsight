@@ -33,12 +33,15 @@ static const char *const reason_text[] = {
     [PINSIGHT_THREAD_RECORD_MANIFEST] = "manifest",
 };
 
+/* No record in the child of a fork (pinsight_fork_child): it would go into
+ * the parent's buffers. */
 int pinsight_thread_record_enabled(void) {
-  return lttng_ust_tracepoint_enabled(pinsight_thread_lttng_ust, thread_info);
+  return !pinsight_forked_child &&
+         lttng_ust_tracepoint_enabled(pinsight_thread_lttng_ust, thread_info);
 }
 
 void pinsight_thread_record(pinsight_thread_t *t, int reason, uint64_t seq) {
-  if (!lttng_ust_tracepoint_enabled(pinsight_thread_lttng_ust, thread_info))
+  if (!pinsight_thread_record_enabled())
     return;
 
   /* A burst reads another thread's object, which can change owner while it
@@ -89,7 +92,7 @@ static void table_emit_one(pinsight_thread_t *t, void *arg) {
 }
 
 void pinsight_thread_table_emit(uint64_t seq) {
-  if (!lttng_ust_tracepoint_enabled(pinsight_thread_lttng_ust, thread_info))
+  if (!pinsight_thread_record_enabled())
     return;
   pinsight_thread_foreach(table_emit_one, &seq);
 }

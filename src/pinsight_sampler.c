@@ -293,7 +293,12 @@ static int sched_has_enabled(sampler_sched_t *sd) {
   return 0;
 }
 
+/* In the child of a fork (pinsight_forked_child) the sampler threads do not
+ * exist and a lock may be held by a thread that is not there: the three
+ * functions below do nothing in it. */
 int pinsight_probe_register(pinsight_probe_t *p) {
+  if (pinsight_forked_child)
+    return -1;
   pthread_mutex_lock(&registry_mtx);
   if (num_registered >= MAX_PROBES) {
     pthread_mutex_unlock(&registry_mtx);
@@ -376,7 +381,7 @@ int pinsight_probe_register(pinsight_probe_t *p) {
 
 void pinsight_probe_unregister(pinsight_probe_t *p) {
   sampler_sched_t *sd = p->sched;
-  if (!sd)
+  if (!sd || pinsight_forked_child)
     return;
 
   pthread_mutex_lock(&registry_mtx);
@@ -422,6 +427,8 @@ void pinsight_probe_unregister(pinsight_probe_t *p) {
 }
 
 void pinsight_sampler_kick(void) {
+  if (pinsight_forked_child)
+    return;
   pthread_mutex_lock(&registry_mtx);
   for (int i = 0; i < MAX_SCHEDS; i++) {
     sampler_sched_t *sd = &scheds[i];

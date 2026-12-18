@@ -40,6 +40,10 @@ void pinsight_control_thread_start(void);
  */
 void pinsight_control_thread_stop(void);
 
+/* In the child of a fork: drop the pause state (the child has no control
+ * thread). Called by the fork handler in enter_exit.c. */
+void pinsight_control_thread_fork_child(void);
+
 /**
  * Wake the control thread to apply pending changes.
  * Called from:
