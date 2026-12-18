@@ -105,14 +105,21 @@ def _apply_mode():
         _teardown_events()
         return
     mask = _wanted_mask() & _registered_mask
-    if mask == _current_mask:
-        return
-    if (mask ^ _current_mask) & _FUNCTION_MASK:
-        # running functions lose their begin or end: threads drop their
-        # per-thread state at their next callback
-        _pinsight_python.mask_changed()
-    sys.monitoring.set_events(TOOL_ID, mask)
-    _current_mask = mask
+    if mask != _current_mask:
+        if (mask ^ _current_mask) & _FUNCTION_MASK:
+            # running functions lose their begin or end: threads drop their
+            # per-thread state at their next callback
+            _pinsight_python.mask_changed()
+        sys.monitoring.set_events(TOOL_ID, mask)
+        _current_mask = mask
+    if mask:
+        # The callbacks switch off the functions PInsight has no use for
+        # (they return sys.monitoring.DISABLE; see "A function PInsight has
+        # no use for" in pysysmon_callback.c). The configuration, the mode
+        # or the tracing window may have changed: arm every place again and
+        # let the callbacks decide anew. The extension first, see restart().
+        _pinsight_python.restart()
+        sys.monitoring.restart_events()
 
 
 def activate(events=("function", "c_call")):

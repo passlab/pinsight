@@ -15,6 +15,14 @@
 # _pinsight_python.begin_tracing() after activate() to switch to TRACING
 # before running the user script.  No special two-config workaround is needed.
 #
+# max_num_traces with several threads: the quota is counted per thread, and
+# the first thread that uses it up switches the function off in the
+# interpreter for every thread, until the events are restarted (a reload, a
+# mode change, a window action, the first use-up of a config section's
+# quota). So of T threads with quota M, one records exactly M, the others up
+# to M each, and the total is between M and T*M; which, depends on how the
+# threads interleave. The checks below are those bounds.
+#
 # Usage: ./test_phase5.sh [PINSIGHT_BUILD_DIR]
 #   PINSIGHT_BUILD_DIR defaults to ../../build
 
@@ -110,7 +118,7 @@ echo "===== Phase 5.1: Thread filter — only threads 2-3 trace worker ====="
 echo ""
 # ═══════════════════════════════════════════════════════════════════════════
 # 4 worker threads (IDs 2-5).  Filter to threads 2 and 3, max=8 each.
-# Expected worker traces: 8 (thread 2) + 8 (thread 3) = 16.
+# Expected worker traces: 8 on one of the two threads, up to 8 on the other.
 # Threads 3 and 4 are excluded by the punit filter.
 # main_work (thread 1) has its own named config with thread 1 filter (max=5).
 
@@ -137,9 +145,10 @@ THREAD3=$(count_begin_thread "worker" 4)
 THREAD4=$(count_begin_thread "worker" 5)
 session_destroy
 
-check "5.1a worker total traces (threads 2-3, max=8 each → 16)" "$WORKER" 16 eq
-check "5.1b thread 2 traced (max=8)" "$THREAD1" 8 eq
-check "5.1c thread 3 traced (max=8)" "$THREAD2" 8 eq
+check "5.1a worker total traces (threads 2-3, max=8 each)" "$WORKER" 8:16 range
+check "5.1b thread 2 traced (at most 8)" "$THREAD1" 0:8 range
+check "5.1c thread 3 traced (at most 8)" "$THREAD2" 0:8 range
+check "5.1g one of the two threads used up the quota" "$(( THREAD1 > THREAD2 ? THREAD1 : THREAD2 ))" 8 eq
 check "5.1d thread 4 suppressed (punit filter)" "$THREAD3" 0 eq
 check "5.1e thread 5 suppressed (punit filter)" "$THREAD4" 0 eq
 check "5.1f main_work traced on thread 1 (max=5)" "$MAINWORK" 5 eq
@@ -149,7 +158,7 @@ echo ""
 echo "===== Phase 5.2: Thread filter — threads 4-5 only ====="
 echo ""
 # ═══════════════════════════════════════════════════════════════════════════
-# Filter worker to threads 4-5.  max=6 per thread → 12 total.
+# Filter worker to threads 4-5.  max=6 per thread: 6 to 12 in total.
 # Threads 1-2 are excluded.
 
 cat > /tmp/pinsight_trace_config.txt <<'EOF'
@@ -171,11 +180,12 @@ THREAD3=$(count_begin_thread "worker" 4)
 THREAD4=$(count_begin_thread "worker" 5)
 session_destroy
 
-check "5.2a worker total traces (threads 4-5, max=6 each → 12)" "$WORKER" 12 eq
+check "5.2a worker total traces (threads 4-5, max=6 each)" "$WORKER" 6:12 range
 check "5.2b thread 2 suppressed" "$THREAD1" 0 eq
 check "5.2c thread 3 suppressed" "$THREAD2" 0 eq
-check "5.2d thread 4 traced (max=6)" "$THREAD3" 6 eq
-check "5.2e thread 5 traced (max=6)" "$THREAD4" 6 eq
+check "5.2d thread 4 traced (at most 6)" "$THREAD3" 0:6 range
+check "5.2e thread 5 traced (at most 6)" "$THREAD4" 0:6 range
+check "5.2f one of the two threads used up the quota" "$(( THREAD3 > THREAD4 ? THREAD3 : THREAD4 ))" 6 eq
 
 # ═══════════════════════════════════════════════════════════════════════════
 echo ""
@@ -200,7 +210,7 @@ BEGIN=$(count_begin "worker")
 END=$(count_end "worker")
 session_destroy
 
-check "5.3a worker function_begin count (9*2=18)" "$BEGIN" 18 eq
+check "5.3a worker function_begin count (9 to 9*2)" "$BEGIN" 9:18 range
 check "5.3b worker function_end count matches begin (pairing)" "$END" "$BEGIN" eq
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -231,7 +241,7 @@ WORKER=$(count_begin "worker")
 MAINWORK=$(count_begin "main_work")
 session_destroy
 
-check "5.4a worker named+thread filter (max=7 each, threads 2-3 → total 14)" "$WORKER" 14 eq
+check "5.4a worker named+thread filter (max=7 each, threads 2-3)" "$WORKER" 7:14 range
 check "5.4b main_work thread-filtered to thread 1 (max=5)" "$MAINWORK" 5 eq
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -257,7 +267,7 @@ session_stop
 WORKER=$(count_begin "worker")
 session_destroy
 
-check "5.5 worker all 4 threads (2-5), max=5 each → total 20" "$WORKER" 20 eq
+check "5.5 worker all 4 threads (2-5), max=5 each" "$WORKER" 5:20 range
 
 # ── Cleanup ──────────────────────────────────────────────────────────────
 rm -f /tmp/pinsight_trace_config.txt

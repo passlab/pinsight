@@ -353,6 +353,55 @@ lexgion_t *lexgion_end_match_bit(pinsight_thread_t *t, const void *codeptr_ra,
 }
 
 /**
+ * The trace config that applies to a region of a domain, found in four steps:
+ *   1. the section of the region's address (codeptr)
+ *   2. the section of the region's name (a named lexgion), if it has a name
+ *   3. the domain's default, [Lexgion(Domain).default]
+ *   4. the global default
+ * Needs no lexgion: a domain can ask what the configuration says about a
+ * region before it creates a lexgion for it (Python: a function that the
+ * configuration turns off takes no entry of the lexgion table).
+ * @param name, filename_hint  the region's name and source file, or NULL
+ * @return the config, never NULL
+ */
+lexgion_trace_config_t *lexgion_trace_config_lookup(int domain,
+                                                    const void *codeptr,
+                                                    const char *name,
+                                                    const char *filename_hint) {
+  /* 1. Search the lexgion_trace_config table by the address */
+  for (int i = 0; i < num_lexgion_trace_configs; i++) {
+    if (lexgion_trace_config[i].codeptr == codeptr &&
+        !lexgion_trace_config[i].removed)
+      return &lexgion_trace_config[i];
+  }
+
+  /* 2. Search by name. Named entries have codeptr==NULL and
+   * name[0]!='\0'. */
+  if (name) {
+    for (int i = 0; i < num_lexgion_trace_configs; i++) {
+      lexgion_trace_config_t *c = &lexgion_trace_config[i];
+      if (c->removed || c->codeptr != NULL || !c->name[0])
+        continue;
+      if (c->domain_index != -1 && c->domain_index != domain)
+        continue;
+      if (c->filename_hint[0] && filename_hint &&
+          strncmp(filename_hint, c->filename_hint, strlen(c->filename_hint)) !=
+              0)
+        continue;
+      if (strcmp(name, c->name) == 0)
+        return c;
+    }
+  }
+
+  /* 3. The domain-specific default config */
+  if (lexgion_domain_default_trace_config[domain].codeptr != NULL)
+    return &lexgion_domain_default_trace_config[domain];
+
+  /* 4. The global default */
+  return lexgion_default_trace_config;
+}
+
+/**
  * Decide whether the instance of a lexgion that is beginning is traced for the
  * given domain event, with 4-level config resolution:
  *   1. Search lexgion_trace_config by lgp->codeptr_ra
@@ -372,48 +421,8 @@ int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
    * resolution */
   if (trace_config == NULL ||
       lgp->config_change_counter != config_change_counter) {
-    trace_config = NULL;
-
-    /* 1. Search the lexgion_trace_config table by lgp->codeptr_ra */
-    for (int i = 0; i < num_lexgion_trace_configs; i++) {
-      if (lexgion_trace_config[i].codeptr == lgp->codeptr_ra &&
-          !lexgion_trace_config[i].removed) {
-        trace_config = &lexgion_trace_config[i];
-        break;
-      }
-    }
-
-    /* 2. Search by name if the codeptr search found nothing and the lexgion
-     * has a runtime-resolved name (set by the domain callback). Named entries
-     * have codeptr==NULL and name[0]!='\0'. */
-    if (trace_config == NULL && lgp->name) {
-      for (int i = 0; i < num_lexgion_trace_configs; i++) {
-        lexgion_trace_config_t *c = &lexgion_trace_config[i];
-        if (c->removed || c->codeptr != NULL || !c->name[0]) continue;
-        if (c->domain_index != -1 && c->domain_index != domain) continue;
-        if (c->filename_hint[0] && lgp->filename_hint &&
-            strncmp(lgp->filename_hint, c->filename_hint,
-                    strlen(c->filename_hint)) != 0) continue;
-        if (strcmp(lgp->name, c->name) == 0) {
-          trace_config = c;
-          break;
-        }
-      }
-    }
-
-    /* 3. If not found, try the domain-specific default config */
-    if (trace_config == NULL) {
-      lexgion_trace_config_t *domain_default =
-          &lexgion_domain_default_trace_config[domain];
-      if (domain_default->codeptr != NULL) {
-        trace_config = domain_default;
-      }
-    }
-
-    /* 4. If still not found, fall back to the global default */
-    if (trace_config == NULL) {
-      trace_config = lexgion_default_trace_config;
-    }
+    trace_config = lexgion_trace_config_lookup(domain, lgp->codeptr_ra,
+                                               lgp->name, lgp->filename_hint);
 
     /* Cache the resolved config and current generation */
     lgp->trace_config = trace_config;
@@ -476,46 +485,8 @@ lexgion_trace_config_t *lexgion_set_trace_config(lexgion_t *lgp, int domain) {
    * resolution */
   if (trace_config == NULL ||
       lgp->config_change_counter != config_change_counter) {
-    trace_config = NULL;
-
-    /* 1. Search the lexgion_trace_config table by lgp->codeptr_ra */
-    for (int i = 0; i < num_lexgion_trace_configs; i++) {
-      if (lexgion_trace_config[i].codeptr == lgp->codeptr_ra &&
-          !lexgion_trace_config[i].removed) {
-        trace_config = &lexgion_trace_config[i];
-        break;
-      }
-    }
-
-    /* 2. Search by name if the codeptr search found nothing */
-    if (trace_config == NULL && lgp->name) {
-      for (int i = 0; i < num_lexgion_trace_configs; i++) {
-        lexgion_trace_config_t *c = &lexgion_trace_config[i];
-        if (c->removed || c->codeptr != NULL || !c->name[0]) continue;
-        if (c->domain_index != -1 && c->domain_index != domain) continue;
-        if (c->filename_hint[0] && lgp->filename_hint &&
-            strncmp(lgp->filename_hint, c->filename_hint,
-                    strlen(c->filename_hint)) != 0) continue;
-        if (strcmp(lgp->name, c->name) == 0) {
-          trace_config = c;
-          break;
-        }
-      }
-    }
-
-    /* 3. If not found, try the domain-specific default config */
-    if (trace_config == NULL) {
-      lexgion_trace_config_t *domain_default =
-          &lexgion_domain_default_trace_config[domain];
-      if (domain_default->codeptr != NULL) {
-        trace_config = domain_default;
-      }
-    }
-
-    /* 4. If still not found, fall back to the global default */
-    if (trace_config == NULL) {
-      trace_config = lexgion_default_trace_config;
-    }
+    trace_config = lexgion_trace_config_lookup(domain, lgp->codeptr_ra,
+                                               lgp->name, lgp->filename_hint);
 
     /* Cache the resolved config and current generation */
     lgp->trace_config = trace_config;

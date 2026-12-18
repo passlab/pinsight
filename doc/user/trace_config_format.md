@@ -105,7 +105,7 @@ Nothing is written in the header for this. The former inheritance field (`[Targe
 >
 > A lexgion therefore traces the same way with or without a section of its own, until a key in its section changes something. Two limits apply:
 > - A Lexgion section may turn **on** an event that `Lexgion(D).default` has off. It cannot turn on an event that `D.tracing` has off: the domain's switch is the master switch, the key has no effect and the parser prints a warning.
-> - **Cost of a switched-off event.** In the CUDA domain, a runtime call whose events are all off in `[CUDA.tracing]` is not intercepted at all, so it costs nothing (the CUPTI callback for it is disabled; this follows config reloads). In the Python domain the `sys.monitoring` event mask follows the switches in the same way. In OpenMP and MPI the event is still intercepted and then dropped.
+> - **Cost of a switched-off event.** In the CUDA domain, a runtime call whose events are all off in `[CUDA.tracing]` is not intercepted at all, so it costs nothing (the CUPTI callback for it is disabled; this follows config reloads). In the Python domain the `sys.monitoring` event mask follows the switches in the same way, and a single function that will not be recorded (both event types off for it, or its `max_num_traces` used up) is switched off in the interpreter and costs nothing; see `python_trace_config.md`, section 1.2. In OpenMP and MPI the event is still intercepted and then dropped.
 > - To give several lexgions the same settings, list them in one header (`[Lexgion(Python:foo, Python:bar)]`, `[Lexgion(0x400500, 0x400600)]`).
 >
 > Each domain reads only its own switches, so taking all domains never applies one domain's switches to another.
@@ -332,7 +332,8 @@ is a service like energy — plain section, one key:
 - **Tracing Rate**: `tracing_rate = N` (Trace 1 out of N executions)
   - Executions are counted per region and per thread, when an execution begins. A region that is open several times at once on a thread (recursion) is limited like any other: each nested execution counts.
   - OpenMP: a parallel region nested inside another one is counted on its own only if it has its own `[Lexgion(address)]` section; otherwise only the outermost parallel region is rate-limited.
-- **Max Traces**: `max_num_traces = N`
+- **Max Traces**: `max_num_traces = N` (per region and per thread)
+  - Python: the first thread that uses up the quota of a function switches the function off in the interpreter for every thread, so with several threads the other threads record between 0 and N calls of it (`python_trace_config.md`, section 1.2).
 - **Start Delay**: `trace_starts_at = N`
 
 > **Tracing window.** A *window* is a stretch of execution during which a domain

@@ -100,7 +100,11 @@ LTTng 2.13.11, Open MPI 4.1.6, CPython 3.14, clang 21; build
 2026-12-13. The OpenMP rows are of 2026-12-16, after the change that made a
 mode switch take effect at the begin of a region tree; the machine was in use
 then, and their times are about 12 % above those of the first run (the
-instruction counts are not affected). Full result:
+instruction counts are not affected). The Python rows are of 2026-12-18,
+after the change that switches a function off in the interpreter when it is
+no longer recorded; the machine was busy then (load 7), so their times are
+not comparable with the other rows and the instruction counts are the
+numbers to read. Full result:
 [`test/overhead/results/Precision5820.csv`](../../test/overhead/results/Precision5820.csv)
 (`overhead.py --show` prints its tables).
 
@@ -115,8 +119,8 @@ a percentage of the unit without PInsight:
 | `mpi.sendrecv` | 116 | 5 (4 %) | 6 (5 %) | 26 (23 %) | 34 (29 %) | 35 (30 %) | 359 (310 %) | 2 |
 | `cuda.sync` | 390 | -15 (-4 %) | 2 (1 %) | 149 (38 %) | 186 (48 %) | 217 (56 %) | 612 (157 %) | 2 |
 | `cuda.launch` (see below) | 4,542 | 351 (8 %) | 596 (13 %) | 550 (12 %) | 898 (20 %) | 1,005 (22 %) | 1,588 (35 %) | 4 |
-| `python.call` | 40 | 0 (1 %) | 0 (0 %) | 74 (185 %) | 126 (318 %) | 131 (331 %) | 549 (1,383 %) | 2 |
-| `python.ccall` | 31 | 0 (1 %) | 0 (1 %) | 1 (2 %) | 82 (263 %) | 93 (300 %) | 858 (2,766 %) | 2 |
+| `python.call` (busy machine) | 41 | 3 (7 %) | 3 (6 %) | 95 (233 %) | 54 (134 %) | 168 (415 %) | 597 (1,471 %) | 2 |
+| `python.ccall` (busy machine) | 31 | 1 (4 %) | 1 (4 %) | 3 (9 %) | 2 (6 %) | 110 (350 %) | 954 (3,036 %) | 2 |
 
 **Instructions.** The same for instructions in user space:
 
@@ -126,8 +130,8 @@ a percentage of the unit without PInsight:
 | `openmp.for.1` | 4,352 | 0 (0 %) | 237 (5 %) | 237 (5 %) | 1,106 (25 %) | 1,357 (31 %) | 11,145 (256 %) |
 | `mpi.sendrecv` | 1,278 | 66 (5 %) | 66 (5 %) | 268 (21 %) | 344 (27 %) | 364 (28 %) | 3,569 (279 %) |
 | `cuda.sync` | 3,382 | -26 (-1 %) | 21 (1 %) | 1,522 (45 %) | 1,598 (47 %) | 1,818 (54 %) | 5,358 (158 %) |
-| `python.call` | 516 | 0 (0 %) | 0 (0 %) | 931 (180 %) | 1,541 (299 %) | 1,569 (304 %) | 6,045 (1,172 %) |
-| `python.ccall` | 400 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,015 (254 %) | 1,048 (262 %) | 9,042 (2,261 %) |
+| `python.call` | 516 | 0 (0 %) | 0 (0 %) | 1,007 (195 %) | 577 (112 %) | 1,718 (333 %) | 6,192 (1,200 %) |
+| `python.ccall` | 400 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,112 (278 %) | 9,088 (2,272 %) |
 
 **OpenMP after a switch to a lower mode.** The case "TRACING, then STANDBY"
 against a program that was in STANDBY all along:
@@ -143,8 +147,8 @@ How to read it:
 - **The percentages are those of the worst case.** The units are as small as
   an operation of the domain can be: an empty function, a region that adds
   one to a counter. A program whose regions do work has the same added
-  nanoseconds per event on a larger base: a Python function that runs for 10
-  microseconds and is no longer traced loses 126 ns, about 1 %, not 318 %.
+  nanoseconds per event on a larger base: a parallel region that runs for 10
+  microseconds and is no longer traced loses 143 ns, about 1.4 %, not 89 %.
 - **OFF costs nothing in OpenMP, Python and CUDA's runtime calls, and a few
   instructions in MPI** (the wrapper and one test of the mode). With OpenMP
   OFF when the program starts, PInsight does not attach to the OpenMP
@@ -163,9 +167,23 @@ How to read it:
   MPI and CUDA, about 210 ns in a Python function, and about 380 ns for a
   Python C call.
 - **A region that is no longer traced still costs** 34 ns per MPI call, 125
-  ns per parallel region, 126 ns per Python call, 186 ns per CUDA call: the
-  callback runs, finds the region and decides. In Python and CUDA most of
-  this is already there in MONITORING.
+  ns per parallel region, 186 ns per CUDA call: the callback runs, finds the
+  region and decides. In CUDA most of this is already there in MONITORING.
+- **A Python function that is no longer traced costs nothing.** PInsight
+  switches it off in the interpreter, which then stops calling PInsight for
+  it (`python_trace_config.md`, section 1.2). `python.ccall` shows it: with
+  the quota used up, a call of `len()` takes the 400 instructions it takes
+  without PInsight (1,415 before the change). The 577 instructions that
+  remain in `python.call` are not the empty function's, which is off: they
+  are the call event of the loop around it, a function that is still
+  recorded with C-call records on, and the interpreter reports every call
+  such a function makes. With C-call records off, or once the calling
+  function is off too, they are gone. Before the change the row was 1,533.
+- **The switch-off has a price where the callback still runs**: each
+  callback looks up PInsight's record of the function, 30 to 50
+  instructions. Per call: 80 more in MONITORING (1,443 to 1,523), 150 more
+  when the call is recorded (6,558 to 6,708), 50 to 65 more for a recorded call of
+  `len()` (9,438 to about 9,500).
 
 How far to trust a number:
 

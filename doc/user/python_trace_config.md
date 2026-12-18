@@ -112,6 +112,48 @@ Functions that are running when function events are switched off have a
 `function_begin` without a `function_end` in the trace; a reader should close
 open intervals at that point.
 
+**A function that will not be recorded costs nothing.** In `TRACING`,
+PInsight switches a function off in the interpreter when no call of it will
+be recorded until the configuration changes. The interpreter then stops
+calling PInsight for it, and the function runs as fast as without PInsight
+(a call of an empty function: 516 instructions with and without PInsight;
+it was 2,049 while the callback still ran). A function is switched off when
+
+- the configuration turns both record types off for it, or gives it
+  `max_num_traces = 0`. Such a function also takes no entry of PInsight's
+  table of regions (512 per thread), so "everything off, a few functions
+  on" works for a program of any size;
+- a thread has used up its `max_num_traces`.
+
+What follows from it:
+
+- **Several threads.** `max_num_traces` is counted per thread, but a
+  function is switched off for all threads at once, by the first thread
+  that uses up its quota. Of T threads that run a function with quota M, one
+  records M calls and the others up to M each: the total is between M and
+  T x M and depends on how the threads interleave.
+- **Everything is decided anew** after a configuration reload, a mode change
+  and a window action: a function that was off is recorded again if the new
+  configuration or the new tracing window allows it.
+- **Begin and end stay paired.** A function is not switched off while a call
+  of it that PInsight follows is still running (a recursion, another
+  thread); it is switched off at a later call.
+- **Not switched off**: a function limited by `tracing_rate` or by a thread
+  filter, and everything in `MONITORING` (which counts every call). A quota
+  whose `window_end_action` is an `INTROSPECT` with a pause does not switch
+  functions off either: the threads pause inside PInsight's callback.
+- **Calls made by a function.** The interpreter reports every call a
+  function makes. PInsight switches the call instructions of a function off
+  when the function is off, or when C-call records are off for it. A
+  function that is recorded with C-call records on pays for each call it
+  makes, also for calls of functions that are off (about 580 instructions
+  per call).
+- **During an `INTROSPECT` pause** a thread pauses at its next PInsight
+  callback. A thread that runs only functions that are switched off has no
+  callback and does not pause.
+- The number of executions PInsight counts for a function stops when the
+  function is switched off.
+
 ### 1.3 Domain Default Event Selection
 
 Two independent switches choose which record types are traced:
@@ -566,7 +608,7 @@ numbers. It is the `python_thread_id` field of Python records and the
     max_num_traces = 0
 
 # Trace "worker" function only on threads 2 and 3, the first two threads the
-# program starts (max 8 traces each)
+# program starts (at most 8 traces each, see below)
 [Lexgion(Python:worker)] : Python.thread(2-3)
     max_num_traces = 8
 
@@ -585,13 +627,19 @@ numbers. It is the `python_thread_id` field of Python records and the
 ```
 
 ```ini
-# All 4 worker threads traced, max 5 per thread
+# All 4 worker threads traced, at most 5 per thread
 [Lexgion(Python).default]
     max_num_traces = 0
 
 [Lexgion(Python:worker)] : Python.thread(2-5)
     max_num_traces = 5
 ```
+
+The quota of a function is counted per thread, and the first thread that
+uses it up switches the function off for every thread (section 1.2). In the
+first example one of the threads 2 and 3 records 8 calls of `worker` and the
+other between 0 and 8, depending on whether it ran its calls before the
+first one was done.
 
 ### 3.3 How It Works
 

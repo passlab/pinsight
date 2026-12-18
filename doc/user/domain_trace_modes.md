@@ -287,6 +287,11 @@ When `max_num_traces` is reached and INTROSPECT is configured:
 └───────────────────────────────────────────────────┘
 ```
 
+A thread pauses at its next PInsight callback. A thread that makes no call
+PInsight follows does not pause: a thread of a domain in `STANDBY` or `OFF`,
+and a Python thread that runs only functions that are switched off in the
+interpreter (`python_trace_config.md`, section 1.2).
+
 ### Arguments of the analysis script
 
 The analysis script is executed via `fork()` + `execlp()` and receives three positional arguments:

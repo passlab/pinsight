@@ -340,6 +340,9 @@ extern int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
 
 // implemented in pinsight.c
 extern lexgion_trace_config_t *lexgion_set_trace_config(lexgion_t *lgp, int domain);
+extern lexgion_trace_config_t *
+lexgion_trace_config_lookup(int domain, const void *codeptr, const char *name,
+                            const char *filename_hint);
 extern int lexgion_trace_decision_rate(lexgion_t *lgp);
 extern int lexgion_check_event_enabled(lexgion_t *lgp, int domain, int event);
 
