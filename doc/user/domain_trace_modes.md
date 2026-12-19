@@ -38,7 +38,7 @@ run`. A domain that is to be switched on later starts in STANDBY.
 | **MPI** | The wrapper tests the mode and calls the MPI library | the same | the call is counted | and its begin and end records are written |
 | **CUDA** | At start: no CUPTI subscription. Set while the program runs: callbacks disabled, then unsubscribed | subscribed, every callback disabled | callbacks enabled, calls counted | and their records written; device activity is collected if `device_activity` says so |
 | **HIP** | as CUDA, with roctracer: callbacks disabled, activity pool closed | callbacks disabled | callbacks enabled, calls counted | and their records written |
-| **Python** | At start: nothing is registered with `sys.monitoring`. Set while the program runs: event mask cleared, callbacks unregistered, tool id freed | callbacks registered, event mask empty: the interpreter calls nothing | function events only: calls counted | function events and C-call events, as the event switches say |
+| **Python** | At start: nothing is registered with `sys.monitoring`. Set while the program runs: event mask cleared, callbacks unregistered, tool id freed | callbacks registered, event mask empty: the interpreter calls nothing | function events only: a call is counted at its begin; the end of a function is switched off in the interpreter at the function's first call | function events and C-call events, as the event switches say |
 
 What remains per event in OFF and STANDBY (measured, see
 [overhead.md](overhead.md)):
@@ -166,7 +166,9 @@ Things that follow from the rule in OpenMP:
 
 In Python a switch between TRACING and MONITORING keeps function events in
 the mask, so a function that began traced gets its end record after a switch
-to MONITORING.
+to MONITORING. A function that began in MONITORING gets no record after a
+switch to TRACING; the calls that begin after the main thread's next safe
+point are recorded.
 
 HIP is compiled only on a machine with ROCm, and its code has not been
 changed to this rule yet: the exit callback of a HIP call still tests the
@@ -177,7 +179,7 @@ mode, so a call that is open while the mode is lowered loses its end record.
 | Switch | MPI | CUDA, HIP | OpenMP | Python |
 |--------|-----|-----------|--------|--------|
 | STANDBY to MONITORING or TRACING | next call | callbacks enabled at once; next call | next region outside a traced tree; missing callbacks are registered there | mask set at the main thread's next safe point |
-| MONITORING to or from TRACING | next call | next call; activity collection started or stopped at once | next region outside a traced tree | mask changed at the next safe point (C-call events) |
+| MONITORING to or from TRACING | next call | next call; activity collection started or stopped at once | next region outside a traced tree | at the main thread's next safe point: C-call events enter or leave the mask, and from there on functions are recorded (to TRACING) or only counted (to MONITORING; a function that began traced keeps its end record) |
 | to STANDBY | next call | callbacks disabled at once | next region outside a traced tree; callbacks stay registered | mask cleared at the next safe point |
 | to OFF | as STANDBY | callbacks disabled and unsubscribed at once | as STANDBY, with a message | callbacks removed at the next safe point |
 | OFF to anything | ignored | ignored | ignored | ignored |

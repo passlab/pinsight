@@ -374,15 +374,20 @@ static inline void pysysmon_sync_mask_gen(pinsight_thread_t *t,
  *     switches the function off for every thread.
  * Not a reason: tracing_rate (1 in K needs the count), a punit filter (the
  * verdict differs per thread), code that runs during an import (the same
- * code can run later outside one), MONITORING (it counts every execution).
+ * code can run later outside one). MONITORING counts every execution: there
+ * the begin callbacks stay and only the end places are switched off, see
+ * "MONITORING" below.
  * A quota does not switch off either while its window end action still needs
  * the callbacks: an INTROSPECT that pauses the program (the threads pause in
  * a callback), and the trigger 'all' until it has fired (every thread counts
  * its own regions).
  *
  * The launcher restarts the events after every configuration reload, mode
- * change and window action (pinsight.py, _apply_mode, which calls
- * restart() here first), and the functions are decided anew.
+ * change and window action (pinsight.py, _apply_mode, which calls restart()
+ * here), and the functions are decided anew. restart() forgets what was
+ * switched off and calls sys.monitoring.restart_events() in one step, with
+ * no point between the two where another thread can run a callback: a
+ * function PInsight takes for active has all its places armed.
  *
  * Begin and end stay paired by one rule. PInsight keeps a record per code
  * object (pysysmon_code_t, in the slot CPython offers for it:
@@ -390,7 +395,8 @@ static inline void pysysmon_sync_mask_gen(pinsight_thread_t *t,
  *   open  the number of instances of the function that PInsight follows and
  *         that have not ended, on all threads: frames with a record on a
  *         lexgion stack, and frames counted above a full stack;
- *   off   1 while the function is switched off.
+ *   off   PYSYSMON_OFF while the function is switched off, or
+ *         PYSYSMON_ENDS_OFF while only its ends are (MONITORING).
  * A function is switched off only at a begin that finds no other instance
  * open (pysysmon_code_switch_off; the beginning one is taken back). While it
  * is off, no callback follows an instance: every callback of the function
@@ -398,6 +404,20 @@ static inline void pysysmon_sync_mask_gen(pinsight_thread_t *t,
  * and C_RAISE cannot be disabled). So no end is lost and no record is left
  * on a stack. If instances are open, the function goes on as before and is
  * switched off at a later begin.
+ *
+ * MONITORING. The mode counts the executions of a function and records
+ * nothing, so it needs the begin of an instance and not its end: the end
+ * only removed the record the begin had pushed. A begin in MONITORING that
+ * finds no instance of its function open sets the function to
+ * PYSYSMON_ENDS_OFF (pysysmon_code_ends_off). From then on a begin counts
+ * the execution (lexgion_enter) and pushes nothing, and an end returns
+ * DISABLE, until the next restart; the function then costs one callback per
+ * call. The same rule keeps the pairs: no instance is followed while the
+ * ends are off, also if the mode is raised to TRACING before the restart
+ * that belongs to the change has run (the function is recorded from that
+ * restart on, where C-call events enter the mask too). A function with
+ * instances that began in TRACING and are still open is followed as before
+ * until they have ended.
  *
  * After a restart the instances that began while the function was off end
  * with a callback: they have no record on the stack (every record of the
@@ -412,10 +432,14 @@ static inline void pysysmon_sync_mask_gen(pinsight_thread_t *t,
  *
  * The record is read and written under the GIL only.
  * ================================================================ */
+#define PYSYSMON_OFF 1      /* no callback of the function is wanted */
+#define PYSYSMON_ENDS_OFF 2 /* its begins count, its ends are not wanted */
+
 typedef struct pysysmon_code {
   unsigned int gen;        /* pysysmon_code_gen when off and open were last
                             * valid */
   unsigned int mask_gen;   /* pysysmon_mask_gen when open was last valid */
+  unsigned int restart_gen; /* pysysmon_restart_gen when off was last valid */
   unsigned int config_gen; /* config_change_counter when the configuration
                             * was last asked about the function before a
                             * lexgion (pysysmon_code_config_off) */
@@ -426,15 +450,23 @@ typedef struct pysysmon_code {
 static Py_ssize_t pysysmon_code_index = -1; /* PInsight's slot in a code
                                              * object */
 static PyObject *pysysmon_disable = NULL;   /* sys.monitoring.DISABLE */
+static PyObject *pysysmon_restart_events = NULL; /* sys.monitoring
+                                                  * .restart_events */
 /* bumped at every restart of the events and every change of the function
  * events in the mask: the records are brought up to date at their next use */
 static volatile unsigned int pysysmon_code_gen = 0;
+/* bumped at every restart of the events only. `off` is forgotten at a
+ * restart and not at a change of the mask alone: places that were switched
+ * off can still be off after function events left the mask and came back
+ * (the interpreter arms them again only in code that ran in between) */
+static volatile unsigned int pysysmon_restart_gen = 0;
 /* stands for the record of a code object that has none (out of memory, no
  * slot): never switched off */
 static pysysmon_code_t pysysmon_code_none;
 /* for switch_off_stats(): counted where a function or a place is switched
  * off and at a restart, not per callback */
 static unsigned long pysysmon_num_functions_off = 0;
+static unsigned long pysysmon_num_functions_ends_off = 0;
 static unsigned long pysysmon_num_places_off = 0;
 static unsigned long pysysmon_num_restarts = 0;
 
@@ -448,6 +480,7 @@ pysysmon_code_create(PyObject *code) {
       (cr = (pysysmon_code_t *)calloc(1, sizeof(*cr))) != NULL) {
     cr->gen = pysysmon_code_gen;
     cr->mask_gen = pysysmon_mask_gen;
+    cr->restart_gen = pysysmon_restart_gen;
     cr->config_gen = config_change_counter - 1; /* not asked yet */
     if (PyUnstable_Code_SetExtra(code, pysysmon_code_index, cr) < 0) {
       PyErr_Clear();
@@ -477,12 +510,16 @@ static __attribute__((noinline)) void pysysmon_code_sync(pysysmon_code_t *cr) {
     cr->mask_gen = mask_gen;
     cr->open = 0;
   }
-  cr->off = 0; /* the events were restarted */
+  unsigned int restart_gen = pysysmon_restart_gen;
+  if (cr->restart_gen != restart_gen) { /* the events were restarted */
+    cr->restart_gen = restart_gen;
+    cr->off = 0;
+  }
   cr->gen = pysysmon_code_gen;
 }
 
-/* 1 if the function is switched off. First thing a callback asks. */
-static inline int pysysmon_code_is_off(pysysmon_code_t *cr) {
+/* 0, PYSYSMON_OFF or PYSYSMON_ENDS_OFF. First thing a callback asks. */
+static inline int pysysmon_code_state(pysysmon_code_t *cr) {
   if (__builtin_expect(cr->gen != pysysmon_code_gen, 0))
     pysysmon_code_sync(cr);
   return cr->off;
@@ -521,8 +558,22 @@ pysysmon_code_switch_off(pinsight_thread_t *t, pinsight_python_thread_t *p,
   else if (overflow_level >= 0)
     p->overflow_depth = overflow_level;
   cr->open = 0;
-  cr->off = 1;
+  cr->off = PYSYSMON_OFF;
   pysysmon_num_functions_off++;
+  return 1;
+}
+
+/* MONITORING, at a begin that finds no instance of the function open: from
+ * now on its begins count and its ends are switched off.
+ * @return 1 if so */
+static __attribute__((noinline)) int
+pysysmon_code_ends_off(pysysmon_code_t *cr, const PyObject *code) {
+  if (cr == &pysysmon_code_none ||
+      /* the end of the import function is counted (the import depth) */
+      code == pysysmon_find_and_load_code)
+    return 0;
+  cr->off = PYSYSMON_ENDS_OFF;
+  pysysmon_num_functions_ends_off++;
   return 1;
 }
 
@@ -641,6 +692,30 @@ static const char *extract_callable_name(PyObject *callable,
   return name;
 }
 
+/* The name and the file of a function, for the sections of the configuration
+ * that name it. Runs once per function, thread and configuration.
+ * PyObject_GetAttrString returns a new reference; Py_XDECREF on it is safe
+ * because the code object retains its own reference to
+ * co_qualname/co_filename, keeping the internal UTF-8 buffer valid for the
+ * code object's lifetime. */
+static __attribute__((noinline)) void pysysmon_resolve_name(lexgion_t *lgp,
+                                                            PyObject *code) {
+  PyObject *qn = PyObject_GetAttrString(code, "co_qualname");
+  PyObject *fn = PyObject_GetAttrString(code, "co_filename");
+  lgp->name = qn ? PyUnicode_AsUTF8(qn) : NULL;
+  if (fn) {
+    const char *fp = PyUnicode_AsUTF8(fn);
+    const char *base = fp ? strrchr(fp, '/') : NULL;
+    lgp->filename_hint = base ? base + 1 : fp;
+  }
+  Py_XDECREF(qn);
+  Py_XDECREF(fn);
+  if (PyErr_Occurred())
+    PyErr_Clear(); /* not a code object: the callback returns no error */
+  lgp->name_resolved_gen = config_change_counter;
+  lgp->config_change_counter = (unsigned int)-1; /* force config re-resolve */
+}
+
 /* ================================================================
  * A Python frame starts running — function_begin
  *
@@ -671,7 +746,8 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
    * else: nothing of such a function is counted) */
   PyObject *code = args[0];
   pysysmon_code_t *cr = pysysmon_code(code);
-  if (__builtin_expect(pysysmon_code_is_off(cr), 0))
+  int state = pysysmon_code_state(cr);
+  if (__builtin_expect(state == PYSYSMON_OFF, 0))
     return pysysmon_site_off(kind != PYSYSMON_BEGIN_THROW);
 
   /* 0. Code running during an untraced import (before the mode check, see
@@ -682,7 +758,24 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
   /* 1. Cooperative pause check (INTROSPECT support) */
   pinsight_check_pause();
 
-  /* 2. A frame the lexgion stack has no room for (before the mode check, see
+  /* 2. MONITORING: the execution is counted and the instance is not
+   * followed, so its end is not needed (see "MONITORING" in "A function
+   * PInsight has no use for"). Not while instances of the function that
+   * began in TRACING are open: then it goes on as before. */
+  domain_trace_mode_t mode = Python_trace_config->mode;
+  if (state == PYSYSMON_ENDS_OFF ||
+      (mode == PINSIGHT_TRACE_MODE_MONITORING && cr->open == 0 &&
+       pysysmon_code_ends_off(cr, code))) {
+    lexgion_t *lgp;
+    if (DOMAIN_TRACE_ACTIVE(mode) &&
+        (lgp = lexgion_enter(t, Python_domain_index, PYSYSMON_EVENT_PY_FUNC,
+                             (const void *)code)) != NULL &&
+        __builtin_expect(lgp->name_resolved_gen != config_change_counter, 0))
+      pysysmon_resolve_name(lgp, code);
+    Py_RETURN_NONE;
+  }
+
+  /* 3. A frame the lexgion stack has no room for (before the mode check, see
    * "Call chains deeper than the lexgion stack") */
   int overflow_level = -1;
   if (__builtin_expect(p->overflow_depth > 0 || LEXGION_STACK_FULL(t), 0)) {
@@ -693,13 +786,14 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
     cr->open++;
   }
 
-  /* 3. Fast-path domain mode check (~2ns volatile read) */
-  if (!DOMAIN_TRACE_ACTIVE(Python_trace_config->mode)) Py_RETURN_NONE;
-  int tracing = PINSIGHT_SHOULD_TRACE(Python_domain_index);
+  /* 4. Neither MONITORING nor TRACING (the mask has not followed yet) */
+  if (!DOMAIN_TRACE_ACTIVE(mode))
+    Py_RETURN_NONE;
+  int tracing = (mode == PINSIGHT_TRACE_MODE_TRACING);
 
   const void *codeptr = (const void *)code; /* lexgion identity = PyCodeObject* */
 
-  /* 4. A function that the configuration turns off is switched off before
+  /* 5. A function that the configuration turns off is switched off before
    * a lexgion is created for it (asked once per function and
    * configuration) */
   if (tracing && __builtin_expect(cr->config_gen != config_change_counter, 0) &&
@@ -707,7 +801,7 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
       pysysmon_code_switch_off(t, p, cr, code, NULL, overflow_level))
     return pysysmon_site_off(kind != PYSYSMON_BEGIN_THROW);
 
-  /* 5. Lexgion begin: count the execution and push an instance; an overflow
+  /* 6. Lexgion begin: count the execution and push an instance; an overflow
    * frame is counted but not pushed. */
   lexgion_record_t *record = NULL;
   lexgion_t *lgp;
@@ -732,30 +826,15 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
   if (!lgp)   /* lexgion table full — skip this frame */
     Py_RETURN_NONE;
 
-  /* 6. Name resolution for named lexgion config matching.
-   * Runs once per unique function per config reload cycle (O(1) check).
-   * PyObject_GetAttrString returns a new reference; Py_XDECREF on it is safe
-   * because the code object retains its own reference to co_qualname/co_filename,
-   * keeping the internal UTF-8 buffer valid for the code object's lifetime. */
-  if (lgp->name_resolved_gen != config_change_counter) {
-    PyObject *qn = PyObject_GetAttrString(code, "co_qualname");
-    PyObject *fn = PyObject_GetAttrString(code, "co_filename");
-    lgp->name = qn ? PyUnicode_AsUTF8(qn) : NULL;
-    if (fn) {
-      const char *fp = PyUnicode_AsUTF8(fn);
-      const char *base = fp ? strrchr(fp, '/') : NULL;
-      lgp->filename_hint = base ? base + 1 : fp;
-    }
-    Py_XDECREF(qn);
-    Py_XDECREF(fn);
-    lgp->name_resolved_gen = config_change_counter;
-    lgp->config_change_counter = (unsigned int)-1; /* force config re-resolve */
-  }
+  /* 7. The function's name, for the sections of the configuration that
+   * name it (once per function and configuration) */
+  if (__builtin_expect(lgp->name_resolved_gen != config_change_counter, 0))
+    pysysmon_resolve_name(lgp, code);
 
   if (!tracing)
-    Py_RETURN_NONE; /* record->trace_bit stays 0 */
+    Py_RETURN_NONE; /* MONITORING, followed: record->trace_bit stays 0 */
 
-  /* 7. Rate control + config resolution (TRACING mode only).
+  /* 8. Rate control + config resolution (TRACING mode only).
    * Resolves the lexgion's config and decides whether this execution is
    * traced. If function records are switched off but C-call records are on,
    * decide on the C-call switch instead, so C calls inside this function are
@@ -789,7 +868,7 @@ static inline PyObject *pysysmon_function_begin(PyObject *const *args,
   else
     emit = 0; /* beyond the bitmap: the end could not be paired */
 
-  /* 8. Emit function_begin */
+  /* 9. Emit function_begin */
   if (emit && PYSYSMON_TP_ENABLED(function_begin)) {
     CodeInfo info;
     extract_code_info(code, &info);
@@ -843,11 +922,12 @@ static inline PyObject *pysysmon_function_end(PyObject *const *args,
   pinsight_python_thread_t *p = pysysmon_thread(t);
   pysysmon_sync_mask_gen(t, p);
 
-  /* A function that is switched off: no instance of it is followed, there
-   * is nothing to end; this place is switched off too */
+  /* A function that is switched off, or whose ends are (MONITORING): no
+   * instance of it is followed, there is nothing to end; this place is
+   * switched off too */
   PyObject *code = args[0];
   pysysmon_code_t *cr = pysysmon_code(code);
-  if (__builtin_expect(pysysmon_code_is_off(cr), 0))
+  if (__builtin_expect(pysysmon_code_state(cr) != 0, 0))
     return pysysmon_site_off(kind != PYSYSMON_END_EXCEPTION);
 
   /* Code running during an untraced import (before the mode check) */
@@ -966,7 +1046,8 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
 
   /* The calling function is switched off: this call instruction too */
   PyObject *code = args[0];
-  if (__builtin_expect(pysysmon_code_is_off(pysysmon_code(code)), 0))
+  if (__builtin_expect(pysysmon_code_state(pysysmon_code(code)) == PYSYSMON_OFF,
+                       0))
     return pysysmon_site_off(1);
 
   if (p->during_import_depth > 0 || /* during an untraced import */
@@ -1041,7 +1122,8 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
   /* The calling function is switched off (these two events cannot be
    * disabled: the end of a call whose CALL was just switched off arrives) */
   PyObject *code = args[0];
-  if (__builtin_expect(pysysmon_code_is_off(pysysmon_code(code)), 0))
+  if (__builtin_expect(pysysmon_code_state(pysysmon_code(code)) == PYSYSMON_OFF,
+                       0))
     Py_RETURN_NONE;
 
   if (p->during_import_depth > 0 || /* during an untraced import */
@@ -1188,15 +1270,20 @@ static PyObject *mask_changed(PyObject *self, PyObject *args) {
   Py_RETURN_NONE;
 }
 
-/* restart(): the launcher is about to call sys.monitoring.restart_events().
- * Every function that was switched off is decided anew. Called BEFORE the
- * restart: a callback that ran between the two with the old state would
- * switch its place off again, for a function PInsight then takes for
- * active. */
+/* restart(): every place that was switched off is armed again
+ * (sys.monitoring.restart_events()) and every function that was switched
+ * off is decided anew. One step: the call from C runs no Python code and
+ * does not give up the GIL, so no callback of another thread runs between
+ * the two. If one did, it would find a function PInsight takes for active
+ * with an end place that is still off, follow an instance of it and never
+ * see its end. */
 static PyObject *restart(PyObject *self, PyObject *args) {
+  if (pysysmon_restart_events == NULL)
+    Py_RETURN_NONE; /* nothing was switched off either */
+  __atomic_add_fetch(&pysysmon_restart_gen, 1, __ATOMIC_SEQ_CST);
   __atomic_add_fetch(&pysysmon_code_gen, 1, __ATOMIC_SEQ_CST);
   pysysmon_num_restarts++;
-  Py_RETURN_NONE;
+  return PyObject_CallNoArgs(pysysmon_restart_events);
 }
 
 /* is_off(code) -> bool: is the function switched off in the interpreter
@@ -1206,15 +1293,40 @@ static PyObject *is_off(PyObject *self, PyObject *arg) {
   if (PyUnstable_Code_GetExtra(arg, pysysmon_code_index, &extra) < 0)
     return NULL; /* not a code object */
   const pysysmon_code_t *cr = (const pysysmon_code_t *)extra;
-  return PyBool_FromLong(cr != NULL && cr->off && cr->gen == pysysmon_code_gen);
+  return PyBool_FromLong(cr != NULL && cr->off == PYSYSMON_OFF &&
+                         cr->restart_gen == pysysmon_restart_gen);
 }
 
-/* switch_off_stats() -> (functions, places, restarts): how many times a
- * function was switched off, how many times a callback returned DISABLE,
- * how many times the events were restarted (for tests) */
+/* ends_off(code) -> bool: are the ends of the function switched off now
+ * (MONITORING)? (for tests) */
+static PyObject *ends_off(PyObject *self, PyObject *arg) {
+  void *extra = NULL;
+  if (PyUnstable_Code_GetExtra(arg, pysysmon_code_index, &extra) < 0)
+    return NULL; /* not a code object */
+  const pysysmon_code_t *cr = (const pysysmon_code_t *)extra;
+  return PyBool_FromLong(cr != NULL && cr->off == PYSYSMON_ENDS_OFF &&
+                         cr->restart_gen == pysysmon_restart_gen);
+}
+
+/* executions(code) -> int: how many executions of the function the calling
+ * thread has counted (MONITORING and TRACING) (for tests) */
+static PyObject *executions(PyObject *self, PyObject *arg) {
+  int index;
+  lexgion_t *lgp =
+      find_lexgion(pinsight_thread_self(), Python_domain_index,
+                   PYSYSMON_EVENT_PY_FUNC, (const void *)arg, &index);
+  return PyLong_FromUnsignedLong(lgp ? lgp->counter : 0);
+}
+
+/* switch_off_stats() -> (functions, places, restarts, functions whose ends
+ * were switched off): how many times a function was switched off, how many
+ * times a callback returned DISABLE, how many times the events were
+ * restarted, how many times the ends of a function were switched off
+ * (MONITORING) (for tests) */
 static PyObject *switch_off_stats(PyObject *self, PyObject *args) {
-  return Py_BuildValue("(kkk)", pysysmon_num_functions_off,
-                       pysysmon_num_places_off, pysysmon_num_restarts);
+  return Py_BuildValue("(kkkk)", pysysmon_num_functions_off,
+                       pysysmon_num_places_off, pysysmon_num_restarts,
+                       pysysmon_num_functions_ends_off);
 }
 
 /* get_trace_state() -> (trace_mode, py_func_on, c_func_on): the domain's mode
@@ -1265,12 +1377,18 @@ static PyMethodDef pysysmon_methods[] = {
     {"mask_changed", (PyCFunction)mask_changed, METH_NOARGS,
      "Tell the callbacks that function events were added or removed"},
     {"restart", (PyCFunction)restart, METH_NOARGS,
-     "Call before sys.monitoring.restart_events(): the functions that were "
-     "switched off are decided anew"},
+     "Arm every place that was switched off (it calls "
+     "sys.monitoring.restart_events()) and decide the functions anew"},
     {"is_off", (PyCFunction)is_off, METH_O,
      "Is the function of this code object switched off in the interpreter?"},
+    {"ends_off", (PyCFunction)ends_off, METH_O,
+     "Are the ends of the function of this code object switched off?"},
+    {"executions", (PyCFunction)executions, METH_O,
+     "How many executions of the function of this code object the calling "
+     "thread has counted"},
     {"switch_off_stats", (PyCFunction)switch_off_stats, METH_NOARGS,
-     "Return (functions switched off, places switched off, restarts)"},
+     "Return (functions switched off, places switched off, restarts, "
+     "functions whose ends were switched off)"},
     {"get_trace_state", (PyCFunction)get_trace_state, METH_NOARGS,
      "Return (trace_mode, py_func_on, c_func_on) of the Python domain"},
     {"set_find_and_load_code", (PyCFunction)set_find_and_load_code, METH_O,
@@ -1309,9 +1427,15 @@ PyMODINIT_FUNC PyInit__pinsight_python(void) {
   pysysmon_code_index =
       PyUnstable_Eval_RequestCodeExtraIndex(pysysmon_code_free);
   PyObject *monitoring = PySys_GetObject("monitoring"); /* borrowed */
-  if (monitoring != NULL)
+  if (monitoring != NULL) {
     pysysmon_disable = PyObject_GetAttrString(monitoring, "DISABLE");
-  if (pysysmon_disable == NULL)
+    pysysmon_restart_events =
+        PyObject_GetAttrString(monitoring, "restart_events");
+  }
+  if (pysysmon_disable == NULL || pysysmon_restart_events == NULL) {
     PyErr_Clear();
+    Py_CLEAR(pysysmon_disable); /* nothing is switched off without both */
+    Py_CLEAR(pysysmon_restart_events);
+  }
   return PyModule_Create(&pysysmon_module);
 }

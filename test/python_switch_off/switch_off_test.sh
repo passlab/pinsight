@@ -29,7 +29,27 @@
 #       events while a function that is off runs at its bottom: every begin
 #       of the chain has its end
 #
-# Usage: ./switch_off_test.sh [D1 D4 ...]     default: all cases
+# MONITORING counts the executions and records nothing: a begin counts and
+# pushes no record, the end places are switched off (the function then costs
+# one callback per call).
+#   M1  MONITORING from the start: every execution is counted, the ends are
+#       off after the first call, 200,000 more calls switch nothing off
+#       again; a chain of 401 calls uses no entry of the lexgion stack (256)
+#   M2  generators (one of them suspended over the switch) and a function
+#       that leaves by an exception, in MONITORING and then in TRACING
+#   M3  MONITORING to TRACING while six instances of a recursive function are
+#       open and a second thread is inside a function: what begins after the
+#       switch is recorded in pairs, on both threads, also three instances of
+#       the recursive function inside the six; the six have no record
+#   M4  TRACING to MONITORING while an instance is open on another thread:
+#       the ends of the function are not off until it has left, and its end
+#       record is written
+#   M5  two threads run calls (recursion, generators, C calls) while the mode
+#       changes eight times: every function_begin has its function_end
+#   M6  a chain of 301 calls begins in MONITORING and the mode is raised at
+#       its bottom; the next chain is recorded in pairs
+#
+# Usage: ./switch_off_test.sh [D1 D4 M2 ...]     default: all cases
 #   env: PINSIGHT_LIB  libpinsight.so (default ../../build/libpinsight.so)
 #        PYTHON        default python3 (3.12 or newer)
 set -u
@@ -43,7 +63,7 @@ command -v "$PYTHON" >/dev/null && ls "$(dirname "$PINSIGHT_LIB")"/_pinsight_pyt
   { echo "switch-off test: SKIPPED (no Python 3.12+ or no extension)"; exit 0; }
 S=switchofftest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-D1 D2 D3 D4 D5 D6 D7 D8 D9}
+CASES=${*:-D1 D2 D3 D4 D5 D6 D7 D8 D9 M1 M2 M3 M4 M5 M6}
 PASS=0; FAIL=0
 PY=pysysmon_pinsight_lttng_ust
 
@@ -159,6 +179,65 @@ D9)
   ok "leaf9 off before the descent" "$(val off_leaf)" True
   ok "depth" "$(val depth)" 300
   pairs leaf9 1
+  ;;
+M1)
+  echo "== M1: MONITORING from the start =="
+  cfg '[Python.tracing]' '    trace_mode = MONITORING'
+  run m_count
+  ok "executions counted after 1,000 calls" "$(val executions)" 1000
+  ok "the ends are off" "$(val ends_off)" True
+  ok "the function is not off" "$(val off)" False
+  ok "executions counted after 200,000 more" "$(val executions_at_end)" 201000
+  ok "places switched off during those calls" "$(val places_off_again)" 0
+  ok "functions set to ends-off during those calls" "$(val ends_off_again)" 0
+  ok "depth of the chain" "$(val depth)" 400
+  ok "executions counted in the chain" "$(val executions_deep)" 401
+  ok "warnings that the lexgion stack is full" "$(grep -c 'exceeds the lexgion stack' "$W/err")" 0
+  ok "records" "$(grep -c " $PY:" "$W/t.txt")" 0
+  ;;
+M2)
+  echo "== M2: generators and exceptions in MONITORING, then TRACING =="
+  cfg '[Python.tracing]' '    trace_mode = MONITORING'
+  run m_generator
+  ok "activations counted in MONITORING" "$(val executions_gen)" 6
+  ok "calls that raise counted in MONITORING" "$(val executions_boom)" 6
+  ok "ends off in MONITORING" "$(val ends_off)" True,True
+  ok "ends off after the switch" "$(val ends_off_after)" False,False
+  pairs gen_m2 9; pairs boom_m2 2
+  ok "values" "$(val values)" "0,1,2,3,0,1,2,3,0,1,2,3"
+  ok "exceptions caught" "$(val caught)" 8
+  ;;
+M3)
+  echo "== M3: MONITORING to TRACING while functions are open =="
+  cfg '[Python.tracing]' '    trace_mode = MONITORING'
+  run m_raise; pairs rec_m3 5; pairs leaf_m3 15; pairs wait_m3 0
+  ok "leaf_m3: c_call_begin" "$(n c_call_begin leaf_m3)" 15
+  ok "leaf_m3: c_call_end" "$(n c_call_end leaf_m3)" 15
+  ok "executions of rec_m3 counted" "$(val executions_rec)" 11
+  ;;
+M4)
+  echo "== M4: TRACING to MONITORING while an instance is open on another thread =="
+  cfg '[Python.tracing]' '    trace_mode = TRACING'
+  run m_lower; pairs g_m4 4
+  ok "ends off while the other thread was inside" "$(val ends_off_while_open)" False
+  ok "ends off after it left" "$(val ends_off_after)" True
+  ok "executions counted on the main thread" "$(val executions)" 13
+  ;;
+M5)
+  echo "== M5: two threads run calls while the mode changes eight times =="
+  cfg '[Python.tracing]' '    trace_mode = MONITORING'
+  run m_stress
+  ok "mode changes" "$(val switches)" 8
+  for f in a_m5 b_m5 gen_m5 worker_m5; do
+    ok "$f: function_end as many as function_begin" "$(n function_end $f)" "$(n function_begin $f)"
+  done
+  between "a_m5: function_begin" "$(n function_begin a_m5)" 100 100000000
+  ;;
+M6)
+  echo "== M6: 301 calls deep in MONITORING, the mode is raised at the bottom =="
+  cfg '[Python.tracing]' '    trace_mode = MONITORING'
+  run m_deep; pairs deep_m6 301; pairs leaf_m6 1
+  ok "depth" "$(val depth)" 300
   ;;
 *) echo "unknown case $C"; FAIL=$((FAIL+1)) ;;
 esac

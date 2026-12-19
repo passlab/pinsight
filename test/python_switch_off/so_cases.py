@@ -269,11 +269,226 @@ def case_deep():
     print("depth=%d" % deep9(300))
 
 
+# ==== MONITORING: the begins count, the ends are switched off ================
+TRACING = "[Python.tracing]\n    trace_mode = TRACING\n"
+MONITORING = "[Python.tracing]\n    trace_mode = MONITORING\n"
+
+
+def ends_off(f):
+    return pp.ends_off(f.__code__)
+
+
+def executions(f):
+    return pp.executions(f.__code__)
+
+
+# ---- M1: MONITORING from the start ------------------------------------------
+def fm1():
+    pass
+
+
+def deep_m1(n):
+    return 0 if n == 0 else 1 + deep_m1(n - 1)
+
+
+def case_m_count():
+    for _ in range(1000):
+        fm1()
+    print("executions=%d" % executions(fm1))
+    print("ends_off=%s" % ends_off(fm1))
+    print("off=%s" % is_off(fm1))
+    a = pp.switch_off_stats()
+    for _ in range(200000):
+        fm1()
+    b = pp.switch_off_stats()
+    print("executions_at_end=%d" % executions(fm1))
+    print("places_off_again=%d" % (b[1] - a[1]))
+    print("ends_off_again=%d" % (b[3] - a[3]))
+    # nothing is pushed: a chain deeper than the lexgion stack (256)
+    print("depth=%d" % deep_m1(400))
+    print("executions_deep=%d" % executions(deep_m1))
+
+
+# ---- M2: generators and exceptions, then TRACING -------------------------------
+def gen_m2():
+    for i in range(4):
+        yield i
+
+
+def boom_m2():
+    raise KeyError("x")
+
+
+def case_m_generator():
+    got = list(gen_m2())            # 5 activations
+    suspended = gen_m2()
+    got.append(next(suspended))     # 1 activation, suspended over the switch
+    caught = 0
+    for _ in range(6):
+        try:
+            boom_m2()
+        except KeyError:
+            caught += 1
+    print("executions_gen=%d" % executions(gen_m2))
+    print("executions_boom=%d" % executions(boom_m2))
+    print("ends_off=%s,%s" % (ends_off(gen_m2), ends_off(boom_m2)))
+    reload(TRACING)
+    print("ends_off_after=%s,%s" % (ends_off(gen_m2), ends_off(boom_m2)))
+    got += list(suspended)          # 4 activations, recorded
+    got += list(gen_m2())           # 5 activations, recorded
+    for _ in range(2):
+        try:
+            boom_m2()
+        except KeyError:
+            caught += 1
+    print("values=%s" % ",".join(str(v) for v in got))
+    print("caught=%d" % caught)
+
+
+# ---- M3: MONITORING to TRACING while functions are open --------------------------
+switched_m3 = False
+
+
+def leaf_m3():
+    return len(DATA)
+
+
+def rec_m3(n):
+    """Six instances begin in MONITORING; at the bottom the mode is raised and
+    three more begin inside them."""
+    global switched_m3
+    if n == 0:
+        if not switched_m3:
+            switched_m3 = True
+            import colorsys  # an import in MONITORING: its end is still seen
+            reload(TRACING)
+            rec_m3(2)
+            for _ in range(3):
+                leaf_m3()
+        return 0
+    r = 1 + rec_m3(n - 1)
+    leaf_m3()
+    return r
+
+
+def wait_m3():
+    inside.set()
+    release.wait()
+    for _ in range(4):
+        leaf_m3()
+
+
+def case_m_raise():
+    t = threading.Thread(target=wait_m3)
+    t.start()
+    inside.wait()
+    print("depth=%d" % rec_m3(5))
+    release.set()
+    t.join()
+    print("depth=%d" % rec_m3(1))
+    print("executions_rec=%d" % executions(rec_m3))
+
+
+# ---- M4: TRACING to MONITORING while an instance is open on another thread ----
+def g_m4(wait):
+    if wait:
+        inside.set()
+        release.wait()
+
+
+def case_m_lower():
+    t = threading.Thread(target=g_m4, args=(True,))
+    t.start()
+    inside.wait()
+    for _ in range(3):
+        g_m4(False)
+    reload(MONITORING)
+    for _ in range(5):
+        g_m4(False)
+    print("ends_off_while_open=%s" % ends_off(g_m4))
+    release.set()
+    t.join()
+    for _ in range(5):
+        g_m4(False)
+    print("ends_off_after=%s" % ends_off(g_m4))
+    print("executions=%d" % executions(g_m4))
+
+
+# ---- M5: two threads run calls while the mode changes ----------------------------
+stop_m5 = False
+
+
+def a_m5():
+    return len(DATA)
+
+
+def gen_m5():
+    yield a_m5()
+    yield a_m5()
+
+
+def b_m5(n):
+    if n > 0:
+        b_m5(n - 1)
+    return sum(gen_m5())
+
+
+def worker_m5():
+    while not stop_m5:
+        a_m5()
+        b_m5(3)
+
+
+def case_m_stress():
+    global stop_m5
+    threads = [threading.Thread(target=worker_m5) for _ in range(2)]
+    for t in threads:
+        t.start()
+    switches = 0
+    for text in (TRACING, MONITORING) * 4:
+        before = pp.switch_off_stats()[2]
+        with open(os.environ["PINSIGHT_CONFIG_FILE"], "w") as f:
+            f.write(text)
+        os.kill(os.getpid(), signal.SIGUSR1)
+        for _ in range(1000):
+            if pp.switch_off_stats()[2] > before:
+                switches += 1
+                break
+            time.sleep(0.01)
+        time.sleep(0.05)
+    stop_m5 = True
+    for t in threads:
+        t.join()
+    print("switches=%d" % switches)
+
+
+# ---- M6: a chain deeper than the lexgion stack begins in MONITORING, the mode
+# is raised at its bottom ------------------------------------------------------
+def leaf_m6(switch):
+    if switch:
+        reload(TRACING)
+
+
+def deep_m6(n, switch):
+    if n == 0:
+        leaf_m6(switch)
+        return 0
+    return 1 + deep_m6(n - 1, switch)
+
+
+def case_m_deep():
+    print("depth=%d" % deep_m6(300, True))
+    print("depth=%d" % deep_m6(300, False))
+
+
 CASES = {
     "quota": case_quota, "config_off": case_config_off,
     "recursion": case_recursion, "threads": case_threads,
     "generator": case_generator, "exception": case_exception,
     "reload": case_reload, "ccall": case_ccall, "deep": case_deep,
+    "m_count": case_m_count, "m_generator": case_m_generator,
+    "m_raise": case_m_raise, "m_lower": case_m_lower,
+    "m_stress": case_m_stress, "m_deep": case_m_deep,
 }
 
 if len(sys.argv) != 2 or sys.argv[1] not in CASES:

@@ -1,4 +1,4 @@
-# note=the OpenMP units were measured again on 2026-12-16 for the mode switch at a consistent point (governor powersave, machine in use: their times are about 12 % above those of 2026-12-13, their instruction counts are not affected); the other units are of 2026-12-13; the Python units were measured again on 2026-12-18 for the functions switched off in the interpreter (governor powersave, machine in use, load 7: their times are not comparable with the other units, their instruction counts are)
+# note=the OpenMP units were measured again on 2026-12-16 for the mode switch at a consistent point (governor powersave, machine in use: their times are about 12 % above those of 2026-12-13, their instruction counts are not affected); the other units are of 2026-12-13; the Python units were measured again on 2026-12-18 for the functions switched off in the interpreter (governor powersave, machine in use, load 7: their times are not comparable with the other units, their instruction counts are); the MONITORING row of python.call was measured once more that day, after the change that switches the end of a function off in MONITORING (135.04 ns and 1,522.91 instructions before it)
 # date=2026-12-13
 # commit=f82a6ba+changes
 # library=build-py/libpinsight.so
@@ -57,7 +57,7 @@ cuda.launch,session,100000,6129.56,6181.38,6249.90,,4.00,
 python.call,none,4000000,40.55,41.89,45.81,515.95,,
 python.call,off,4000000,43.54,45.30,59.25,515.98,,
 python.call,standby,4000000,43.04,45.55,47.17,516.00,,
-python.call,monitoring,4000000,135.04,142.28,151.29,1522.91,,
+python.call,monitoring,4000000,95.43,107.90,121.92,1029.07,,
 python.call,quota,4000000,94.99,100.96,103.72,1092.94,0.00,
 python.call,nosession,4000000,208.80,230.39,239.96,2233.91,,
 python.call,session,1000000,637.14,697.94,801.93,6708.03,2.00,

@@ -100,7 +100,7 @@ per-call cost at all:
 |---|---|---|
 | `OFF` | none; callbacks removed. **Permanent**: a later reload cannot turn Python tracing back on | none |
 | `STANDBY` | none; callbacks stay registered, a reload can raise the mode | none |
-| `MONITORING` | function begin/end only (regions are counted) | none |
+| `MONITORING` | function begin only, after a function's first call (the calls of each function are counted) | none |
 | `TRACING`, `pysysmon_c_func = on` | function begin/end and calls | per the switches |
 | `TRACING`, `pysysmon_c_func = off` | function begin/end only | function records |
 | `TRACING`, both event types off | none | none |
@@ -139,9 +139,19 @@ What follows from it:
   of it that PInsight follows is still running (a recursion, another
   thread); it is switched off at a later call.
 - **Not switched off**: a function limited by `tracing_rate` or by a thread
-  filter, and everything in `MONITORING` (which counts every call). A quota
-  whose `window_end_action` is an `INTROSPECT` with a pause does not switch
-  functions off either: the threads pause inside PInsight's callback.
+  filter. A quota whose `window_end_action` is an `INTROSPECT` with a pause
+  does not switch functions off either: the threads pause inside PInsight's
+  callback.
+- **`MONITORING` costs one callback per call.** The mode counts every call
+  of a function, so the begin of a call is still reported. The end is not
+  needed: PInsight switches it off at a function's first call in
+  `MONITORING` (a call of an empty function: 513 instructions more than
+  without PInsight; it was 1,007 with both callbacks). A function of which
+  a call that began in `TRACING` is still running keeps both until that
+  call has ended.
+- **Raising the mode from `MONITORING` to `TRACING`.** Functions are
+  recorded from the main thread's next safe point on, where PInsight arms
+  everything again; a call that began before that point has no record.
 - **Calls made by a function.** The interpreter reports every call a
   function makes. PInsight switches the call instructions of a function off
   when the function is off, or when C-call records are off for it. A

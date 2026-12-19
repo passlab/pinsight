@@ -117,9 +117,10 @@ def _apply_mode():
         # (they return sys.monitoring.DISABLE; see "A function PInsight has
         # no use for" in pysysmon_callback.c). The configuration, the mode
         # or the tracing window may have changed: arm every place again and
-        # let the callbacks decide anew. The extension first, see restart().
+        # let the callbacks decide anew. restart() calls
+        # sys.monitoring.restart_events() itself, in one step with the
+        # extension's own reset.
         _pinsight_python.restart()
-        sys.monitoring.restart_events()
 
 
 def activate(events=("function", "c_call")):
