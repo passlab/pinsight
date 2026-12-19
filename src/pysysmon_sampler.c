@@ -57,39 +57,78 @@
 #include "pysysmon_lttng_ust_tracepoint.h"
 
 /* ================================================================
- * Code-object dedup set (S1 interim; S2 replaces with the core code table)
- * Open addressing, power-of-two capacity. Only touched by the sampler
- * thread (single probe instance) — no locking needed.
+ * The names of the sampled code objects (code_manifest)
+ *
+ * A sample holds the addresses of the code objects on a stack. The name,
+ * file and first line of a code object are written apart, in a
+ * code_manifest record, and a reader joins the two by the address. The
+ * probe writes the record when it meets a code object whose record of
+ * PInsight (pysysmon_callback.c, pysysmon_code_manifest_mark) does not
+ * carry the current number, manifest_now, and only while a session records
+ * the event. The number moves
+ *   - at every manifest burst (pinsight_manifest_burst_count; the periodic
+ *     one comes every 10 s by default, also in a run that only samples), and
+ *   - at every tick of the first 100 ms after the probe found that a session
+ *     records the event and none did at the tick before.
+ * So a code object is written at its first samples in a session and once
+ * more after every burst:
+ *   - a session that starts after the program gets the names of what is
+ *     sampled from its first tick on (until 2026-12 a code object was marked
+ *     as written when it was first seen, session or not, and a late session
+ *     had samples without names);
+ *   - a session that begins while another one records, and a part of a
+ *     trace that is read alone (a rotated chunk, a live reader), have the
+ *     names after the next burst;
+ *   - a code object that is freed takes its record with it. One that is
+ *     created at the same address has a new record and is written with its
+ *     own name (the probe kept a set of addresses that never forgot one:
+ *     code made by exec, as dataclasses and namedtuple make it, could get
+ *     the name of the code that had the address before).
+ * Why 100 ms and not the one tick: LTTng reports an event as recorded a
+ * little before the session records (about 100 us, measured: of 80 sessions
+ * started during a run sampled every 5 ms, 2 lost every name that was
+ * written at their first tick). What is written in that time is lost and
+ * cannot be told from what is recorded, so the names are written again at
+ * the ticks that follow. The samples of the one tick in which a session
+ * begins can therefore come before their names.
+ *
+ * For a reader: an address can have more than one code_manifest in a trace; the
+ * one that holds for a sample is the last one written before the sample, or
+ * the first one after it if there is none before.
+ *
+ * A code object without a record (no memory, no slot in the code object) is
+ * written at the first tick of every number only.
+ *
+ * Only the sampler thread uses this state, and the marks under the GIL.
  * ================================================================ */
-#define CODE_SET_CAPACITY (1 << 15) /* 32768 slots */
-static const void *code_set[CODE_SET_CAPACITY];
-static unsigned int code_set_count = 0;
-static int code_set_overflow_warned = 0;
+extern unsigned int *pysysmon_code_manifest_mark(PyObject *code);
+extern unsigned int pinsight_manifest_burst_count(void);
 
-/* returns 1 if newly inserted, 0 if already present or table full */
-static int code_set_insert(const void *ptr) {
-  unsigned long h =
-      ((unsigned long)ptr >> 4) * 2654435761UL & (CODE_SET_CAPACITY - 1);
-  for (unsigned int probe = 0; probe < CODE_SET_CAPACITY; probe++) {
-    unsigned long idx = (h + probe) & (CODE_SET_CAPACITY - 1);
-    if (code_set[idx] == ptr)
-      return 0;
-    if (code_set[idx] == NULL) {
-      if (code_set_count >= CODE_SET_CAPACITY - (CODE_SET_CAPACITY >> 3)) {
-        if (!code_set_overflow_warned) {
-          fprintf(stderr, "PInsight sampler: code-manifest set nearly full "
-                          "(%u code objects) — further code objects emit "
-                          "duplicate manifests\n", code_set_count);
-          code_set_overflow_warned = 1;
-        }
-        return 1; /* emit anyway (duplicate manifests are latest-wins) */
-      }
-      code_set[idx] = ptr;
-      code_set_count++;
-      return 1;
-    }
-  }
-  return 1;
+#define MANIFEST_SETTLE_NS 100000000ULL     /* 100 ms */
+static unsigned int manifest_session_ticks; /* moved at every tick of the first
+                                             * 100 ms in which a session records
+                                             * code_manifest */
+static int manifest_was_recorded;           /* at the tick before */
+static unsigned long long manifest_settle_until; /* mono_ns() */
+static unsigned int manifest_last; /* manifest_now of the last tick that
+                                    * wrote */
+static unsigned long manifests_written;
+
+static __attribute__((noinline)) void code_manifest_write(PyCodeObject *code) {
+  PyObject *qn = PyObject_GetAttrString((PyObject *)code, "co_qualname");
+  PyObject *fn = PyObject_GetAttrString((PyObject *)code, "co_filename");
+  PyObject *ln = PyObject_GetAttrString((PyObject *)code, "co_firstlineno");
+  const char *qname = qn ? PyUnicode_AsUTF8(qn) : NULL;
+  const char *fname = fn ? PyUnicode_AsUTF8(fn) : NULL;
+  int lineno = ln ? (int)PyLong_AsLong(ln) : 0;
+  lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, code_manifest,
+                       (unsigned long)code, qname ? qname : "<unknown>",
+                       fname ? fname : "<unknown>", lineno);
+  Py_XDECREF(qn);
+  Py_XDECREF(fn);
+  Py_XDECREF(ln);
+  PyErr_Clear();
+  manifests_written++;
 }
 
 /* ================================================================
@@ -181,6 +220,23 @@ static void pysysmon_stack_probe(void *arg) {
   unsigned long long t_req = mono_ns();
   probe_gil_take();
   unsigned long long t_have = mono_ns();
+
+  /* the names: see "The names of the sampled code objects". Read here and
+   * not before the wait for the GIL, which can take the switch interval
+   * (5 ms): a session that began in that time got samples without names. */
+  int manifest_recorded =
+      lttng_ust_tracepoint_enabled(pysysmon_pinsight_lttng_ust, code_manifest);
+  if (manifest_recorded && !manifest_was_recorded)
+    manifest_settle_until = t_have + MANIFEST_SETTLE_NS;
+  manifest_was_recorded = manifest_recorded;
+  if (manifest_recorded && t_have < manifest_settle_until)
+    manifest_session_ticks++; /* a session began: every tick writes the names */
+  /* never 0, which is the mark of a code object that was never written */
+  unsigned int manifest_now =
+      pinsight_manifest_burst_count() + manifest_session_ticks + 1;
+  int manifest_first_tick = (manifest_now != manifest_last);
+  if (manifest_recorded)
+    manifest_last = manifest_now;
   PyThreadState *self_ts = PyThreadState_Get();
   PyInterpreterState *interp = PyInterpreterState_Main();
 
@@ -211,22 +267,13 @@ static void pysysmon_stack_probe(void *arg) {
       PyCodeObject *code = PyFrame_GetCode(frame); /* strong ref, != NULL */
       ids[depth++] = (unsigned long)code;
 
-      if (code_set_insert(code)) {
-        /* first sight: emit the manifest under the GIL (attr access) */
-        PyObject *qn = PyObject_GetAttrString((PyObject *)code, "co_qualname");
-        PyObject *fn = PyObject_GetAttrString((PyObject *)code, "co_filename");
-        PyObject *ln =
-            PyObject_GetAttrString((PyObject *)code, "co_firstlineno");
-        const char *qname = qn ? PyUnicode_AsUTF8(qn) : NULL;
-        const char *fname = fn ? PyUnicode_AsUTF8(fn) : NULL;
-        int lineno = ln ? (int)PyLong_AsLong(ln) : 0;
-        lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, code_manifest,
-                             (unsigned long)code, qname ? qname : "<unknown>",
-                             fname ? fname : "<unknown>", lineno);
-        Py_XDECREF(qn);
-        Py_XDECREF(fn);
-        Py_XDECREF(ln);
-        PyErr_Clear();
+      if (manifest_recorded) {
+        unsigned int *mark = pysysmon_code_manifest_mark((PyObject *)code);
+        if (mark != NULL ? *mark != manifest_now : manifest_first_tick) {
+          code_manifest_write(code);
+          if (mark != NULL)
+            *mark = manifest_now;
+        }
       }
       Py_DECREF(code);
 
@@ -287,13 +334,14 @@ static int probe_registered = 0;
 int pysysmon_sampler_start(void) {
   if (probe_registered)
     return 0;
-  /* review F6: a restart (e.g. fork child, S3) reports its own numbers —
-   * reset the probe-side stats; the code dedup set deliberately persists
-   * (manifests already emitted; addresses stay valid across fork). */
+  /* review F6: a restart reports its own numbers — reset the probe-side
+   * stats. The marks of the code objects stay: what was written is in the
+   * trace. */
   gil_wait_ns_total = gil_wait_ns_max = 0;
   walk_ns_total = walk_ns_max = 0;
   probe_ticks = 0;
   trunc_ticks = 0;
+  manifests_written = 0;
   if (!sample_ids) {
     sample_ids = malloc((size_t)MAX_SAMPLED_THREADS * MAX_SUPPORTED_DEPTH *
                         sizeof(unsigned long));
@@ -320,9 +368,9 @@ void pysysmon_sampler_stop(void) {
     fprintf(stderr,
             "PInsight sampler: python_stack split: gil-wait ns mean/max = "
             "%llu/%llu (blocked, ~0 CPU), walk ns mean/max = %llu/%llu, "
-            "code objects interned = %u, truncated ticks = %lu\n",
+            "code_manifest records written = %lu, truncated ticks = %lu\n",
             gil_wait_ns_total / probe_ticks, gil_wait_ns_max,
-            walk_ns_total / probe_ticks, walk_ns_max, code_set_count,
+            walk_ns_total / probe_ticks, walk_ns_max, manifests_written,
             trunc_ticks);
   }
 }

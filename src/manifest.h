@@ -26,6 +26,13 @@ void pinsight_manifest_init(void);
  * per-(seq) payloads stay self-consistent — consumers pair by seq. */
 void pinsight_manifest_emit(const char *reason);
 
+/* The number of bursts asked for so far (every call of pinsight_manifest_emit,
+ * also one that wrote nothing because no session recorded the manifest). A
+ * domain that writes a description once per object (the Python sampler: one
+ * code_manifest per code object) writes it again when this number has moved,
+ * so that a part of a trace that begins at a burst describes itself. */
+unsigned int pinsight_manifest_burst_count(void);
+
 /* Note: the effective-config dump cache (buffer + atomic hash) lives in
  * trace_config.{h,c} (pinsight_config_dump_refresh / _hash_get / _dump_get),
  * refreshed automatically by every pinsight_load_config; bursts here

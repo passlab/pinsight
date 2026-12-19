@@ -99,8 +99,11 @@ static int window_already_ended(window_end_action_t *ma) {
  * Periodic manifest timer (WS1 Step 3). State touched ONLY by the control
  * thread. Dormancy rule (ws1_manifest_design.md §2.4): the periodic burst
  * arms iff anything is being collected — any domain mode != OFF (the
- * CONFIGURED mode, uniform across ranks — never the per-rank elected role)
- * or energy measure != off — and [Manifest] interval > 0. Lifecycle bursts
+ * CONFIGURED mode, uniform across ranks — never the per-rank elected role),
+ * any domain's sampling interval > 0 (sampling does not depend on the mode:
+ * a run with every domain OFF can still sample, and its samples need the
+ * thread table and the names that follow a burst), or energy measure != off
+ * — and [Manifest] interval > 0. Lifecycle bursts
  * (init/mpi_init/window/fini) are unconditional and emitted elsewhere.
  * ---------------------------------------------------------------- */
 static int             manifest_timer_armed = 0;
@@ -112,7 +115,8 @@ static int manifest_periodic_wanted(void) {
   if (energy_measure_policy != PINSIGHT_NODEPOLICY_OFF)
     return 1;
   for (int d = 0; d < num_domain; d++)
-    if (domain_trace_config[d].mode != PINSIGHT_TRACE_MODE_OFF)
+    if (domain_trace_config[d].mode != PINSIGHT_TRACE_MODE_OFF ||
+        domain_sampling_config[d].interval_us > 0)
       return 1;
   return 0;
 }

@@ -177,8 +177,14 @@ and the actual app binary appears in its own process's bursts.
   burst per process. `interval = 0` is only appropriate for plain
   batch captures.
 - Periodic bursts pause automatically while nothing is being collected
-  (all domain modes `OFF` and `[Energy] measure = off`) — the *dormancy
-  rule*; lifecycle bursts (`init`/`mpi_init`/`window`/`fini`) always fire.
+  (all domain modes `OFF`, no domain samples, and `[Energy] measure = off`)
+  — the *dormancy rule*; lifecycle bursts (`init`/`mpi_init`/`window`/`fini`)
+  always fire. A run that only samples (every domain `OFF`, a sampling
+  `interval_us` above 0) has the periodic burst: until 2026-12 it had none.
+- The Python sampler follows the bursts: after each one it writes the
+  name record (`code_manifest`) of every code object it samples once more
+  (see [python_trace_config.md](python_trace_config.md), "The names of
+  sampled functions").
 - Cost: a burst is ~2 KB; at the default interval that is ~200 B/s per
   process — negligible, and periodic emission runs on PInsight's control
   thread, never on application threads.

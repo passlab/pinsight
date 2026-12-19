@@ -321,7 +321,8 @@ is a service like energy — plain section, one key:
   decided by the LTTng session (`lttng enable-event -u 'pinsight_manifest_lttng_ust:*'`),
   which is uniform per session; a mid-run-flippable config key would leave later
   snapshot windows without provenance. Periodic emission additionally requires that
-  something is being collected (any domain ≠ `OFF` or `[Energy] measure ≠ off`) — the
+  something is being collected (any domain ≠ `OFF`, any domain's sampling
+  `interval_us` > 0, or `[Energy] measure ≠ off`) — the
   dormancy rule: a fully-off preloaded process stays at zero ambient activity.
 - With env `PINSIGHT_MANIFEST_DIR` set (normally by the launcher/`pinsight-manifest.sh`),
   the control thread also writes the effective-config content to

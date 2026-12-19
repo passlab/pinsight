@@ -35,6 +35,8 @@
 /* pysysmon_sampler.c (S1): probe lifecycle */
 extern int pysysmon_sampler_start(void);
 extern void pysysmon_sampler_stop(void);
+/* for pysysmon_sampler.c: see "The sampler's part of the record" below */
+unsigned int *pysysmon_code_manifest_mark(PyObject *code);
 
 #define LTTNG_UST_TRACEPOINT_CREATE_PROBES
 #define LTTNG_UST_TRACEPOINT_DEFINE
@@ -445,6 +447,8 @@ typedef struct pysysmon_code {
                             * lexgion (pysysmon_code_config_off) */
   int open;
   int off;
+  unsigned int manifest_mark; /* the sampler's: see
+                               * pysysmon_code_manifest_mark */
 } pysysmon_code_t;
 
 static Py_ssize_t pysysmon_code_index = -1; /* PInsight's slot in a code
@@ -502,6 +506,19 @@ static inline pysysmon_code_t *pysysmon_code(PyObject *code) {
   if (__builtin_expect(extra == NULL, 0))
     return pysysmon_code_create(code);
   return (pysysmon_code_t *)extra;
+}
+
+/* The sampler's part of the record (pysysmon_sampler.c). A sample holds the
+ * addresses of the code objects on a stack; the name, file and line of a code
+ * object are written apart, in a code_manifest record. manifest_mark is the
+ * sampler's number of the last time it wrote that record for this code
+ * object (0: never). The record is freed with the code object, so a code
+ * object that takes the address of a freed one starts at 0 and is written
+ * with its own name. NULL: the code object has no record. The sampler holds
+ * the GIL while it walks the stacks. */
+unsigned int *pysysmon_code_manifest_mark(PyObject *code) {
+  pysysmon_code_t *cr = pysysmon_code(code);
+  return cr == &pysysmon_code_none ? NULL : &cr->manifest_mark;
 }
 
 static __attribute__((noinline)) void pysysmon_code_sync(pysysmon_code_t *cr) {

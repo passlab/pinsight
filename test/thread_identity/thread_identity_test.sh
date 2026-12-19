@@ -436,10 +436,13 @@ T15)
       ok "plain Python threads, $f: records of worker" "$(st count python function_begin 'qualname = "worker"')" 0
       ok "plain Python threads, $f: threads the filter made OpenMP threads" "$(st ti_threads_with OpenMP)" 0
     done
+    # max_num_traces is above the 30 calls of a thread: the first thread that
+    # uses up the quota of a Python function switches it off for all threads
+    # (a quota of 5 gave 5 and 5 only if the two threads ran at the same time)
     cfg '[Python.tracing]' '    trace_mode = TRACING' '[Lexgion(Python).default]' '    max_num_traces = 0' \
-        '[Lexgion(Python:worker)] : Python.thread(2-3)' '    max_num_traces = 5'
+        '[Lexgion(Python:worker)] : Python.thread(2-3)' '    max_num_traces = 100'
     session $PY; pyrun "$ROOT/test/python_simple/test_thread_filter.py"; finish
-    ok "plain Python threads, Python.thread(2-3): records of worker per thread" "$(st count_per_thread python function_begin 'qualname = "worker"')" "5,5"
+    ok "plain Python threads, Python.thread(2-3): records of worker per thread" "$(st count_per_thread python function_begin 'qualname = "worker"')" "30,30"
     ok "plain Python threads, Python.thread(2-3): the threads" "$(st python_ids worker)" "2,3"
     # Python threads that call OpenMP (T1's program): compute() is called 5
     # times on the main thread and 3 times on a second thread. A thread is an
@@ -461,13 +464,17 @@ T15)
     # (its address from a first run, setarch -R). The region runs 5 times on
     # the main thread (Python thread 1) and 3 times on Python thread 2, each
     # time with a worker thread that has run no Python code.
+    # The library of the region is preloaded in both runs: loaded by the
+    # program, its address depends on what is mapped before it, and LTTng maps
+    # the session's buffers at a time of its own (the region then had another
+    # address in the second run, in about one run of five).
     cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
-    session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" PYTHONPATH="$LIBDIR" setarch -R "$PYTHON" -m pinsight "$HERE/py_omp.py" "$W/libompwork.so" >"$W/out" 2>"$W/err"; finish
+    session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB:$W/libompwork.so" PYTHONPATH="$LIBDIR" setarch -R "$PYTHON" -m pinsight "$HERE/py_omp.py" "$W/libompwork.so" >"$W/out" 2>"$W/err"; finish
     CP=$(grep "$OMP:parallel_begin:" "$W/t.txt" | grep -o 'parallel_codeptr = 0x[0-9A-F]*' | awk '$3 != "0x0" {print $3}' | sort -u)
     ok "Python.thread on an OpenMP region: implicit tasks per thread without a filter" "$(st count_per_thread openmp implicit_task_begin "parallel_codeptr = $CP")" "3,3,5,5"
     cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING' \
         '[Lexgion(OpenMP).default]' '    max_num_traces = 0' "[Lexgion($CP)] : Python.thread(1)" '    max_num_traces = 100'
-    session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" PYTHONPATH="$LIBDIR" setarch -R "$PYTHON" -m pinsight "$HERE/py_omp.py" "$W/libompwork.so" >"$W/out" 2>"$W/err"; finish
+    session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB:$W/libompwork.so" PYTHONPATH="$LIBDIR" setarch -R "$PYTHON" -m pinsight "$HERE/py_omp.py" "$W/libompwork.so" >"$W/out" 2>"$W/err"; finish
     ok "Python.thread(1) on an OpenMP region: implicit tasks per thread (the main thread only)" "$(st count_per_thread openmp implicit_task_begin "parallel_codeptr = $CP")" "5"
   else skip "Python cases: no Python support next to $PINSIGHT_LIB"; fi
   if have_mpi; then

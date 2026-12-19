@@ -53,6 +53,34 @@ Domains"). An `interval_us` below 5000 that comes from
 `[Sampling.default]` is raised to 5000, the Python stack sampler's
 minimum; `[Python.sampling] interval_us` is taken as written.
 
+##### The names of sampled functions
+
+A sample (`stack_sample`) holds the addresses of the code objects on the
+stack of a thread (`code_ids`, the innermost first). The name, file and
+first line of a code object are in a separate record, `code_manifest`,
+with the same address in `code_id`. The sampler writes it
+
+- at the first samples of a code object in a session (at every tick of the
+  session's first 100 ms, then no more), also in a session that starts
+  after the program, and
+- once more after every manifest burst ([manifest.md](manifest.md); every
+  10 s by default, `[Manifest] interval`), so a session that begins while
+  another one records, a rotated chunk and a live reader have the names
+  after at most one interval.
+
+A reader joins the two by the address, with this rule: **the name of an
+address in a sample is the last `code_manifest` of that address before the
+sample; if there is none before, the first one after it.** An address can
+have more than one name in a trace: Python frees a code object when
+nothing uses it (code made by `exec`, as `dataclasses` and `namedtuple`
+make it) and can give its address to a new one, which is then written
+with its own name. The second half of the rule is for the one tick in
+which a session begins, whose samples can come before their names.
+
+Nothing is written while no session records `code_manifest`. A session
+that records `stack_sample` should record `code_manifest` too (both are in
+`pysysmon_pinsight_lttng_ust`).
+
 #### Rate-based tracing window (applies to all Python lexgions)
 
 ```bash

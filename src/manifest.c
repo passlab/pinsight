@@ -32,6 +32,10 @@ extern int mpirank; /* pmpi_mpi.c; env best-effort until MPI_Init */
 
 /* ---- Immutable facts, cached once by pinsight_manifest_init ---- */
 static uint64_t manifest_seq = 0; /* burst ordinal (atomic increment) */
+/* The bursts asked for, also those that wrote nothing because no session
+ * recorded the manifest. Records that are written once and again after every
+ * burst follow this number (the Python sampler's code_manifest). */
+static unsigned int manifest_bursts = 0;
 static char run_id[64];           /* provisional until MPI_Init unifies */
 static char exe_path[512];
 static char exe_build_id[80];     /* hex; empty if not found */
@@ -333,7 +337,12 @@ static void manifest_emit_process(uint64_t seq, const char *reason) {
   }
 }
 
+unsigned int pinsight_manifest_burst_count(void) {
+  return __atomic_load_n(&manifest_bursts, __ATOMIC_RELAXED);
+}
+
 void pinsight_manifest_emit(const char *reason) {
+  __atomic_fetch_add(&manifest_bursts, 1, __ATOMIC_RELAXED);
   /* Skip even the fact-gathering when no session subscribes. A burst has two
    * parts, each recorded by its own provider: the process facts and the
    * thread table (one thread_info per live thread, pinsight_thread.h). */
