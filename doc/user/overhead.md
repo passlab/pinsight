@@ -19,6 +19,7 @@ in a loop.
 | `cuda.launch` | the launch of an empty kernel, then a `cudaDeviceSynchronize()` |
 | `python.call` | a call of an empty Python function |
 | `python.ccall` | a call of `len()` |
+| `python.cmethod` | a call of `d.get(1)`, a method of a dict |
 
 Each unit runs in seven cases (the OpenMP units in eight):
 
@@ -53,7 +54,8 @@ failed.
 The records of a worksharing loop follow the decision of the parallel region
 around it, and those of a C call the decision of the Python function that
 makes it. So that "quota used up" means the same for every unit, the programs
-of `openmp.for.1` and `python.ccall` first run the enclosing region 20 times
+of `openmp.for.1`, `python.ccall` and `python.cmethod` first run the enclosing
+region 20 times
 (the quota of the case is 10).
 
 ## Running it
@@ -106,7 +108,9 @@ no longer recorded; the machine was busy then (load 7), so their times are
 not comparable with the other rows and the instruction counts are the
 numbers to read. The MONITORING number of `python.call` was measured once
 more that day, after the change that switches the end of a function off in
-MONITORING. Full result:
+MONITORING. The Python rows were measured again on 2026-12-19 (load 5),
+after the change that takes the callee's name of a C-call record from the
+method definition; `python.cmethod` is new with it. Full result:
 [`test/overhead/results/Precision5820.csv`](../../test/overhead/results/Precision5820.csv)
 (`overhead.py --show` prints its tables).
 
@@ -121,8 +125,9 @@ a percentage of the unit without PInsight:
 | `mpi.sendrecv` | 116 | 5 (4 %) | 6 (5 %) | 26 (23 %) | 34 (29 %) | 35 (30 %) | 359 (310 %) | 2 |
 | `cuda.sync` | 390 | -15 (-4 %) | 2 (1 %) | 149 (38 %) | 186 (48 %) | 217 (56 %) | 612 (157 %) | 2 |
 | `cuda.launch` (see below) | 4,542 | 351 (8 %) | 596 (13 %) | 550 (12 %) | 898 (20 %) | 1,005 (22 %) | 1,588 (35 %) | 4 |
-| `python.call` (busy machine) | 41 | 3 (7 %) | 3 (6 %) | 55 (135 %) | 54 (134 %) | 168 (415 %) | 597 (1,471 %) | 2 |
-| `python.ccall` (busy machine) | 31 | 1 (4 %) | 1 (4 %) | 3 (9 %) | 2 (6 %) | 110 (350 %) | 954 (3,036 %) | 2 |
+| `python.call` (busy machine) | 47 | 4 (8 %) | 3 (7 %) | 47 (100 %) | 54 (116 %) | 184 (392 %) | 675 (1,443 %) | 2 |
+| `python.ccall` (busy machine) | 31 | 0 (0 %) | 0 (1 %) | 4 (14 %) | 1 (2 %) | 116 (369 %) | 625 (1,990 %) | 2 |
+| `python.cmethod` (busy machine) | 51 | -4 (-8 %) | 5 (9 %) | 5 (10 %) | 4 (7 %) | 107 (209 %) | 654 (1,271 %) | 2 |
 
 **Instructions.** The same for instructions in user space:
 
@@ -133,7 +138,8 @@ a percentage of the unit without PInsight:
 | `mpi.sendrecv` | 1,278 | 66 (5 %) | 66 (5 %) | 268 (21 %) | 344 (27 %) | 364 (28 %) | 3,569 (279 %) |
 | `cuda.sync` | 3,382 | -26 (-1 %) | 21 (1 %) | 1,522 (45 %) | 1,598 (47 %) | 1,818 (54 %) | 5,358 (158 %) |
 | `python.call` | 516 | 0 (0 %) | 0 (0 %) | 513 (99 %) | 577 (112 %) | 1,718 (333 %) | 6,192 (1,200 %) |
-| `python.ccall` | 400 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,112 (278 %) | 9,088 (2,272 %) |
+| `python.ccall` | 400 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,110 (278 %) | 5,909 (1,477 %) |
+| `python.cmethod` | 583 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,088 (187 %) | 6,231 (1,069 %) |
 
 **OpenMP after a switch to a lower mode.** The case "TRACING, then STANDBY"
 against a program that was in STANDBY all along:
@@ -166,8 +172,14 @@ How to read it:
   loop more than a program that was in STANDBY all along. The OpenMP runtime
   calls every registered callback, and each returns after one test.
 - **A record costs 150 to 200 ns** (1,500 to 1,800 instructions) in OpenMP,
-  MPI and CUDA, about 210 ns in a Python function, and about 380 ns for a
-  Python C call.
+  MPI and CUDA, and about 210 to 250 ns in Python, for a function (2,240
+  instructions) and for a C call (2,400). A C-call record was 3,990
+  instructions, about 380 ns, until 2026-12-19: PInsight read the callee's
+  `__qualname__` for every record, which makes two string objects in the
+  interpreter. The name is now taken from the method definition and the
+  type, and it is the same name. A recorded call of `len()` went from 9,492
+  to 6,309 instructions (1,102 to 691 ns in one comparison on the same day),
+  a call of a method (`d.get(1)`) from 8,933 to 6,814.
 - **A region that is no longer traced still costs** 34 ns per MPI call, 125
   ns per parallel region, 186 ns per CUDA call: the callback runs, finds the
   region and decides. In CUDA most of this is already there in MONITORING.
@@ -193,7 +205,7 @@ How to read it:
   callback looks up PInsight's record of the function, 30 to 50
   instructions. Per call: 150 more when the call is recorded (6,558 to
   6,708), 50 to 65 more for a recorded call of `len()` (9,438 to about
-  9,500).
+  9,500, before the callee name was made cheaper).
 
 How far to trust a number:
 

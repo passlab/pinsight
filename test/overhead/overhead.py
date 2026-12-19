@@ -120,6 +120,8 @@ UNITS = [
          "ov_python.py", "call", 4000000, 1000000),
     Unit("python.ccall", "Python", "call of len()",
          "ov_python.py", "ccall", 4000000, 1000000),
+    Unit("python.cmethod", "Python", "call of d.get(1), a method of a dict",
+         "ov_python.py", "cmethod", 4000000, 1000000),
 ]
 
 

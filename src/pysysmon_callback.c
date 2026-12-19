@@ -690,23 +690,59 @@ static void extract_code_info(PyObject *code, CodeInfo *info) {
 }
 
 /* ================================================================
- * Helper: extract C callable name
+ * The name of a C callable, for the C-call records
+ *
+ * What the callable's __qualname__ gives: "len" for a function of a module,
+ * "list.append" for a method of an object or of a type, with the type's own
+ * __qualname__ before the dot. It is taken from the method definition (a C
+ * string) and the type, without a call into the interpreter: reading
+ * __qualname__ makes two string objects per record, the attribute's name
+ * and, for a built-in, the result (it was 1,590 of the 3,990 instructions of
+ * a C-call record). `callable` is a built-in function or method
+ * (PyCFunction_Check) or a method descriptor (PyMethodDescr_Type); `buf`
+ * holds the name if it has two parts.
  * ================================================================ */
-static const char *extract_callable_name(PyObject *callable,
-                                         PyObject **nameobj_out) {
-  const char *name = "<unknown>";
-  PyObject *nameobj = PyObject_GetAttrString(callable, "__qualname__");
-  if (!nameobj) {
-    PyErr_Clear();
-    nameobj = PyObject_GetAttrString(callable, "__name__");
-  }
-  if (nameobj) {
-    name = PyUnicode_AsUTF8(nameobj);
+#define PYSYSMON_CALLEE_NAME_MAX 256
+static inline const char *pysysmon_callee_name(PyObject *callable, char *buf) {
+  const char *name;
+  PyTypeObject *type;
+  if (PyCFunction_Check(callable)) {
+    name = ((PyCFunctionObject *)callable)->m_ml->ml_name;
+    /* the field, not PyCFunction_GET_SELF: that is NULL for a static
+     * method, whose m_self is its type ("str.maketrans") */
+    PyObject *self = ((PyCFunctionObject *)callable)->m_self;
+    if (self == NULL || PyModule_Check(self))
+      return name;
+    type = PyType_Check(self) ? (PyTypeObject *)self : Py_TYPE(self);
   } else {
-    PyErr_Clear();
+    PyMethodDescrObject *d = (PyMethodDescrObject *)callable;
+    name = d->d_method->ml_name;
+    type = d->d_common.d_type;
   }
-  *nameobj_out = nameobj;
-  return name;
+  /* the type's __qualname__: of a class made in Python its qualified name,
+   * of a static type the last part of tp_name */
+  const char *tname = NULL;
+  if (type->tp_flags & Py_TPFLAGS_HEAPTYPE) {
+    tname = PyUnicode_AsUTF8(((PyHeapTypeObject *)type)->ht_qualname);
+    if (tname == NULL)
+      PyErr_Clear();
+  }
+  if (tname == NULL) {
+    tname = type->tp_name;
+    const char *dot = strrchr(tname, '.');
+    if (dot != NULL)
+      tname = dot + 1;
+  }
+  size_t tn = strlen(tname), nn = strlen(name);
+  if (tn > PYSYSMON_CALLEE_NAME_MAX - 2)
+    tn = PYSYSMON_CALLEE_NAME_MAX - 2;
+  if (nn > PYSYSMON_CALLEE_NAME_MAX - 2 - tn)
+    nn = PYSYSMON_CALLEE_NAME_MAX - 2 - tn;
+  memcpy(buf, tname, tn);
+  buf[tn] = '.';
+  memcpy(buf + tn + 1, name, nn);
+  buf[tn + 1 + nn] = '\0';
+  return buf;
 }
 
 /* The name and the file of a function, for the sections of the configuration
@@ -1104,14 +1140,12 @@ static PyObject *on_c_start(PyObject *self, PyObject *const *args,
     extract_code_info(code, &info);
     unsigned long code_id = (unsigned long)code;
 
-    PyObject *nameobj = NULL;
-    const char *callee_name = extract_callable_name(callable, &nameobj);
+    char namebuf[PYSYSMON_CALLEE_NAME_MAX];
+    const char *callee_name = pysysmon_callee_name(callable, namebuf);
 
     lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_begin, t,
                          info.qualname, callee_name, info.filename, info.lineno,
                          code_id, p->thread_id);
-
-    Py_XDECREF(nameobj);
   }
 
   Py_RETURN_NONE;
@@ -1165,14 +1199,12 @@ static inline PyObject *pysysmon_c_call_end(PyObject *const *args,
     extract_code_info(code, &info);
     unsigned long code_id = (unsigned long)code;
 
-    PyObject *nameobj = NULL;
-    const char *callee_name = extract_callable_name(callable, &nameobj);
+    char namebuf[PYSYSMON_CALLEE_NAME_MAX];
+    const char *callee_name = pysysmon_callee_name(callable, namebuf);
 
     lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, c_call_end, t,
                          info.qualname, callee_name, info.filename, info.lineno,
                          code_id, p->thread_id, kind);
-
-    Py_XDECREF(nameobj);
   }
 
   Py_RETURN_NONE;

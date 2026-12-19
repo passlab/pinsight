@@ -35,7 +35,13 @@ except ImportError as e:
     print("Make sure you have compiled PInsight with -DPINSIGHT_PYTHON=TRUE.")
     sys.exit(1)
 
-TOOL_ID = 3
+# The sys.monitoring tool id PInsight holds while its callbacks are registered
+# (None: it holds none). The interpreter has six ids. 0, 1, 2 and 5 have names
+# (debugger, coverage, profiler, optimizer) and 3 and 4 are for other tools:
+# PInsight takes the first free one of 3, 4 and 2. It does not take 0, 1 or 5:
+# a debugger or coverage tool started later would fail.
+TOOL_ID = None
+_TOOL_ID_CHOICES = (3, 4, sys.monitoring.PROFILER_ID)
 # domain_trace_mode_t values
 _PINSIGHT_TRACE_MODE_OFF = 1
 _PINSIGHT_TRACE_MODE_MONITORING = 3
@@ -123,6 +129,26 @@ def _apply_mode():
         _pinsight_python.restart()
 
 
+def _take_tool_id():
+    """Register PInsight under the first free tool id of _TOOL_ID_CHOICES.
+
+    Returns the id, or None with a message if every one is held by another
+    tool: the program then runs without Python function and C-call records
+    (sampling does not use sys.monitoring and is not affected).
+    """
+    for tool_id in _TOOL_ID_CHOICES:
+        try:
+            sys.monitoring.use_tool_id(tool_id, "pinsight")
+            return tool_id
+        except ValueError:  # in use
+            continue
+    held = ", ".join("%d by %r" % (i, sys.monitoring.get_tool(i))
+                     for i in _TOOL_ID_CHOICES)
+    print("PInsight: no free sys.monitoring tool id (%s): Python functions "
+          "and C calls are not traced" % held, file=sys.stderr)
+    return None
+
+
 def activate(events=("function", "c_call")):
     """
     Activates PInsight's two instruments independently (hybrid design REV 10):
@@ -134,6 +160,9 @@ def activate(events=("function", "c_call")):
                           are registered and the event mask follows the mode
                           and the event switches (see _wanted_mask), now and
                           after every reload.
+                          PInsight registers under the first free tool
+                          id of 3, 4 and 2 (TOOL_ID); if another tool holds
+                          all three, nothing is registered, with a message.
       SAMPLE instrument — the stack probe is always registered (bookkeeping
                           only); its thread spawns lazily iff
                           [Python.sampling] interval_us > 0, now or after a
@@ -149,7 +178,7 @@ def activate(events=("function", "c_call")):
 
     Calling activate() again while active is a no-op.
     """
-    global _callbacks_registered, _registered_mask, _current_mask
+    global _callbacks_registered, _registered_mask, _current_mask, TOOL_ID
     if _callbacks_registered:
         return
     intended_mode, sampling_interval_us = _pinsight_python.get_config()
@@ -161,8 +190,10 @@ def activate(events=("function", "c_call")):
     if intended_mode <= _PINSIGHT_TRACE_MODE_OFF or not events:
         return
 
+    TOOL_ID = _take_tool_id()
+    if TOOL_ID is None:
+        return
     _callbacks_registered = True
-    sys.monitoring.use_tool_id(TOOL_ID, "pinsight")
     E = sys.monitoring.events
     _registered_mask = 0
     _current_mask = 0
@@ -210,7 +241,7 @@ def activate(events=("function", "c_call")):
 
 def _teardown_events():
     """Remove the EVENT instrument: no events, no callbacks, tool id freed."""
-    global _callbacks_registered, _registered_mask, _current_mask
+    global _callbacks_registered, _registered_mask, _current_mask, TOOL_ID
     if not _callbacks_registered:
         return
     _pinsight_python.set_apply_mode_callback(None)
@@ -224,6 +255,7 @@ def _teardown_events():
                   (sys.monitoring.events.CALL,) + _C_CALL_END_EVENTS):
         sys.monitoring.register_callback(TOOL_ID, event, None)
     sys.monitoring.free_tool_id(TOOL_ID)
+    TOOL_ID = None
     _pinsight_python.set_find_and_load_code(None)
     _callbacks_registered = False
     _registered_mask = 0

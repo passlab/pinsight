@@ -7,6 +7,8 @@
                            first runs ENCLOSING_RUNS times with one call: with
                            a quota (max_num_traces) below that, the timed
                            execution is one that is no longer traced
+    ov_python.py cmethod N N calls of d.get(1), a method of a built-in type
+                           (its name in a record has two parts, "dict.get")
 
 Prints the time of the loop:  OVERHEAD ns=<nanoseconds> n=<N>
 """
@@ -36,16 +38,25 @@ def run_ccall(n):
     return time.perf_counter_ns() - t0
 
 
+def run_cmethod(n):
+    d = {1: 2}
+    t0 = time.perf_counter_ns()
+    for _ in range(n):
+        d.get(1)
+    return time.perf_counter_ns() - t0
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("call", "ccall"):
-        sys.exit("usage: ov_python.py call|ccall N")
+    if len(sys.argv) != 3 or sys.argv[1] not in ("call", "ccall", "cmethod"):
+        sys.exit("usage: ov_python.py call|ccall|cmethod N")
     n = int(sys.argv[2])
     if sys.argv[1] == "call":
         ns = run_call(n)
     else:
+        run = run_ccall if sys.argv[1] == "ccall" else run_cmethod
         for _ in range(ENCLOSING_RUNS):
-            run_ccall(1)
-        ns = run_ccall(n)
+            run(1)
+        ns = run(n)
     print(f"OVERHEAD ns={ns} n={n}")
 
 

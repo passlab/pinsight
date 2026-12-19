@@ -219,6 +219,19 @@ What follows from it:
 - The number of executions PInsight counts for a function stops when the
   function is switched off.
 
+**Other tools that use `sys.monitoring`.** The interpreter has six tool ids
+and a tool takes one to get events. PInsight takes the first free one of 3,
+4 and 2 (2 is the id named for profilers; 0, 1 and 5 are left to debuggers,
+coverage tools and optimizers), so it runs next to another tool that holds
+an id, each with its own callbacks. If another tool holds 3, 4 and 2,
+PInsight prints `no free sys.monitoring tool id` and writes no function and
+C-call records; the program runs, and sampling is not affected. One thing to
+know when two tools run together: `sys.monitoring.restart_events()` acts on
+every tool. PInsight calls it at a reload, a mode change and a window
+action, which arms the places another tool had switched off for itself (that
+tool's callback is called there once more), and another tool's call does the
+same to PInsight, which then switches its places off again.
+
 ### 1.3 Domain Default Event Selection
 
 Two independent switches choose which record types are traced:
@@ -256,6 +269,15 @@ reason:
 
 The `kind` field tells a resumed generator from a fresh call, and an exit by
 an exception from a normal return.
+
+**The callee of a C call.** `c_call_begin` and `c_call_end` are written for
+calls of built-in functions and methods (`len`, `math.sqrt`, `list.append`,
+`numpy.zeros`, a method of an `ndarray`). The field `callee_name` holds what
+the callable's `__qualname__` gives: the function's name for a function of a
+module (`len`, `sqrt`, `zeros`), and the type's name, a dot and the method's
+name for a method (`list.append`, `dict.fromkeys`, `ndarray.sum`). A call
+of a type (`range(3)`, `dict()`) and a call of another object written in C
+(a NumPy ufunc such as `numpy.add`) have no C-call record.
 
 A generator or coroutine therefore appears as one begin/end interval **per
 activation** (from each start or resume to the next yield), not one interval
