@@ -53,11 +53,13 @@ sample.
                            are open on a thread at a sample (by its begin and
                            end records before the sample) against the
                            recorded functions in the sample's stack. Prints
-                           'n bad late': the samples of threads with function
-                           records, those that differ, and of those the ones
-                           that equal the open functions at an earlier time,
-                           at most 5 records back (the sample was taken, the
-                           thread went on, the sample was written)
+                           'n bad entering': the samples of threads with
+                           function records, those that differ, and of those
+                           the ones that hold one function more, the one
+                           whose function_begin is the thread's next record
+                           (the interpreter lets another thread run at a
+                           function's entry, when the frame is on the stack
+                           and the begin is not yet reported)
 """
 import re
 import sys
@@ -239,18 +241,21 @@ def main():
                     all(x == args[1] for x in stack[1:])
         print(n, trunc, min(lens, default=0), max(lens, default=0), good)
     elif metric == 'nesting':
-        recorded = set()
-        for _, e, line in records(path):
+        recs = list(records(path))
+        recorded, of_thread = set(), {}   # tid -> [(index, event, code)]
+        for k, (_, e, line) in enumerate(recs):
             if e in ('function_begin', 'function_end'):
-                recorded.add(int(FUNC.search(line)[3], 16))
-        open_, past = {}, {}   # tid -> stack; tid -> the stacks before it
-        n = bad = late = 0
-        for _, e, line in records(path):
+                m = FUNC.search(line)
+                code = int(m[3], 16)
+                recorded.add(code)
+                of_thread.setdefault(m[1], []).append((k, e, code))
+        open_, at = {}, {}   # tid -> stack; tid -> its records so far
+        n = bad = entering = 0
+        for k, (_, e, line) in enumerate(recs):
             if e in ('function_begin', 'function_end'):
                 m = FUNC.search(line)
                 stack = open_.setdefault(m[1], [])
-                past.setdefault(m[1], []).append(list(stack))
-                del past[m[1]][:-5]
+                at[m[1]] = at.get(m[1], 0) + 1
                 code = int(m[3], 16)
                 if e == 'function_begin':
                     stack.append(code)
@@ -265,8 +270,10 @@ def main():
                 seen = [i for i in reversed(sample_ids(line)) if i in recorded]
                 if seen != open_[tid]:
                     bad += 1
-                    late += seen in past[tid]
-        print(n, bad, late)
+                    later = of_thread[tid][at[tid]:at[tid] + 1]
+                    entering += bool(later) and later[0][1] == 'function_begin' \
+                        and seen == open_[tid] + [later[0][2]]
+        print(n, bad, entering)
     else:
         sys.exit('unknown metric ' + metric)
 

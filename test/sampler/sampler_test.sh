@@ -58,10 +58,17 @@
 #       truncated = 0
 #   T9  TRACING with sampling, two threads: the recorded functions in a
 #       sample's stack are the functions that are open on its thread by the
-#       begin and end records before it. A sample is written after it was
-#       taken, when the sampler no longer holds the GIL, so the thread can
-#       have gone on by a few records: such a sample equals the open
-#       functions a little earlier and is counted apart (at most one in ten)
+#       begin and end records before it (a sample is written while the
+#       sampler holds the GIL, so no record of the thread can come between).
+#       One exception, counted apart: the interpreter lets another thread
+#       run at a function's entry, when the frame is on the stack and the
+#       begin is not yet reported; such a sample holds one function more,
+#       and its function_begin is the thread's next record
+#   T13 the same at more than a million function records per second (not in
+#       the default list: the session takes 64 MB sub-buffers). Until
+#       2026-12 the samples were written after the GIL was released, and at
+#       this rate 1 to 2 in 100 came after records of their thread that
+#       they do not show
 #   T11 sampler_thread = own: samples; a reload that sets it to shared prints
 #       that the key is taken at the start, and the samples go on
 #   T12 process_fraction = 0.000001: the process is left out, with a message
@@ -275,10 +282,24 @@ T9)
   ok "program ended" "$RC" 0
   ok "PInsight registered as a tool with sys.monitoring" "$(grep '^tools ' "$W/out" | grep -c pinsight)" 1
   atleast "function_begin records" "$(count function_begin "$W/t.txt")" 5000
-  read -r N BAD LATE < <(stat "$W/t.txt" nesting)
+  read -r N BAD ENTERING < <(stat "$W/t.txt" nesting)
   atleast "samples of threads with function records" "$N" 40
-  ok "samples whose recorded functions are not the open ones, now or a few records earlier" $((BAD-LATE)) 0
-  between "samples written after their thread went on" "$LATE" 0 $((N/10))
+  ok "samples whose recorded functions are not the open ones" $((BAD-ENTERING)) 0
+  between "samples with a function whose begin is not yet reported" "$ENTERING" 0 $((N/10))
+  ;;
+T13)
+  echo "== T13: the same at more than a million function records per second =="
+  cfg '[Python.tracing]' '    trace_mode = TRACING' '    pysysmon_c_func = off' "$SAMPLING" "$EVERY10"
+  rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
+  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=64M >/dev/null
+  lttng enable-event -u -c ch -s $S '*pinsight*:*' >/dev/null; lttng start $S >/dev/null
+  py "$HERE/sm_cases.py" two 2; done_py; finish $S "$W/tr" "$W/t.txt"
+  ok "program ended" "$RC" 0
+  atleast "function_begin records" "$(count function_begin "$W/t.txt")" 500000
+  read -r N BAD ENTERING < <(stat "$W/t.txt" nesting)
+  atleast "samples of threads with function records" "$N" 40
+  ok "samples whose recorded functions are not the open ones" $((BAD-ENTERING)) 0
+  between "samples with a function whose begin is not yet reported" "$ENTERING" 0 $((N/5))
   ;;
 T11)
   echo "== T11: sampler_thread = own, and a reload that sets it to shared =="

@@ -10,9 +10,11 @@
  * PyGILState_Ensure() per tick walks EVERY PyThreadState of the main
  * interpreter with the official strong-ref accessors
  * (PyThreadState_GetFrame → PyFrame_GetBack → PyFrame_GetCode), giving a
- * consistent whole-process snapshot at one timestamp. The GIL is held for
- * the WALK ONLY: code-object pointers are copied to a private buffer and
- * the LTTng events are emitted after PyGILState_Release(). Discipline
+ * consistent whole-process snapshot. The GIL is held for the walk and the
+ * writing of the records: a thread's code-object pointers are copied to a
+ * private buffer and its stack_sample is written before the next thread is
+ * walked, so no Python thread runs between a walk and its record (see "The
+ * sample buffer"). Discipline
  * (survey REV 11, the dd-trace-py #13567 lesson): hold the GIL across the
  * entire walk; official C-API strong refs only; never carry frame pointers
  * across a GIL release.
@@ -132,26 +134,36 @@ static __attribute__((noinline)) void code_manifest_write(PyCodeObject *code) {
 }
 
 /* ================================================================
- * Sample buffers — heap, owned by the probe (single-threaded use)
+ * The sample buffer — heap, owned by the probe (single-threaded use)
+ *
+ * A thread's sample is written as soon as its stack is walked, while the
+ * sampler still holds the GIL. Its place in the trace is then the place
+ * where it was taken: no Python thread runs between the walk and the write,
+ * so the function records before the sample are the ones of the stack it
+ * shows. (Until 2026-12 the samples of a tick were kept and written after
+ * the GIL was released; a thread that got the GIL at once could write
+ * records before its own sample: 3 of 100 samples at 1.3 million function
+ * records per second, test/sampler T9.) The price is the time of one record
+ * per sampled thread under the GIL. Measured 2026-12-19 at a tick every
+ * 10 ms, the sampler on the cores of the program: 6 to 7 us for the first
+ * record of a tick (the tracer's code and buffers are cold after the wait)
+ * and 0.7 us for each further one; the time under the GIL per tick went
+ * from 10 to 17 us with one thread of 7 frames, from 19 to 26 us with one
+ * of 126 frames, from 40 to 53 us with 9 threads and from 108 to 136 us
+ * with 33 threads.
  * ================================================================ */
-#define MAX_SAMPLED_THREADS 128
+#define MAX_SAMPLED_THREADS 128 /* per tick: bounds the time under the GIL */
 #define MAX_SUPPORTED_DEPTH 512 /* buffer cap; config max_depth <= this */
 
-typedef struct {
-  unsigned long tstate;
-  int tid;              /* the sampled thread's OS thread id */
-  int python_thread_id; /* CPython's id of its thread state */
-  unsigned int depth;
-  int truncated;
-} sample_rec_t;
+static unsigned long *sample_ids; /* [MAX_SUPPORTED_DEPTH] */
 
-static sample_rec_t sample_recs[MAX_SAMPLED_THREADS];
-static unsigned long *sample_ids; /* [MAX_SAMPLED_THREADS][MAX_SUPPORTED_DEPTH] */
-
-/* Probe-side cost split (framework stats can't see inside the tick):
- * GIL-acquisition wait vs actual walk. The wait is BLOCKED time (~zero CPU;
- * bounded by sys.setswitchinterval when a Python thread is running, worse
- * under multi-thread pure-Python convoy); the walk is the real work. */
+/* Probe-side cost split (framework stats can't see inside the tick): the
+ * wait for the GIL, and the time under it. The wait is BLOCKED time (~zero
+ * CPU; bounded by sys.setswitchinterval when a Python thread is running,
+ * worse under multi-thread pure-Python convoy). The time under the GIL is
+ * the real work, and what the program's Python threads wait for: the walk of
+ * the stacks and the writing of the code_manifest and stack_sample
+ * records. */
 static unsigned long long gil_wait_ns_total, gil_wait_ns_max;
 static unsigned long long walk_ns_total, walk_ns_max;
 static unsigned long probe_ticks;
@@ -253,14 +265,13 @@ static void pysysmon_stack_probe(void *arg) {
     if (!frame)
       continue; /* no Python frame (idle/native-only thread) */
 
-    sample_rec_t *rec = &sample_recs[nrec];
-    unsigned long *ids = sample_ids + (size_t)nrec * MAX_SUPPORTED_DEPTH;
+    unsigned long *ids = sample_ids;
     unsigned int depth = 0;
-    rec->truncated = 0;
+    int truncated = 0;
 
     while (frame) {
       if (depth >= max_depth) {
-        rec->truncated = 1;
+        truncated = 1;
         Py_DECREF(frame);
         break;
       }
@@ -283,10 +294,11 @@ static void pysysmon_stack_probe(void *arg) {
     }
 
     if (depth > 0) {
-      rec->tstate = (unsigned long)ts;
-      rec->tid = (int)ts->native_thread_id;
-      rec->python_thread_id = (int)PyThreadState_GetID(ts);
-      rec->depth = depth;
+      /* written here, under the GIL: see "The sample buffer" */
+      lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, stack_sample,
+                           (int)ts->native_thread_id,
+                           (int)PyThreadState_GetID(ts), (unsigned long)ts,
+                           depth, truncated, ids);
       nrec++;
     }
   }
@@ -298,16 +310,8 @@ static void pysysmon_stack_probe(void *arg) {
   if (w > gil_wait_ns_max) gil_wait_ns_max = w;
   unsigned long long k = t_done - t_have;
   walk_ns_total += k;
-  if (k > walk_ns_max) walk_ns_max = k;
-
-  /* emit OUTSIDE the GIL — the walk, not tracepoint I/O, bounds GIL hold */
-  for (int i = 0; i < nrec; i++) {
-    sample_rec_t *rec = &sample_recs[i];
-    lttng_ust_tracepoint(pysysmon_pinsight_lttng_ust, stack_sample, rec->tid,
-                         rec->python_thread_id, rec->tstate, rec->depth,
-                         rec->truncated,
-                         sample_ids + (size_t)i * MAX_SUPPORTED_DEPTH);
-  }
+  if (k > walk_ns_max)
+    walk_ns_max = k;
 }
 
 /* ================================================================
@@ -343,8 +347,7 @@ int pysysmon_sampler_start(void) {
   trunc_ticks = 0;
   manifests_written = 0;
   if (!sample_ids) {
-    sample_ids = malloc((size_t)MAX_SAMPLED_THREADS * MAX_SUPPORTED_DEPTH *
-                        sizeof(unsigned long));
+    sample_ids = malloc((size_t)MAX_SUPPORTED_DEPTH * sizeof(unsigned long));
     if (!sample_ids) {
       fprintf(stderr, "PInsight sampler: sample buffer allocation failed\n");
       return -1;
@@ -367,8 +370,9 @@ void pysysmon_sampler_stop(void) {
   if (probe_ticks > 0 && !pinsight_forked_child) {
     fprintf(stderr,
             "PInsight sampler: python_stack split: gil-wait ns mean/max = "
-            "%llu/%llu (blocked, ~0 CPU), walk ns mean/max = %llu/%llu, "
-            "code_manifest records written = %lu, truncated ticks = %lu\n",
+            "%llu/%llu (blocked, ~0 CPU), under the GIL ns mean/max = "
+            "%llu/%llu (walk and records), code_manifest records written = "
+            "%lu, truncated ticks = %lu\n",
             gil_wait_ns_total / probe_ticks, gil_wait_ns_max,
             walk_ns_total / probe_ticks, walk_ns_max, manifests_written,
             trunc_ticks);

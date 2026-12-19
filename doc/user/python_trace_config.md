@@ -81,6 +81,33 @@ Nothing is written while no session records `code_manifest`. A session
 that records `stack_sample` should record `code_manifest` too (both are in
 `pysysmon_pinsight_lttng_ust`).
 
+##### A sample among the function records
+
+With `trace_mode = TRACING` and sampling on, a trace has both: the
+`function_begin` and `function_end` records of a thread and its samples.
+They carry the same `tid`, and the same number for a function (`code_id`
+in a function record, an element of `code_ids` in a sample).
+
+The sampler writes a thread's sample while it holds the interpreter's
+lock (the GIL), so no record of that thread can come between the moment
+the stack was read and the sample. **The recorded functions in a sample's
+stack are the functions that are open on its thread by the function
+records before the sample** (open: a `function_begin` with no
+`function_end` yet). The sample holds more than those: the functions that
+are not recorded (switched off, limited by a rate, or begun before
+tracing was on) and the launcher's own.
+
+One exception, which a reader should expect: a sample can hold one
+recorded function more, as its innermost recorded one, whose
+`function_begin` is the thread's next record. The interpreter lets
+another thread run at a function's entry, when the function is already on
+the stack and its begin is not yet reported. Measured with two threads
+that call a function about 350,000 times a second each: 3 of 100 samples.
+
+What this costs: the sampler holds the GIL for the time of one record per
+sampled thread longer (per tick, 6 to 7 µs for the first thread and
+0.7 µs for each further one).
+
 #### Rate-based tracing window (applies to all Python lexgions)
 
 ```bash
