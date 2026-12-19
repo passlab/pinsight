@@ -226,6 +226,43 @@ static void drop_test(unsigned resync_n) {
   printf("[ok] drops: every gap detected; unknown (never wrong) window <= N\n");
 }
 
+/* ---------------- C6b: a trace that begins in the middle ---------------- */
+
+static void late_start_test(unsigned resync_n) {
+  /* replay the C5 log from record `start` on: what a session sees that
+   * starts while the program runs. Unknown until the first resync record,
+   * then equal to the truth. */
+  int starts = 0, wrong_before = 0;
+  for (int start = 1; start + 1 < nlog; start += 13) {
+    replayer_t rp;
+    replay_init(&rp);
+    int invalid_len = 0;
+    for (int i = start; i < nlog; i++) {
+      replay_apply(&rp, &rlog[i].delta);
+      if (!rp.valid) {
+        invalid_len++;
+        continue;
+      }
+      CHECK(rp.depth == rlog[i].truth_depth,
+            "start@%d: rec %d depth %d != truth %d", start, i, rp.depth,
+            rlog[i].truth_depth);
+      int n = rp.depth < rlog[i].truth_depth ? rp.depth : rlog[i].truth_depth;
+      for (int k = 0; k < n; k++)
+        if (rp.stack[k] != rlog[i].truth[k].ip) {
+          CHECK(0, "start@%d: rec %d frame %d ip mismatch", start, i, k);
+          break;
+        }
+    }
+    CHECK(invalid_len <= (int)resync_n, "start@%d: unknown window %d > N=%u",
+          start, invalid_len, resync_n);
+    wrong_before += !rlog[start].delta.resync;
+    starts++;
+  }
+  printf("[ok] late start: %d starts (%d not at a resync record): unknown "
+         "until the first resync, then replay == truth\n",
+         starts, wrong_before);
+}
+
 /* ---------------- C7: region interleave ---------------- */
 
 static void region_test(void) {
@@ -319,8 +356,10 @@ int main(void) {
     snprintf(name, sizeof name, "random tree (N=%u)", periods[pi]);
     validate_log(name);
     region_test();
-    if (periods[pi] == 32)
-      drop_test(32); /* C6 on the N=32 log */
+    if (periods[pi] == 32) {
+      drop_test(32);       /* C6 on the N=32 log */
+      late_start_test(32); /* C6b */
+    }
   }
 
   const ctx_stats_t *st = ctx_stats();

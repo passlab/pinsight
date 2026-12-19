@@ -20,7 +20,8 @@ Files:
   every record (truth = full walk at the same instant): deepen/regrow,
   recursion, stack-slot reuse (equal-CFA case confirmed exercised),
   randomized call tree with `alloca`-varied frames and lexgion-style
-  region markers, drop/resync recovery, two threads.
+  region markers, drop/resync recovery, a trace that begins in the middle,
+  two threads.
 - `bench.c` — cost per record vs today's full `backtrace()` copy.
 
 `make run` builds and runs both. Status 2026-10-19: **ALL PASS**.
@@ -65,6 +66,19 @@ pass including the adversarial tree.
 - `full _Unwind walk ≈ glibc backtrace` confirms `_Unwind_Backtrace` is
   the right basis (it is what glibc uses internally); early termination is
   where all the win comes from.
+
+## Finding 3 (2026-12-19) — a trace that begins in the middle
+
+The replay began in the state "valid" with an empty stack. A trace need not
+begin with a thread's first record (a session that starts while the program
+runs, a rotated chunk, a live reader): its first record is then a delta, it
+was applied to the empty stack, and the path was wrong with no gap to detect
+it by (923 failed checks over 30 starting points of the N=32 log). The
+replay now begins as "unknown" and becomes valid at the first resync record
+(`late_start_test`, C6b: unknown for at most N records, then replay ==
+truth). Found while step 3.3 of the hybrid review fixed the same error for
+the names of sampled Python functions; the rules that follow for the
+integration are in the plan, section 3.7.
 
 ## Validated properties
 

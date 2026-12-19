@@ -5,9 +5,20 @@
   reuse            a function made by exec is run, freed, and another one is
                    made until one gets the address of the freed code object;
                    prints 'reused ADDRESS NAME1 NAME2', or 'not reused'
+  two SECONDS      two threads: one runs work_a() -> leaf_a(), the other
+                   work_b() -> leaf_b(), for SECONDS; the main thread waits
+  deep N SECONDS   down() calls itself N deep, then bottom() runs for SECONDS
+  nest SECONDS     the main thread and a second thread run phase() -> mid()
+                   -> leaf() for SECONDS; each leaf() takes about 2 ms and
+                   ends with a burst of 20 calls of tick()
+
+Every program writes its process id to the file $SM_PIDFILE, if that is set,
+and prints the tools registered with sys.monitoring ('tools [...]').
 """
 import gc
+import os
 import sys
+import threading
 import time
 
 
@@ -68,9 +79,96 @@ def reuse():
     print("not reused")
 
 
+def leaf_a(n):
+    return n + 1
+
+
+def work_a(end):
+    n = 0
+    while time.monotonic() < end:
+        n = leaf_a(n)
+    return n
+
+
+def leaf_b(n):
+    return n + 2
+
+
+def work_b(end):
+    n = 0
+    while time.monotonic() < end:
+        n = leaf_b(n)
+    return n
+
+
+def two(seconds):
+    end = time.monotonic() + seconds
+    threads = [threading.Thread(target=work_a, args=(end,)),
+               threading.Thread(target=work_b, args=(end,))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+
+def bottom(end):
+    n = 0
+    while time.monotonic() < end:
+        for i in range(20000):
+            n += i
+    return n
+
+
+def down(n, end):
+    if n > 1:
+        return down(n - 1, end)
+    return bottom(end)
+
+
+def tick(n):
+    return n + 1
+
+
+def leaf(n):
+    for i in range(30000):  # about 2 ms
+        n += i
+    for i in range(20):
+        n = tick(n)
+    return n
+
+
+def mid(n):
+    return leaf(leaf(n))
+
+
+def phase(end):
+    n = 0
+    while time.monotonic() < end:
+        n = mid(n)
+    return n
+
+
+def nest(seconds):
+    end = time.monotonic() + seconds
+    t = threading.Thread(target=phase, args=(end,))
+    t.start()
+    phase(end)
+    t.join()
+
+
 if __name__ == "__main__":
+    if os.environ.get("SM_PIDFILE"):
+        with open(os.environ["SM_PIDFILE"], "w") as f:
+            f.write("%d\n" % os.getpid())
+    print("tools", [sys.monitoring.get_tool(i) for i in range(6)], flush=True)
     if sys.argv[1] == "spin":
         outer(float(sys.argv[2]))
     elif sys.argv[1] == "reuse":
         reuse()
+    elif sys.argv[1] == "two":
+        two(float(sys.argv[2]))
+    elif sys.argv[1] == "deep":
+        down(int(sys.argv[2]), time.monotonic() + float(sys.argv[3]))
+    elif sys.argv[1] == "nest":
+        nest(float(sys.argv[2]))
     print("done", flush=True)

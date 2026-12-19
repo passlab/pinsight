@@ -142,9 +142,12 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, c_call_end,
  * NOT by sys.monitoring callbacks. Sample records are independent of the
  * trace-mode ladder (hybrid design REV 10). */
 
-/* Once per newly-seen code object: interns code_id → name (S2 replaces the
- * dedup set with the core code table; the event stays). A record about a
- * code object, not about a thread: pid (code_id is an address, unique only
+/* The name, file and line of a code object whose address is in a sample.
+ * Written while a session records it: at a code object's first samples in a
+ * session and once more after every manifest burst (see "The names of the
+ * sampled code objects" in pysysmon_sampler.c). The name that holds for a
+ * sample is the last one written for the address before it. A record about
+ * a code object, not about a thread: pid (code_id is an address, unique only
  * inside one process) and no tid. */
 LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, code_manifest,
     LTTNG_UST_TP_ARGS(
@@ -170,8 +173,8 @@ LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, code_manifest,
  * thread's function records. A native thread that calls into Python gets a
  * new thread state, with a new id, at each call: its samples carry the
  * current id, its function records the first; tid joins them.
- * truncated = walk hit max_depth. S2 swaps the array for a CCT leaf id
- * (accepted pre-release format churn, D2). */
+ * truncated = walk hit max_depth. The array stays with the calling-context
+ * work (s2_cct_impl_plan.md, section 3: no tree and no node id at run time). */
 LTTNG_UST_TRACEPOINT_EVENT(pysysmon_pinsight_lttng_ust, stack_sample,
     LTTNG_UST_TP_ARGS(
         int, tid_v,

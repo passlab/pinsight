@@ -25,6 +25,39 @@ sample.
                            CALLER2 is; prints 'bad n1 n2' (n1, n2: the
                            samples of each kind)
   bursts REASON            manifest_process records with that reason
+  timing INTERVAL_US       of the thread with the most samples: prints
+                           'n expected median_us', n its samples, expected
+                           the number of intervals between its first and its
+                           last sample plus one, median_us the median time
+                           between two of its samples
+  window                   prints 'before span after' in ms: from the trace's
+                           first record to the first sample, from the first
+                           sample to the last, from the last sample to the
+                           trace's last record ('no samples' if none)
+  utility                  threads of PInsight itself (thread_info records
+                           with role "utility", different tids)
+  threads WORK_A LEAF_A WORK_B LEAF_B
+                           two threads, one runs WORK_A and LEAF_A, the other
+                           WORK_B and LEAF_B, and both have function records:
+                           prints 'bad n_a n_b'. A sample with a thread's tid
+                           is bad if its python_thread_id is not that of the
+                           thread's function records, if it holds a function
+                           of the other thread, or if it holds WORK_x and its
+                           innermost function is not WORK_x or LEAF_x. n_a and
+                           n_b: the samples that hold WORK_A, WORK_B
+  trunc INNER OUTER        prints 'n truncated min max good': the samples, how
+                           many have truncated = 1, the shortest and longest
+                           stack, and the samples whose innermost function is
+                           INNER with all others OUTER
+  nesting                  a run with function records: the functions that
+                           are open on a thread at a sample (by its begin and
+                           end records before the sample) against the
+                           recorded functions in the sample's stack. Prints
+                           'n bad late': the samples of threads with function
+                           records, those that differ, and of those the ones
+                           that equal the open functions at an earlier time,
+                           at most 5 records back (the sample was taken, the
+                           thread went on, the sample was written)
 """
 import re
 import sys
@@ -34,6 +67,11 @@ EVENT = re.compile(r' (\w+):(\w+): ')
 MAN = re.compile(r'code_id = (\w+), qualname = "([^"]*)"')
 IDS = re.compile(r'code_ids = \[(.*)\] \}')
 ID = re.compile(r'\] = (\w+)')
+SAMPLE = re.compile(r'tid = (\d+), python_thread_id = (\d+), tstate = \w+, '
+                    r'truncated = (\d+), _code_ids_length = (\d+)')
+FUNC = re.compile(r'tid = (\d+), qualname = "([^"]*)".* code_id = (\w+), '
+                  r'python_thread_id = (\d+)')
+ROLE = re.compile(r'tid = (\d+), .*role = "utility"')
 
 
 def seconds(line):
@@ -122,6 +160,113 @@ def main():
     elif metric == 'bursts':
         print(sum(1 for _, e, line in records(path)
                   if e == 'manifest_process' and 'reason = "%s"' % args[0] in line))
+    elif metric == 'timing':
+        times = {}
+        for t, e, line in records(path):
+            if e == 'stack_sample':
+                times.setdefault(SAMPLE.search(line)[1], []).append(t)
+        if not times:
+            print('0 0 0')
+            return
+        ts = max(times.values(), key=len)
+        gaps = sorted(b - a for a, b in zip(ts, ts[1:]))
+        interval = int(args[0]) / 1e6
+        print(len(ts), round((ts[-1] - ts[0]) / interval) + 1,
+              round(gaps[len(gaps) // 2] * 1e6) if gaps else 0)
+    elif metric == 'window':
+        first = last = s0 = s1 = None
+        for t, e, _ in records(path):
+            first = t if first is None else first
+            last = t
+            if e == 'stack_sample':
+                s0 = t if s0 is None else s0
+                s1 = t
+        if s0 is None:
+            print('no samples')
+        else:
+            print(round((s0 - first) * 1e3), round((s1 - s0) * 1e3),
+                  round((last - s1) * 1e3))
+    elif metric == 'utility':
+        tids = set()
+        for _, e, line in records(path):
+            if e == 'thread_info':
+                m = ROLE.search(line)
+                if m:
+                    tids.add(m[1])
+        print(len(tids))
+    elif metric == 'threads':
+        work = {args[0]: 0, args[2]: 1}
+        own = [{args[0], args[1]}, {args[2], args[3]}]
+        ident = {}   # tid -> (which thread, python_thread_id)
+        for _, e, line in records(path):
+            if e == 'function_begin':
+                m = FUNC.search(line)
+                if m[2] in work:
+                    ident[m[1]] = (work[m[2]], m[4])
+        if len(ident) != 2:
+            print('function records of %d threads' % len(ident))
+            return
+        names, bad, n = {}, 0, [0, 0]
+        for _, e, line in records(path):
+            if e == 'code_manifest':
+                m = MAN.search(line)
+                names[int(m[1], 16)] = m[2]
+            elif e == 'stack_sample':
+                m = SAMPLE.search(line)
+                if m[1] not in ident:
+                    continue
+                k, ptid = ident[m[1]]
+                stack = [names.get(i) for i in sample_ids(line)]
+                if m[2] != ptid or own[1 - k] & set(stack):
+                    bad += 1
+                elif args[2 * k] in stack:
+                    n[k] += 1
+                    bad += stack[0] not in own[k]
+        print(bad, n[0], n[1])
+    elif metric == 'trunc':
+        names, n, trunc, lens, good = {}, 0, 0, [], 0
+        for _, e, line in records(path):
+            if e == 'code_manifest':
+                m = MAN.search(line)
+                names[int(m[1], 16)] = m[2]
+            elif e == 'stack_sample':
+                m = SAMPLE.search(line)
+                stack = [names.get(i) for i in sample_ids(line)]
+                n += 1
+                trunc += m[3] == '1'
+                lens.append(len(stack))
+                good += stack[0] == args[0] and \
+                    all(x == args[1] for x in stack[1:])
+        print(n, trunc, min(lens, default=0), max(lens, default=0), good)
+    elif metric == 'nesting':
+        recorded = set()
+        for _, e, line in records(path):
+            if e in ('function_begin', 'function_end'):
+                recorded.add(int(FUNC.search(line)[3], 16))
+        open_, past = {}, {}   # tid -> stack; tid -> the stacks before it
+        n = bad = late = 0
+        for _, e, line in records(path):
+            if e in ('function_begin', 'function_end'):
+                m = FUNC.search(line)
+                stack = open_.setdefault(m[1], [])
+                past.setdefault(m[1], []).append(list(stack))
+                del past[m[1]][:-5]
+                code = int(m[3], 16)
+                if e == 'function_begin':
+                    stack.append(code)
+                elif code in stack:
+                    while stack.pop() != code:
+                        pass
+            elif e == 'stack_sample':
+                tid = SAMPLE.search(line)[1]
+                if tid not in open_:
+                    continue
+                n += 1
+                seen = [i for i in reversed(sample_ids(line)) if i in recorded]
+                if seen != open_[tid]:
+                    bad += 1
+                    late += seen in past[tid]
+        print(n, bad, late)
     else:
         sys.exit('unknown metric ' + metric)
 

@@ -12,15 +12,20 @@
 typedef struct {
   uint64_t stack[CTX_MAX_FRAMES]; /* IPs, root->leaf */
   int depth;
-  int valid;         /* 0 after a detected gap, until next resync */
+  int valid;         /* 0 until the first resync record, and after a detected
+                      * gap until the next one */
   int have_seq;
   uint16_t next_seq; /* expected seq of the next record */
   unsigned long gaps_detected;
 } replayer_t;
 
+/* The context is unknown until the first resync record: a trace need not
+ * begin with a thread's first record (a session that starts while the
+ * program runs, a rotated chunk, a live reader), and a delta applied to an
+ * empty stack gives a wrong path with no gap to detect it by. */
 static inline void replay_init(replayer_t *r) {
   r->depth = 0;
-  r->valid = 1;
+  r->valid = 0;
   r->have_seq = 0;
   r->next_seq = 0;
   r->gaps_detected = 0;
