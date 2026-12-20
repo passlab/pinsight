@@ -459,9 +459,6 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                     block.x, block.y, block.z
                 };
                 uint64_t ts = hip_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-                retrieve_backtrace();
-#endif
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
                                      hipKernelLaunch_begin,
                                      devId, api_data->correlation_id, ts,
@@ -518,9 +515,6 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 const void *src = api_data->args.hipMemcpy.src;
                 size_t count    = api_data->args.hipMemcpy.sizeBytes;
                 uint64_t ts     = hip_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-                retrieve_backtrace();
-#endif
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
                                      hipMemcpy_begin,
                                      devId, api_data->correlation_id, ts,
@@ -576,9 +570,6 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                 const void *src = api_data->args.hipMemcpyAsync.src;
                 size_t count    = api_data->args.hipMemcpyAsync.sizeBytes;
                 uint64_t ts     = hip_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-                retrieve_backtrace();
-#endif
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
                                      hipMemcpyAsync_begin,
                                      devId, api_data->correlation_id, ts,
@@ -630,9 +621,6 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 size_t size = api_data->args.hipMalloc.size;
                 uint64_t ts = hip_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-                retrieve_backtrace();
-#endif
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
                                      hipMalloc_begin,
                                      devId, api_data->correlation_id, ts,
@@ -686,9 +674,6 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
             if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 void *dev_ptr = api_data->args.hipFree.ptr;
                 uint64_t ts   = hip_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-                retrieve_backtrace();
-#endif
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
                                      hipFree_begin,
                                      devId, api_data->correlation_id, ts,
@@ -739,9 +724,6 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
 
             if (PINSIGHT_SHOULD_TRACE(HIP_domain_index) && record->trace_bit) {
                 uint64_t ts = hip_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-                retrieve_backtrace();
-#endif
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
                                      hipDeviceSync_begin,
                                      devId, api_data->correlation_id, ts,
@@ -796,9 +778,6 @@ static void hip_api_callback(uint32_t domain, uint32_t cid,
                     (unsigned int)(uintptr_t)
                     api_data->args.hipStreamSynchronize.stream;
                 uint64_t ts = hip_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-                retrieve_backtrace();
-#endif
                 lttng_ust_tracepoint(roctracer_pinsight_lttng_ust,
                                      hipStreamSync_begin,
                                      devId, api_data->correlation_id, ts,

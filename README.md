@@ -84,7 +84,6 @@ This produces `build/libpinsight.so`. The default build type is `RelWithDebInfo`
 | `PINSIGHT_HIP` | FALSE | AMD HIP/ROCm ROCTracer event tracing |
 | `PINSIGHT_PYTHON` | FALSE | Python `sys.monitoring` event tracing (CPython 3.12+) |
 | `PINSIGHT_ENERGY` | FALSE | Intel RAPL energy monitoring |
-| `PINSIGHT_BACKTRACE` | TRUE | Stack backtrace in trace records |
 
 Pass options to cmake, e.g.:
 ```bash

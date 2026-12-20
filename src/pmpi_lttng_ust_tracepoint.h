@@ -33,11 +33,6 @@ extern "C" {
 #ifndef _PMPI_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #define _PMPI_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #include <common_tp_fields_global_lttng_ust_tracepoint.h>
-#ifdef PINSIGHT_BACKTRACE
-#include <backtrace.h>
-#else
-#define LTTNG_UST_TP_FIELDS_BACKTRACE
-#endif
 #endif
 
 /* Every MPI event takes the calling thread's object `t` and the address the

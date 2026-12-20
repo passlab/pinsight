@@ -17,11 +17,6 @@ extern "C" {
 #ifndef _ROCTRACER_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #define _ROCTRACER_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #include "common_tp_fields_global_lttng_ust_tracepoint.h"
-#ifdef PINSIGHT_BACKTRACE
-#include <backtrace.h>
-#else
-#define LTTNG_UST_TP_FIELDS_BACKTRACE
-#endif
 
 struct hip_dimension_t {
     unsigned int gridx;
@@ -47,7 +42,6 @@ struct hip_dimension_t {
  * with OpenMP, then HIP's own fields. */
 #define COMMON_LTTNG_UST_TP_FIELDS_HIP                                        \
     COMMON_LTTNG_UST_TP_FIELDS_PROCESS                                        \
-    LTTNG_UST_TP_FIELDS_BACKTRACE                                              \
     COMMON_LTTNG_UST_TP_FIELDS_THREAD                                         \
     COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM                                 \
     lttng_ust_field_integer(unsigned int, devId,             devId)           \

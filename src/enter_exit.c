@@ -193,8 +193,6 @@ void enter_pinsight_func() {
   pinsight_install_signal_handler();
   pthread_atfork(pinsight_fork_prepare, pinsight_fork_parent,
                  pinsight_fork_child);
-#ifdef PINSIGHT_BACKTRACE
-#endif
 }
 
 void exit_pinsight_func() {

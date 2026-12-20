@@ -16,11 +16,6 @@ extern "C" {
 #ifndef _OMPT_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #define _OMPT_LTTNG_UST_TRACEPOINT_H_DECLARE_ONCE_
 #include <common_tp_fields_global_lttng_ust_tracepoint.h>
-#ifdef PINSIGHT_BACKTRACE
-#include <backtrace.h>
-#else
-#define LTTNG_UST_TP_FIELDS_BACKTRACE
-#endif
 #include "pinsight.h"
 /* The OpenMP state of a thread; defined in ompt_callback.c, before it includes
  * this file. */
@@ -44,7 +39,6 @@ struct pinsight_openmp_thread;
     lttng_ust_field_integer(unsigned int, parallel_record_id, s->cur.parallel_record_id)
 #define COMMON_LTTNG_UST_TP_FIELDS_OMPT \
     COMMON_LTTNG_UST_TP_FIELDS_PROCESS \
-	LTTNG_UST_TP_FIELDS_BACKTRACE \
     COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD
 // For future tasking extension of OpenMP
 //    lttng_ust_field_integer_hex(long int, task_codeptr, s->cur.task_codeptr) \

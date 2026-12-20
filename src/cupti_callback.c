@@ -724,9 +724,6 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         dim.blockx = block.x;
         dim.blocky = block.y;
         dim.blockz = block.z;
-#ifdef PINSIGHT_BACKTRACE
-        retrieve_backtrace();
-#endif
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaKernelLaunch_begin,
                              devId, correlationId, timeStamp, codeptr,
                              kernelName, &ctxStreamId, &dim);
@@ -781,9 +778,6 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         const void *src = funcParams->src;
         unsigned int count = funcParams->count;
         uint64_t timeStamp = cuda_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-        retrieve_backtrace();
-#endif
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaMemcpy_begin, devId,
                              correlationId, timeStamp, codeptr, funName, dst,
                              src, count, kind);
@@ -846,9 +840,6 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         ctxStreamId.contextId = cxtId;
         ctxStreamId.streamId = streamId;
         uint64_t timeStamp = cuda_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-        retrieve_backtrace();
-#endif
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaMemcpyAsync_begin,
                              devId, correlationId, timeStamp, codeptr, funName,
                              dst, src, count, kind, &ctxStreamId);
@@ -900,9 +891,6 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       if (record->trace_bit) {
         size_t size = p->size;
         uint64_t timeStamp = cuda_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-        retrieve_backtrace();
-#endif
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaMalloc_begin, devId,
                              correlationId, timeStamp, codeptr, funName, size);
       }
@@ -953,9 +941,6 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
       if (record->trace_bit) {
         void *dev_ptr = p->devPtr;
         uint64_t timeStamp = cuda_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-        retrieve_backtrace();
-#endif
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaFree_begin, devId,
                              correlationId, timeStamp, codeptr, funName,
                              dev_ptr);
@@ -1005,9 +990,6 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
       if (record->trace_bit) {
         uint64_t timeStamp = cuda_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-        retrieve_backtrace();
-#endif
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaDeviceSync_begin,
                              devId, correlationId, timeStamp, codeptr, funName);
       }
@@ -1066,9 +1048,6 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
 
       if (record->trace_bit) {
         uint64_t timeStamp = cuda_fast_timestamp();
-#ifdef PINSIGHT_BACKTRACE
-        retrieve_backtrace();
-#endif
         lttng_ust_tracepoint(cupti_pinsight_lttng_ust, cudaStreamSync_begin,
                              devId, correlationId, timeStamp, codeptr, funName,
                              &ctxStreamId);

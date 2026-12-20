@@ -87,7 +87,7 @@ Configuration is organized from coarsest to finest:
 
 ### 4.2 Configuration Sources
 
-1. **Environment variables** — Domain modes (`PINSIGHT_TRACE_OPENMP=OFF`), rate sampling (`PINSIGHT_WINDOW=0:100:1`), energy/backtrace toggles
+1. **Environment variables** — Domain modes (`PINSIGHT_TRACE_OPENMP=OFF`), rate sampling (`PINSIGHT_WINDOW=0:100:1`), energy toggles
 2. **Config file** — Enhanced INI format with SET/RESET/REMOVE actions, inheritance, and punit constraints
 
 ### 4.3 Config File Features
@@ -207,7 +207,6 @@ Uses a flag-based async-signal-safe mechanism: the signal handler sets `config_r
 | Feature | Description | Build Flag |
 |---------|-------------|------------|
 | **Energy monitoring** | Intel RAPL via sysfs powercap (cores, GPU, package, RAM, psys) | `PINSIGHT_ENERGY` |
-| **Backtrace capture** | Stack backtrace embedded in trace records | `PINSIGHT_BACKTRACE` |
 | **Lexgion bookkeeping** | Per-thread lexgion stack with push/pop, counter tracking, code-region identification by address + type | Always on |
 | **Library lifecycle tracing** | Enter/exit tracepoints via constructor/destructor attributes | Always on |
 
@@ -232,7 +231,6 @@ Uses a flag-based async-signal-safe mechanism: the signal handler sets `config_r
 | `PINSIGHT_MPI` | FALSE | MPI PMPI tracing |
 | `PINSIGHT_CUDA` | TRUE | CUDA CUPTI tracing |
 | `PINSIGHT_ENERGY` | FALSE | RAPL energy monitoring |
-| `PINSIGHT_BACKTRACE` | TRUE | Stack backtrace in traces |
 
 ---
 

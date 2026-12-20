@@ -28,7 +28,6 @@ option(PINSIGHT_HIP          "Build with HIP/ROCm support"     FALSE)
 option(PINSIGHT_ENERGY       "Build with Energy tracing"       FALSE)
 option(PINSIGHT_ENERGY_AMD_GPU "AMD GPU/APU energy via AMD-SMI" FALSE)
 option(PINSIGHT_ENERGY_VARIORUM "Node energy via Variorum (portable, stub)" FALSE)
-option(PINSIGHT_BACKTRACE    "Build with Backtrace enabled"    FALSE)
 # The thread-local pointer to a thread's object in the initial-exec TLS model:
 # read with two loads and no call. Needs 16 bytes of the static TLS
 # area when libpinsight.so is loaded with dlopen (OMP_TOOL_LIBRARIES, Python).
@@ -143,14 +142,6 @@ if (PINSIGHT_HIP)
         src/roctracer_callback.c
         src/trace_domain_HIP.h
         )
-endif()
-
-## Backtrace support, which use GNU extension
-if (PINSIGHT_BACKTRACE)
-    list(APPEND SOURCE_FILES
-            src/backtrace.h
-            src/backtrace.c
-            )
 endif()
 
 ## Energy tracing — dedicated energy.c coordinator + pluggable backends, each
@@ -285,11 +276,6 @@ if (PINSIGHT_HIP)
     message("    ROCTRACER_LIB: ${ROCTRACER_LIB}")
 else()
     message("Build with HIP/ROCm Support:   FALSE")
-endif()
-if (PINSIGHT_BACKTRACE)
-    message("Build with GNU BACKTRACE SUPPORT:  TRUE")
-else()
-    message("Build with GNU BACKTRACE SUPPORT:  FALSE")
 endif()
 if (PINSIGHT_PYTHON)
     message("Build with Python Support:     TRUE (Python ${Python3_VERSION})")

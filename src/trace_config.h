@@ -11,7 +11,7 @@
  *
  * For what can/should be configured, there are four scopes, from high level to
  * low level, that tracing configuration can be applied to:
- *   1. Domain scope, e.g. MPI, OMP, CUDA, Backtrace, and Energy can be
+ *   1. Domain scope, e.g. MPI, OMP, CUDA and Energy can be
  * reconfigured completely
  *   2. Event scope, i.e. specific event within a domain, e.g. OMP barrier,
  * MPI_Bcast, CUDA Memcpy, etc can be reconfigured
@@ -74,7 +74,7 @@
 #define PINSIGHT_DEBUG "PINSIGHT_DEBUG"
 #define PINSIGHT_DEBUG_DEFAULT 0
 
-// DOMAINS: MPI, OpenMP, CUDA, OPENCL, HIP, PYTHON, ENERGY, BACKTRACE
+// DOMAINS: MPI, OpenMP, CUDA, OPENCL, HIP, PYTHON, ENERGY
 #define MAX_NUM_DOMAINS 8
 // We use the term punit (parallel unit) to denote the smallest schedulable and
 // traceable execution entity—e.g., an MPI rank, an OpenMP thread, or a CUDA
