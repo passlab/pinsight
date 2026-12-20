@@ -1045,6 +1045,10 @@ pinsight_nodepolicy_t energy_measure_policy = PINSIGHT_NODEPOLICY_OFF;
 // evaluated by the control thread. No on/off key — session-level provider
 // enablement is the switch.
 int manifest_interval_sec = 10;
+// [Manifest] libraries = on | off: whether a burst lists the loaded objects
+// (one manifest_library record each). Default on: a trace without the list
+// cannot turn the addresses of code in shared libraries into names later.
+int manifest_libraries = 1;
 
 const char *pinsight_nodepolicy_str(pinsight_nodepolicy_t p) {
   switch (p) {

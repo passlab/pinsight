@@ -337,24 +337,150 @@ static void manifest_emit_process(uint64_t seq, const char *reason) {
   }
 }
 
+/* ---- The library list ----
+ * One manifest_library record per loaded object, so that a reader can turn
+ * an address of a record into (file, address in the file) and from there
+ * into a function, a source file and a line. The addresses differ from run
+ * to run, and a library can be loaded at any time (a Python extension
+ * module, the libraries CUDA loads at its first call), so the list is part
+ * of every burst, like the rest of the manifest.
+ *
+ * dl_iterate_phdr holds the loader's lock while it calls back, so the
+ * callback only copies: the records are written after it returned. The
+ * callers of a burst are the library's constructor, the MPI_Init wrapper,
+ * the exit path and the control thread, never a signal handler. */
+#define LIB_PATH_CAP 512
+#define LIB_BUILD_ID_CAP 80
+typedef struct {
+  unsigned long base, start, end;
+  char build_id[LIB_BUILD_ID_CAP];
+  char path[LIB_PATH_CAP];
+} manifest_lib_t;
+
+typedef struct {
+  manifest_lib_t *v; /* NULL: the walk only counts */
+  int n, cap;
+} manifest_lib_list_t;
+
+/* The GNU build-id of a loaded object, from its PT_NOTE segments as they are
+ * in memory. A note segment is read only where a PT_LOAD segment maps it. */
+static void lib_build_id(const struct dl_phdr_info *info, char *out,
+                         size_t cap) {
+  out[0] = '\0';
+  for (int k = 0; k < info->dlpi_phnum; k++) {
+    const ElfW(Phdr) *ph = &info->dlpi_phdr[k];
+    if (ph->p_type != PT_NOTE)
+      continue;
+    int mapped = 0;
+    for (int j = 0; j < info->dlpi_phnum && !mapped; j++) {
+      const ElfW(Phdr) *ld = &info->dlpi_phdr[j];
+      mapped = ld->p_type == PT_LOAD && ph->p_vaddr >= ld->p_vaddr &&
+               ph->p_vaddr + ph->p_memsz <= ld->p_vaddr + ld->p_filesz;
+    }
+    if (!mapped)
+      continue;
+    size_t align = ph->p_align == 8 ? 8 : 4;
+    const unsigned char *p =
+        (const unsigned char *)(info->dlpi_addr + ph->p_vaddr);
+    const unsigned char *end = p + ph->p_memsz;
+    while (p + sizeof(ElfW(Nhdr)) <= end) {
+      const ElfW(Nhdr) *nh = (const ElfW(Nhdr) *)p;
+      size_t name_sz = (nh->n_namesz + align - 1) & ~(align - 1);
+      size_t desc_sz = (nh->n_descsz + align - 1) & ~(align - 1);
+      const unsigned char *name = p + sizeof(*nh);
+      const unsigned char *desc = name + name_sz;
+      if (desc + nh->n_descsz > end)
+        break;
+      if (nh->n_type == NT_GNU_BUILD_ID && nh->n_namesz == 4 &&
+          memcmp(name, "GNU", 4) == 0 && nh->n_descsz > 0 &&
+          (size_t)nh->n_descsz * 2 + 1 <= cap) {
+        for (unsigned i = 0; i < nh->n_descsz; i++)
+          snprintf(out + 2 * i, 3, "%02x", desc[i]);
+        return;
+      }
+      p = desc + desc_sz;
+    }
+  }
+}
+
+static int lib_cb(struct dl_phdr_info *info, size_t size, void *arg) {
+  (void)size;
+  manifest_lib_list_t *l = arg;
+  unsigned long lo = ~0UL, hi = 0;
+  for (int k = 0; k < info->dlpi_phnum; k++) {
+    const ElfW(Phdr) *ph = &info->dlpi_phdr[k];
+    if (ph->p_type != PT_LOAD)
+      continue;
+    unsigned long a = info->dlpi_addr + ph->p_vaddr;
+    if (a < lo)
+      lo = a;
+    if (a + ph->p_memsz > hi)
+      hi = a + ph->p_memsz;
+  }
+  if (hi == 0)
+    return 0; /* nothing of it is in memory */
+  if (!l->v) {
+    l->n++;
+    return 0;
+  }
+  if (l->n >= l->cap)
+    return 1; /* loaded since the count: the next burst has it */
+  manifest_lib_t *e = &l->v[l->n];
+  e->base = info->dlpi_addr;
+  e->start = lo;
+  e->end = hi;
+  /* the first object is the executable; the loader has no name for it */
+  const char *name = info->dlpi_name;
+  if ((!name || !*name) && l->n == 0)
+    name = exe_path;
+  snprintf(e->path, sizeof(e->path), "%s", name ? name : "");
+  lib_build_id(info, e->build_id, sizeof(e->build_id));
+  l->n++;
+  return 0;
+}
+
+/* The library part of a burst. */
+static void manifest_emit_libraries(uint64_t seq) {
+  manifest_lib_list_t l = {NULL, 0, 0};
+  dl_iterate_phdr(lib_cb, &l);
+  l.cap = l.n + 8;
+  l.n = 0;
+  l.v = malloc((size_t)l.cap * sizeof(*l.v));
+  if (!l.v)
+    return;
+  dl_iterate_phdr(lib_cb, &l);
+  for (int i = 0; i < l.n; i++)
+    lttng_ust_tracepoint(pinsight_manifest_lttng_ust, manifest_library, seq,
+                         l.v[i].base, l.v[i].start, l.v[i].end, l.v[i].build_id,
+                         l.v[i].path);
+  free(l.v);
+}
+
 unsigned int pinsight_manifest_burst_count(void) {
   return __atomic_load_n(&manifest_bursts, __ATOMIC_RELAXED);
 }
 
 void pinsight_manifest_emit(const char *reason) {
   __atomic_fetch_add(&manifest_bursts, 1, __ATOMIC_RELAXED);
-  /* Skip even the fact-gathering when no session subscribes. A burst has two
-   * parts, each recorded by its own provider: the process facts and the
-   * thread table (one thread_info per live thread, pinsight_thread.h). */
+  /* Skip even the fact-gathering when no session subscribes. A burst has
+   * three parts: the process facts, the library list (the same provider, a
+   * record of its own, and `[Manifest] libraries`), and the thread table (one
+   * thread_info per live thread, pinsight_thread.h, its own provider). Each
+   * part is written if a session records it. */
   int want_process = lttng_ust_tracepoint_enabled(pinsight_manifest_lttng_ust,
                                                   manifest_process);
+  int want_libs = manifest_libraries &&
+                  lttng_ust_tracepoint_enabled(pinsight_manifest_lttng_ust,
+                                               manifest_library);
   int want_threads = pinsight_thread_record_enabled();
-  if (!want_process && !want_threads)
+  if (!want_process && !want_libs && !want_threads)
     return;
 
   uint64_t seq = __atomic_fetch_add(&manifest_seq, 1, __ATOMIC_SEQ_CST);
   if (want_process)
     manifest_emit_process(seq, reason);
+  if (want_libs)
+    manifest_emit_libraries(seq);
   if (want_threads)
     pinsight_thread_table_emit(seq);
 }

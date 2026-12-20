@@ -580,6 +580,8 @@ extern int pinsight_ranks_per_node(void);
 extern pinsight_nodepolicy_t energy_measure_policy;
 // [Manifest] interval seconds (WS1 §2.4); default 10, 0 = no periodic bursts.
 extern int manifest_interval_sec;
+// [Manifest] libraries = on | off; default on. Read at every burst.
+extern int manifest_libraries;
 
 // --------------------------------------------------------
 // Safe environment variable query functions

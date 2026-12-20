@@ -72,6 +72,7 @@ make no assumptions about which application produced the trace.
 | `mpi_gpu_energy_report.py` | Combined per-rank report (MPI/GPU/energy + figures + kernel hotspots); rank↔GPU mapping from recorded manifest facts when present, inference fallback otherwise |
 | `parse_energy.py` | Minimal per-device energy/power summary (one line per trace dir) |
 | `thread_table.py` | The threads of the run, one line each: process, OS thread id, a small number and a label (`main`, `OpenMP 3`, `Python 2`, `PInsight`, ...), role, the domains that used it, life span, records per provider. Needs `pinsight_thread_lttng_ust:*` in the session for role and domains (`doc/user/trace_records.md`) |
+| `library_table.py` | The loaded objects of each process (executable, shared libraries) with their address ranges and the bursts they were listed in; with `--resolve ADDR[,ADDR...]` the object an address of a record is in, its address in that object's file, and the function and source line when the file is here with the same build-id (`doc/user/manifest.md`, "The library list") |
 
 Notes:
 
@@ -98,6 +99,11 @@ Notes:
   record-by-record form), `thread_label(life)` → a short name for it. A
   thread is `(host, pid, tid)`; `tid` is the OS thread id and is in every
   record.
+  And library access (`doc/user/manifest.md`): `LibraryTable` (or
+  `libraries(dirs)`) holds the library list of every manifest burst;
+  `find(host, pid, address, t_ns)` gives the object an address belongs to
+  and the address in its file; `file_build_id(path)` the build-id of a file
+  on this machine.
 - `tc/check_xml.py --trace <trace_dir> tc/*.xml` checks the TraceCompass XML
   analyses against the records of a trace: it lists every event handler
   that reads a field its record does not have. Run it after a change to a

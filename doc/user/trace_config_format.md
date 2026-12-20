@@ -308,16 +308,23 @@ so it uses a plain `[Energy]` section. The only runtime key today is `measure`:
 
 The manifest (trace-provenance bursts: run_id, binding, binary identity, effective-config
 hash — **user guide: `doc/user/manifest.md`**; design: `pinsight-eval/docs/design/ws1_manifest_design.md (private dev repo)`)
-is a service like energy — plain section, one key:
+is a service like energy — plain section, two keys:
 
 ```ini
 [Manifest]
     interval = 10
+    libraries = on
 ```
-- Periodic burst cadence in **seconds**; `0` = startup/transition bursts only. Default
+- `libraries = on | off` (default `on`): whether a burst lists the loaded
+  libraries of the process, one `manifest_library` record each (address
+  range, load base, build-id, path), which is what turns an address of a
+  record into a function and a source line after the run. Reloadable. A
+  value that is not `on`/`off` (`1`/`0`) and a key the section does not
+  have are reported with a warning and ignored.
+- `interval`: periodic burst cadence in **seconds**; `0` = startup/transition bursts only. Default
   **`10`**. Reloadable via SIGUSR1. For windowed captures (snapshot/rotation), set it
   below half the shortest window so every chunk contains a full burst.
-- There is deliberately **no on/off key** — whether manifest events are recorded is
+- There is deliberately **no on/off key for the manifest as a whole** — whether manifest events are recorded is
   decided by the LTTng session (`lttng enable-event -u 'pinsight_manifest_lttng_ust:*'`),
   which is uniform per session; a mid-run-flippable config key would leave later
   snapshot windows without provenance. Periodic emission additionally requires that

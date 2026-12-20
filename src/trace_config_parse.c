@@ -42,7 +42,8 @@ typedef enum {
   SECTION_LEXGION_DOMAIN_DEFAULT,
   SECTION_KNOB,
   SECTION_ENERGY,  /* [Energy] — minimal: only `measure` for now */
-  SECTION_MANIFEST /* [Manifest] — only `interval` (WS1 §2.4; no on/off key) */
+  SECTION_MANIFEST /* [Manifest] — `interval`, `libraries` (WS1 §2.4; no
+                      on/off key for the manifest as a whole) */
 } SectionType;
 
 typedef enum {
@@ -599,8 +600,9 @@ static int parse_section_header(char *line) {
   else if (strcmp(target, "Energy") == 0) {
     current_section_type = SECTION_ENERGY;
   }
-  // Case 2a'': Manifest section (WS1 §2.4 — only `interval`; deliberately no
-  // on/off key: session-level provider enablement is the switch).
+  // Case 2a'': Manifest section (WS1 §2.4 — `interval` and `libraries`;
+  // deliberately no on/off key for the manifest as a whole: session-level
+  // provider enablement is the switch).
   else if (strcmp(target, "Manifest") == 0) {
     current_section_type = SECTION_MANIFEST;
   }
@@ -1357,11 +1359,28 @@ static void parse_key_value(char *line) {
     }
     // (per-platform enables + socket/device masks are future work — ignored.)
   } else if (current_section_type == SECTION_MANIFEST) {
-    // --- [Manifest] key-value parsing (only `interval`, seconds; 0 = no
-    // periodic bursts). Reloadable: the control thread re-evaluates its
-    // manifest deadline after every reload. ---
+    // --- [Manifest] key-value parsing: `interval` (seconds; 0 = no
+    // periodic bursts) and `libraries` (on/off: the library list of a
+    // burst). Reloadable: the control thread re-evaluates its manifest
+    // deadline after every reload, and a burst reads `libraries` when it
+    // is written. ---
     if (strcmp(key, "interval") == 0) {
       manifest_interval_sec = atoi(val);
+    } else if (strcmp(key, "libraries") == 0) {
+      // whether a burst lists the loaded objects (manifest_library)
+      if (strcasecmp(val, "on") == 0 || strcmp(val, "1") == 0)
+        manifest_libraries = 1;
+      else if (strcasecmp(val, "off") == 0 || strcmp(val, "0") == 0)
+        manifest_libraries = 0;
+      else
+        fprintf(stderr,
+                "PInsight Warning: value '%s' of 'libraries' in [Manifest] "
+                "is not on/off. Ignoring.\n",
+                val);
+    } else {
+      fprintf(stderr,
+              "PInsight Warning: unknown key '%s' in [Manifest]. Ignoring.\n",
+              key);
     }
   }
 }

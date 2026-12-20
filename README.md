@@ -389,6 +389,7 @@ Cycle 3: ...
 ### Manifest Events (provenance, provider `pinsight_manifest_lttng_ust`)
 - `manifest_process` — per-process provenance burst: sequence number, reason (`init`, `mpi_init`, periodic, window/config transitions), MPI rank, executable path, window generation
 - `manifest_kv` — generic `(key, value)` facts (run id, binding as seen, binary build-id, effective-config hash, launcher/GPU/host facts); new facts need no schema change
+- `manifest_library` — one per loaded object (executable, shared library, vDSO) in every burst: address range, load base, build-id, path, so that an address of a record can be turned into a file, a function and a line after the run; `[Manifest] libraries = off` leaves it out; `python3 analysis/library_table.py <trace>` lists the objects and resolves addresses
 
 ---
 

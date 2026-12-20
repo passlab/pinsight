@@ -242,6 +242,84 @@ def manifests(trace_dirs, at_ns=None, babeltrace="babeltrace2"):
                 d[k] = ev.s("value", "")
     return out
 
+# ---------------- loaded libraries -------------------------------------------
+# A record holds addresses of code as they were in the process: a region's
+# codeptr, the frames of a calling context. Names are in the files, by the
+# address in the file, and the loader puts each file at another place in every
+# run. Every manifest burst therefore lists the loaded objects (the
+# executable, the shared libraries, the vDSO), one manifest_library record
+# each: base, start, end, build_id, path (doc/user/manifest.md). An address
+# belongs to the object with start <= address < end, and address - base is
+# its address in that object's file.
+#   A library can be loaded and unloaded while the program runs, so the list
+# of a burst holds for the time around the burst. The rule for an address of
+# a record written at time t: the last burst at or before t whose list has an
+# object that contains the address; if there is none (the library was loaded
+# after that burst), the first burst after t that has one.
+
+class LibraryTable:
+    """The library lists of a trace. add(ev) takes the Events in time order
+    (other records than manifest_library are ignored). bursts[(host, pid)] is
+    the list of bursts in time order, each a dict: seq, t_ns (time of its
+    first library record) and libs, a list of dicts base, start, end,
+    build_id, path."""
+    def __init__(self):
+        self.bursts = {}
+        self._open = {}     # (host, pid) -> the burst being read
+
+    def add(self, ev):
+        if ev.provider != "pinsight_manifest" or ev.name != "manifest_library":
+            return
+        key = (ev.host, ev.i("pid"))
+        seq = ev.i("seq")
+        b = self._open.get(key)
+        if b is None or b["seq"] != seq:
+            b = {"seq": seq, "t_ns": ev.t_ns, "libs": []}
+            self.bursts.setdefault(key, []).append(b)
+            self._open[key] = b
+        b["libs"].append({"base": ev.i("base"), "start": ev.i("start"),
+                          "end": ev.i("end"), "build_id": ev.s("build_id", ""),
+                          "path": ev.s("path", "")})
+
+    @staticmethod
+    def _in(burst, address):
+        for lib in burst["libs"]:
+            if lib["start"] <= address < lib["end"]:
+                return lib
+        return None
+
+    def find(self, host, pid, address, t_ns=None):
+        """(lib, address in the file) of an address of process (host, pid) in
+        a record written at t_ns, by the rule above; with t_ns None, by the
+        last burst that has it. None if no list has an object for it."""
+        bursts = self.bursts.get((host, pid), [])
+        before = [b for b in bursts if t_ns is None or b["t_ns"] <= t_ns]
+        after = [b for b in bursts if t_ns is not None and b["t_ns"] > t_ns]
+        for b in list(reversed(before)) + after:
+            lib = self._in(b, address)
+            if lib is not None:
+                return lib, address - lib["base"]
+        return None
+
+def libraries(trace_dirs, babeltrace="babeltrace2"):
+    """The LibraryTable of a trace."""
+    table = LibraryTable()
+    for ev in events(trace_dirs, babeltrace):
+        table.add(ev)
+    return table
+
+def file_build_id(path):
+    """The GNU build-id of an ELF file in hex, "" if it has none or the file
+    cannot be read: what manifest_library's build_id is compared with before
+    names are taken from the file."""
+    try:
+        out = subprocess.run(["readelf", "-n", path], capture_output=True,
+                             text=True).stdout
+    except OSError:
+        return ""
+    m = re.search(r"Build ID: ([0-9a-f]+)", out)
+    return m.group(1) if m else ""
+
 # ---------------- threads ---------------------------------------------------
 # What PInsight knows about a thread is the record thread_info (provider
 # pinsight_thread): tid, role, is_main and the domains that have used the

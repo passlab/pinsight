@@ -3247,6 +3247,35 @@ void test_off_is_final() {
   unlink("default_sections_config.txt");
 }
 
+/* [Manifest]: the keys `interval` and `libraries` (the library list of a
+ * burst, on unless written off). */
+static void test_manifest_section(void) {
+  printf("\n=== [Manifest] ===\n");
+  df_check(manifest_libraries == 1 && manifest_interval_sec == 10,
+           "MF1: no section: libraries on, interval 10");
+  df_parse("[Manifest]\n    libraries = off\n    interval = 3\n");
+  df_check(manifest_libraries == 0 && manifest_interval_sec == 3,
+           "MF2: libraries = off, interval = 3");
+  df_parse("[Manifest]\n    interval = 5\n");
+  df_check(manifest_libraries == 0 && manifest_interval_sec == 5,
+           "MF3: a section without the key leaves it as it is");
+  df_parse("[Manifest]\n    libraries = ON\n");
+  df_check(manifest_libraries == 1, "MF4: libraries = ON");
+  df_check(df_stderr_has("[Manifest]\n    libraries = some\n",
+                         "of 'libraries' in [Manifest] is not on/off") &&
+               manifest_libraries == 1,
+           "MF5: a value that is not on or off: a warning, no change");
+  df_check(df_stderr_has("[Manifest]\n    library = off\n",
+                         "unknown key 'library' in [Manifest]") &&
+               manifest_libraries == 1,
+           "MF6: an unknown key: a warning");
+  df_parse("[Manifest]\n    libraries = 0\n");
+  df_check(manifest_libraries == 0, "MF7: libraries = 0");
+  manifest_libraries = 1;
+  manifest_interval_sec = 10;
+  unlink("default_sections_config.txt");
+}
+
 int main() {
   // Setup mock domain info
   // ... (This part was in original file, assuming it's still there)
@@ -3270,6 +3299,7 @@ int main() {
   test_python_config();
 #endif
   test_default_sections(); /* it resets every domain's own values */
+  test_manifest_section();
   test_off_is_final();
 
   return 0;

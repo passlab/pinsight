@@ -25,7 +25,8 @@ How the scopes fit together:
 
 - **Per process:** each traced process emits manifest *bursts* — a
   `manifest_process` event followed by a set of `manifest_kv` (key, value)
-  events sharing a `seq` number. Everything a process can know about itself
+  events and one `manifest_library` event per loaded library (§5), sharing
+  a `seq` number. Everything a process can know about itself
   is in its own bursts; nothing requires looking outside the trace.
 - **Per node trace dir:** a node's CTF trace contains the bursts of every
   process that ran on that node — the trace directory is self-contained.
@@ -74,7 +75,8 @@ lttng enable-event -u 'pinsight_manifest_lttng_ust:*'
 ```
 
 That is the on/off switch — deliberately session-level, so a whole session
-uniformly has manifests or doesn't (there is no config on/off key). Without
+uniformly has manifests or doesn't (there is no config on/off key for the
+manifest as a whole; one part of a burst, the library list, has one: §6). Without
 the session enabling it, the tracepoints are no-op branches; with all
 domains OFF and energy off, PInsight also arms no timers (zero ambient
 activity).
@@ -159,6 +161,49 @@ session with only the thread provider gets the thread records of each
 burst. The record and how to read it:
 [trace_records.md](trace_records.md).
 
+**The library list.** A burst also lists every object the process has
+loaded, one `manifest_library` record each: the executable (first), the
+shared libraries and the vDSO.
+
+| Field | Meaning |
+|---|---|
+| `pid`, `seq` | the process and the burst the record belongs to (the burst's `manifest_process` has the host name) |
+| `start`, `end` | the object's address range in this process: an address `a` of a record is in the object with `start <= a < end` |
+| `base` | where the object's file is placed in memory: `a - base` is the address in the file, the one `nm`, `addr2line` and the debug information use |
+| `build_id` | the object's GNU build-id in hex, empty if it has none: the check that a file read later is the one that ran |
+| `path` | the file, as the loader knows it (up to 511 bytes); `linux-vdso.so.1` for the vDSO |
+
+Why it is there: a record holds addresses of code as they were in the
+process (the `codeptr` of an OpenMP region, the address of an MPI call
+site, the frames of a calling context), and the system places the
+executable and every library at other addresses in each run. Without the
+list an address in a shared library, or in an executable that is built
+position-independent (the default of today's compilers), cannot be turned
+into a function and a source line after the run.
+
+A library can be loaded while the program runs (a Python extension module
+at its `import`, the libraries CUDA loads at its first call) and unloaded
+again. It is in the bursts that are written while it is loaded. **The rule
+for an address of a record written at time t:** take the last burst at or
+before t whose list has an object that contains the address; if there is
+none, the library was loaded after that burst: take the first burst after
+t that has one. What the rule cannot give: an address of a library that
+was loaded and unloaded again between two bursts.
+
+`[Manifest] libraries = off` leaves the list out (§6). To look at it:
+
+```bash
+python3 analysis/library_table.py <trace dir>                       # the objects of each process
+python3 analysis/library_table.py --resolve 0x7f3a1c0010f9 <trace dir>
+#   pid 4012345 0x7f3a1c0010f9: /path/libfoo.so + 0x10f9  foo_solve  /src/foo.c:42
+```
+
+The script names the function and the line when the file is on the machine
+it runs on, with the build-id of the record (and `addr2line` is installed);
+otherwise it prints the file and the address in it, to be looked up where
+the file is. From Python: `pinsight_reader.LibraryTable` (`find(host, pid,
+address, t_ns)` applies the rule).
+
 Notes: values are capped at 256 bytes (`...` marks truncation). If the
 "executable" is a script, `host.exe`/build-id describe the interpreter
 (true for that process); the application identity is in `host.cmdline`,
@@ -169,9 +214,17 @@ and the actual app binary appears in its own process's bursts.
 ```ini
 [Manifest]
     interval = 10     # seconds between periodic bursts; 0 = lifecycle bursts only
+    libraries = on    # whether a burst lists the loaded libraries
 ```
 
-- Default `10`. Reloadable at runtime (SIGUSR1 config reload).
+- `libraries`: `on` (default) or `off`. With `off` a burst has no
+  `manifest_library` record; the other parts of the burst are not changed.
+  Read at every burst, so a reload (SIGUSR1) takes effect at the burst the
+  reload itself writes; a reloaded file that does not write the key leaves
+  the value as it is. Turn it off for a run of very many processes whose
+  addresses need no names, or keep it and raise `interval`: the list is
+  about 120 bytes per library in every burst (see the cost below).
+- `interval`: default `10`. Reloadable at runtime (SIGUSR1 config reload).
 - **Windowed captures (snapshot/rotation): set `interval` below half the
   shortest window**, so every captured chunk contains at least one complete
   burst per process. `interval = 0` is only appropriate for plain
@@ -185,9 +238,14 @@ and the actual app binary appears in its own process's bursts.
   name record (`code_manifest`) of every code object it samples once more
   (see [python_trace_config.md](python_trace_config.md), "The names of
   sampled functions").
-- Cost: a burst is ~2 KB; at the default interval that is ~200 B/s per
-  process — negligible, and periodic emission runs on PInsight's control
-  thread, never on application threads.
+- Cost: a burst without the library list is about 0.8 KB in the trace and
+  takes 21 µs to write; the list adds about 120 bytes and 1.3 µs per
+  loaded library (measured with 28 libraries: 4.1 KB and 56 µs per burst,
+  at the default interval 410 B/s per process; a Python program with a
+  deep-learning framework has several hundred libraries, so 30 to 50 KB
+  per burst). Periodic emission runs on PInsight's control thread, never
+  on application threads, and a burst costs nothing when no session
+  records it.
 
 ## 7. The effective-config record
 
