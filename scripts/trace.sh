@@ -111,6 +111,7 @@ fi
 lttng enable-event --userspace ${CHANNEL_OPT} pinsight_enter_exit_lttng_ust:'*'
 lttng enable-event --userspace ${CHANNEL_OPT} pinsight_manifest_lttng_ust:'*'       # Manifest
 lttng enable-event --userspace ${CHANNEL_OPT} pinsight_thread_lttng_ust:'*'         # Thread records
+lttng enable-event --userspace ${CHANNEL_OPT} pinsight_cct_lttng_ust:'*'            # Calling context: the nodes of the call tree
 lttng enable-event --userspace ${CHANNEL_OPT} ompt_pinsight_lttng_ust:'*'
 lttng enable-event --userspace ${CHANNEL_OPT} pmpi_pinsight_lttng_ust:'*'
 lttng enable-event --userspace ${CHANNEL_OPT} cupti_pinsight_lttng_ust:'*'

@@ -28,6 +28,10 @@ option(PINSIGHT_HIP          "Build with HIP/ROCm support"     FALSE)
 option(PINSIGHT_ENERGY       "Build with Energy tracing"       FALSE)
 option(PINSIGHT_ENERGY_AMD_GPU "AMD GPU/APU energy via AMD-SMI" FALSE)
 option(PINSIGHT_ENERGY_VARIORUM "Node energy via Variorum (portable, stub)" FALSE)
+# The calling context of a record: the chain of calls that led to it, as the
+# id of a node of a call tree (src/calling_context.h). Built in by default;
+# at run time it is off unless the configuration turns it on.
+option(PINSIGHT_CALLING_CONTEXT "Build with calling context support" TRUE)
 # The thread-local pointer to a thread's object in the initial-exec TLS model:
 # read with two loads and no call. Needs 16 bytes of the static TLS
 # area when libpinsight.so is loaded with dlopen (OMP_TOOL_LIBRARIES, Python).
@@ -142,6 +146,16 @@ if (PINSIGHT_HIP)
         src/roctracer_callback.c
         src/trace_domain_HIP.h
         )
+endif()
+
+## Calling context: the walk of the stack uses _Unwind_Backtrace of the
+## compiler's runtime library, no other library is needed.
+if (PINSIGHT_CALLING_CONTEXT)
+    list(APPEND SOURCE_FILES
+            src/calling_context.h
+            src/calling_context.c
+            src/calling_context_lttng_ust_tracepoint.h
+            )
 endif()
 
 ## Energy tracing — dedicated energy.c coordinator + pluggable backends, each
@@ -276,6 +290,11 @@ if (PINSIGHT_HIP)
     message("    ROCTRACER_LIB: ${ROCTRACER_LIB}")
 else()
     message("Build with HIP/ROCm Support:   FALSE")
+endif()
+if (PINSIGHT_CALLING_CONTEXT)
+    message("Build with calling context:    TRUE")
+else()
+    message("Build with calling context:    FALSE")
 endif()
 if (PINSIGHT_PYTHON)
     message("Build with Python Support:     TRUE (Python ${Python3_VERSION})")

@@ -1,0 +1,92 @@
+/**
+ * calling_context.h
+ *
+ * The calling context of a record: the chain of calls that led to it, as
+ * the number of a node in a tree of call paths. The same for every domain.
+ *
+ * How it is kept (calling_context.c has the details):
+ *   - Each thread remembers the stack it had at its last record: for each
+ *     frame the frame's address (CFA), its return address, and the node of
+ *     the tree that stands for the frame.
+ *   - At a record the stack is walked from the innermost frame outwards
+ *     (_Unwind_Backtrace) until it meets remembered frames. What was left
+ *     since the last record is cut off the remembered stack, what was
+ *     entered is added. The cost does not depend on the depth of the stack.
+ *   - Each thread has a tree of its own. A node is (parent, return
+ *     address). The record carries the id of the node of its innermost
+ *     frame; ids come from one counter of the process and are never used
+ *     again.
+ *   - A node is described to the trace by a cct_node record (provider
+ *     pinsight_cct_lttng_ust), written before the first record that carries
+ *     it and again after each manifest burst.
+ *
+ * Design: pinsight-eval/docs/design/s2_cct_impl_plan.md, sections 3.2, 3.9
+ * (decision D92) and 3.10; the experiment: experiment/context_stack.
+ */
+#ifndef PINSIGHT_CALLING_CONTEXT_H
+#define PINSIGHT_CALLING_CONTEXT_H
+
+#include <stdint.h>
+
+#include "pinsight.h"
+
+/* What a record carries when it has no node. */
+#define PINSIGHT_CCT_NONE                                                      \
+  0u /* no calling context: switched off, no session                           \
+      * records the cct_node event, or no frame */
+#define PINSIGHT_CCT_FULL                                                      \
+  1u /* the thread's tree has reached its limit of                             \
+      * nodes: the context of this record is unknown */
+#define PINSIGHT_CCT_FIRST_ID 16u /* ids below are reserved */
+
+/* The frames PInsight remembers of one stack. Of a deeper stack the
+ * outermost PINSIGHT_CCT_MAX_FRAMES are kept and the record's node is a
+ * marker below them (a node with ip 0). */
+#define PINSIGHT_CCT_MAX_FRAMES 512
+
+/* The nodes one thread's tree can have, unless the environment variable
+ * PINSIGHT_CALLING_CONTEXT_MAX_NODES says otherwise (40 bytes per node,
+ * allocated 1,024 nodes at a time as the tree grows). */
+#define PINSIGHT_CCT_MAX_NODES 65536
+
+/* Once, from the library's constructor: finds the library's own address
+ * range (its frames are not part of a call path). */
+void pinsight_calling_context_init(void);
+
+/**
+ * The calling context of the calling thread, now: the id of the node of its
+ * innermost frame that is not PInsight's own. Call it where a record is
+ * about to be written, on the thread that writes it.
+ *
+ * Frames at the innermost end whose return address is in [skip_start,
+ * skip_end) are left out as PInsight's own are: a domain passes the range
+ * of its runtime library to end the path at the application's call into the
+ * runtime. Pass 0, 0 for none.
+ *
+ * Returns PINSIGHT_CCT_NONE, without walking the stack, while no session
+ * records the cct_node event.
+ *
+ * @param t the calling thread's own object, pinsight_thread_self()
+ */
+uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
+                                  uintptr_t skip_end);
+
+/* The registry calls it when the thread of `t` exits: frees the remembered
+ * stack and the tree. */
+void pinsight_calling_context_thread_exit(pinsight_thread_t *t);
+
+/* From the library's exit path: one message if a tree reached its limit,
+ * and the counters if PINSIGHT_CALLING_CONTEXT_STATS is set. */
+void pinsight_calling_context_fini(void);
+
+/**
+ * For tests: pinsight_calling_context(self, 0, 0), and the stack the same
+ * call sees by a walk of all of it that uses nothing remembered: ips[0] is
+ * the outermost frame's return address, ips[*depth - 1] the innermost's;
+ * *depth is the number of frames (at most `max` are stored). The path a
+ * reader builds from the cct_node records of the returned id must be these
+ * addresses. With ips NULL it is pinsight_calling_context(self, 0, 0) alone.
+ */
+uint32_t pinsight_calling_context_test(uint64_t *ips, int max, int *depth);
+
+#endif /* PINSIGHT_CALLING_CONTEXT_H */

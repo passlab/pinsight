@@ -1,0 +1,310 @@
+/* Programs for the test of the calling context (calling_context_test.sh).
+ * Each asks the library for the calling context at many places and prints,
+ * per place, one line
+ *     R <thread> <id> <depth> <ip> <ip> ...
+ * with the id the library gave and the stack a walk of the whole stack saw
+ * in the same call (outermost frame first; pinsight_calling_context_test).
+ * The test builds the path of each id from the cct_node records of the
+ * trace and compares it with the line.
+ *
+ *   cc_paths basic              deepen and regrow, recursion, two functions
+ *                               in the same stack slot, the same chain of
+ *                               calls from three places, a random call tree
+ *                               called from two places
+ *   cc_paths threads N          N threads at once, each a random tree, then
+ *                               N more, one after the other
+ *   cc_paths deep D             recursion D deep, records at the bottom
+ *   cc_paths signal             records in a signal handler on its own
+ *                               stack, and before and after it
+ *   cc_paths run S              the random tree again and again for S
+ *                               seconds, a record line for every record
+ *   cc_paths bench              ns per call, three patterns, three depths
+ */
+#define _GNU_SOURCE
+#include <alloca.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+uint32_t pinsight_calling_context_test(uint64_t *ips, int max, int *depth);
+
+#define MAX_IPS 512
+static volatile int sink;
+static int quiet; /* bench: no line per record */
+
+__attribute__((noinline)) void rec(void) {
+  if (quiet) {
+    sink += (int)pinsight_calling_context_test(NULL, 0, NULL);
+    return;
+  }
+  uint64_t ips[MAX_IPS];
+  int depth = 0;
+  uint32_t id = pinsight_calling_context_test(ips, MAX_IPS, &depth);
+  char line[32 + 20 * MAX_IPS];
+  int n = snprintf(line, sizeof line, "R %ld %u %d", syscall(SYS_gettid), id,
+                   depth);
+  int have = depth < MAX_IPS ? depth : MAX_IPS;
+  for (int k = 0; k < have; k++)
+    n += snprintf(line + n, sizeof line - (size_t)n, " %lx",
+                  (unsigned long)ips[k]);
+  line[n++] = '\n';
+  fwrite(line, 1, (size_t)n,
+         stdout); /* one call: lines of threads stay whole */
+}
+
+/* ---- deepen and regrow ---- */
+__attribute__((noinline)) void leaf_a(int x) {
+  sink += x;
+  rec();
+}
+__attribute__((noinline)) void leaf_b(int x) {
+  sink -= x;
+  rec();
+}
+__attribute__((noinline)) void mid(int d) {
+  if (d > 0)
+    mid(d - 1);
+  else {
+    leaf_a(1);
+    leaf_b(2);
+  }
+  sink++;
+}
+
+/* ---- recursion: the same address at many depths ---- */
+__attribute__((noinline)) void recur(int d) {
+  if (d == 3 || d == 7 || d == 11)
+    rec();
+  if (d > 0)
+    recur(d - 1);
+  sink++;
+}
+
+/* ---- two functions with the same frame size, one after the other ---- */
+__attribute__((noinline)) void twin_f(void) {
+  volatile long pad[4] = {0};
+  sink += (int)pad[0];
+  rec();
+}
+__attribute__((noinline)) void twin_g(void) {
+  volatile long pad[4] = {0};
+  sink -= (int)pad[0];
+  rec();
+}
+__attribute__((noinline)) void twin_caller(void) {
+  twin_f();
+  twin_g();
+}
+
+/* ---- the same chain of calls from three places of one function: the
+ * frames of the second chain lie where those of the first lay, with the
+ * same return addresses; what differs is the caller's place ---- */
+__attribute__((noinline)) void sc3(void) {
+  rec();
+  sink++;
+}
+__attribute__((noinline)) void sc2(void) {
+  sc3();
+  sink++;
+}
+__attribute__((noinline)) void sc1(void) {
+  sc2();
+  sink++;
+}
+__attribute__((noinline)) void sc0(void) {
+  sc1();
+  sink++;
+}
+__attribute__((noinline)) void same_chain(void) {
+  sc0();
+  sc0();
+  sc0();
+  sink++;
+}
+
+/* ---- a random call tree; alloca varies the frame sizes ---- */
+static __thread unsigned rstate = 12345;
+static unsigned rnd(void) {
+  rstate = rstate * 1103515245u + 12345u;
+  return (rstate >> 16) & 0x7fff;
+}
+__attribute__((noinline)) void tree(int depth, int budget) {
+  char *pad = alloca(16 + (rnd() % 240));
+  pad[0] = (char)depth;
+  sink += pad[0];
+  if (rnd() % 4 == 0)
+    rec();
+  if (rnd() % 3 == 0)
+    rec();
+  if (depth < 40 && budget > 0) {
+    int kids = 1 + (int)(rnd() % 2);
+    for (int i = 0; i < kids; i++)
+      tree(depth + 1, budget / 2);
+  }
+  if (rnd() % 3 == 0)
+    rec();
+}
+
+static void *thread_body(void *arg) {
+  rstate = 999u + (unsigned)(uintptr_t)arg;
+  tree(0, 2000);
+  rec();
+  return NULL;
+}
+
+/* ---- deep recursion ---- */
+__attribute__((noinline)) void deep(int d) {
+  if (d > 0)
+    deep(d - 1);
+  else {
+    rec();
+    rec();
+  }
+  sink++;
+}
+
+/* ---- a signal handler on a stack of its own ---- */
+static void on_signal(int sig) {
+  (void)sig;
+  rec();
+  leaf_a(3);
+}
+__attribute__((noinline)) void signal_case(int d) {
+  if (d > 0) {
+    signal_case(d - 1);
+    sink++;
+    return;
+  }
+  rec();
+  raise(SIGUSR2);
+  rec();
+  leaf_b(4);
+  raise(SIGUSR2);
+  rec();
+}
+
+/* ---- bench ---- */
+static double now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
+__attribute__((noinline)) void churn_a(void) { rec(); }
+__attribute__((noinline)) void churn_b(void) { rec(); }
+__attribute__((noinline)) void body_steady(void) { rec(); }
+__attribute__((noinline)) void body_churn(void) {
+  churn_a();
+  churn_b();
+}
+#define CHAIN(name, next)                                                      \
+  __attribute__((noinline)) void name(void) {                                  \
+    next();                                                                    \
+    sink++;                                                                    \
+  }
+/* clang-format off */
+CHAIN(da7, rec) CHAIN(da6, da7) CHAIN(da5, da6) CHAIN(da4, da5)
+CHAIN(da3, da4) CHAIN(da2, da3) CHAIN(da1, da2) CHAIN(da0, da1)
+CHAIN(db7, rec) CHAIN(db6, db7) CHAIN(db5, db6) CHAIN(db4, db5)
+CHAIN(db3, db4) CHAIN(db2, db3) CHAIN(db1, db2) CHAIN(db0, db1)
+    /* clang-format on */
+    __attribute__((noinline)) void body_deep(void) {
+  da0();
+  db0();
+}
+#define REPS 200000
+__attribute__((noinline)) static double
+run_at_depth(int depth, void (*body)(void), int per_call) {
+  if (depth > 0) {
+    double r = run_at_depth(depth - 1, body, per_call);
+    sink++;
+    return r;
+  }
+  for (int i = 0; i < 1000; i++)
+    body();
+  double t0 = now_ns();
+  for (int i = 0; i < REPS; i++)
+    body();
+  return (now_ns() - t0) / ((double)REPS * per_call);
+}
+
+int main(int argc, char **argv) {
+  const char *what = argc > 1 ? argv[1] : "basic";
+  int n = argc > 2 ? atoi(argv[2]) : 0;
+  if (!strcmp(what, "basic")) {
+    for (int i = 0; i < 50; i++)
+      mid(10 + (i % 5));
+    for (int i = 0; i < 30; i++)
+      recur(12);
+    twin_caller();
+    for (int i = 0; i < 10; i++)
+      same_chain();
+    rstate = 42;
+    tree(0, 4000);
+    rstate = 42;
+    tree(0, 4000); /* the same tree from another place in main */
+  } else if (!strcmp(what, "threads")) {
+    pthread_t th[64];
+    if (n > 64)
+      n = 64;
+    for (int i = 0; i < n; i++)
+      pthread_create(&th[i], NULL, thread_body, (void *)(uintptr_t)(i + 1));
+    for (int i = 0; i < n; i++)
+      pthread_join(th[i], NULL);
+    for (int i = 0; i < n; i++) { /* one at a time: each ends before the next */
+      pthread_create(&th[0], NULL, thread_body, (void *)(uintptr_t)(100 + i));
+      pthread_join(th[0], NULL);
+    }
+    rec();
+  } else if (!strcmp(what, "deep")) {
+    deep(n);
+    deep(20);
+    deep(n);
+  } else if (!strcmp(what, "signal")) {
+    stack_t ss;
+    ss.ss_sp = malloc(1 << 16);
+    ss.ss_size = 1 << 16;
+    ss.ss_flags = 0;
+    sigaltstack(&ss, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sa.sa_flags = SA_ONSTACK;
+    sigaction(SIGUSR2, &sa, NULL);
+    for (int i = 0; i < 20; i++)
+      signal_case(5);
+  } else if (!strcmp(what, "run")) {
+    double end = now_ns() + (argc > 2 ? atof(argv[2]) : 3.0) * 1e9;
+    unsigned seed = 1;
+    while (now_ns() < end) {
+      rstate = seed++ % 7; /* seven trees, again and again */
+      tree(0, 500);
+      struct timespec ts = {0, 20000000};
+      nanosleep(&ts, NULL);
+    }
+  } else if (!strcmp(what, "bench")) {
+    quiet = 1;
+    int depths[] = {8, 32, 128};
+    struct {
+      const char *name;
+      void (*body)(void);
+      int per_call;
+    } rows[] = {{"steady", body_steady, 1},
+                {"2 frames change", body_churn, 2},
+                {"8 frames change", body_deep, 2}};
+    for (unsigned r = 0; r < 3; r++) {
+      printf("%-18s", rows[r].name);
+      for (unsigned d = 0; d < 3; d++)
+        printf(" %8.0f",
+               run_at_depth(depths[d], rows[r].body, rows[r].per_call));
+      printf("\n");
+    }
+  }
+  fflush(stdout);
+  return 0;
+}

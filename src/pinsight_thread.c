@@ -58,6 +58,10 @@ __attribute__((weak)) void pinsight_thread_record(pinsight_thread_t *t,
   (void)seq;
 }
 __attribute__((weak)) int pinsight_thread_record_enabled(void) { return 0; }
+__attribute__((weak)) void
+pinsight_calling_context_thread_exit(pinsight_thread_t *t) {
+  (void)t;
+}
 
 /* How often this thread's exit function has put itself off. */
 static __thread unsigned char exit_rounds;
@@ -169,6 +173,7 @@ static void pinsight_thread_exit(void *arg) {
       thread_exit_hook[d](t);
     t->domain[d].data = NULL;
   }
+  pinsight_calling_context_thread_exit(t);
   t->stack_top = -1;
   t->num_lexgions = 0;
   t->recent_lexgion = -1;

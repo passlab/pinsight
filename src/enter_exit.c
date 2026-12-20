@@ -20,6 +20,9 @@
 #include "energy.h"
 #endif
 #include "manifest.h"
+#ifdef PINSIGHT_CALLING_CONTEXT
+#include "calling_context.h"
+#endif
 
 #define LTTNG_UST_TRACEPOINT_CREATE_PROBES
 #define LTTNG_UST_TRACEPOINT_DEFINE
@@ -163,6 +166,9 @@ void enter_pinsight_func() {
    * pinsight_thread->tid. After pid and the rank guess are set, because the
    * registration writes the thread's own record, which carries them. */
   pinsight_thread_self();
+#ifdef PINSIGHT_CALLING_CONTEXT
+  pinsight_calling_context_init();
+#endif
   /* Parse config first so energy `measure` (and domain node-policies) are known
    * before energy init / the activity pool decide who measures. */
   initial_setup_config();
@@ -206,6 +212,9 @@ void exit_pinsight_func() {
   /* Let the OpenMP runtime deliver its end-of-run events while the tracepoint
    * providers are still registered (see pinsight_openmp_finalize). */
   pinsight_openmp_finalize();
+#endif
+#ifdef PINSIGHT_CALLING_CONTEXT
+  pinsight_calling_context_fini();
 #endif
   /* Final manifest burst precedes the app-end marker (mirrors init order). */
   pinsight_manifest_emit("fini");

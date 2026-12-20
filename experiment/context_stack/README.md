@@ -142,6 +142,39 @@ rows too, so the rows are to be compared with each other:
 Also changed: the walk's work area was cleared at every record (8 KB, an
 initializer); the fields are now set one by one.
 
+## Finding 5 (2026-12-20) — the confirmation over K frames is not enough
+
+Found when the tree variant went into the library (`src/calling_context.c`,
+`test/calling_context`): Finding 1's remedy does not hold in general. Take a
+function that calls the same chain of calls from two of its call sites,
+`f(); f();` with a record at the bottom of `f`'s chain. The frames of the
+second chain lie where those of the first lay and have the same return
+addresses; the one frame that differs is the caller's, which has moved on to
+its second call site. If the chain is K frames or more, the walk from the
+innermost frame finds K matching frames, stops, and keeps the caller's old
+call site. The same happens after a deep recursion is entered again from
+another place. This experiment's programs did not have the pattern (its
+recursion is always entered from the same place); the library's test has it
+three ways and K = 3 gave wrong paths in each (1 of 3,297 records with eight
+threads on a random call tree, and every record after a recursion entered
+from a second call site).
+
+What the library does instead: a match counts as the meeting point only if
+every remembered frame below it is still what the stack holds, and that is
+checked without unwinding. The unwinder reports a frame's return address
+together with the address just above the place where the return address is
+stored, so on x86-64 a remembered frame's `ip` must be at its `cfa - 8`: one
+load and one comparison per remembered frame (measured there: under 1 ns
+per frame). Where one differs, the walk goes on to that frame. The check is
+exact for frames of a fixed size; the library's head comment has the one
+case left (a frame that changes its size, entered again from another
+caller). On another architecture the library walks the whole stack at every
+record until it has a rule for it.
+
+The experiment's code keeps K = 3: it is the record of what was tried. The
+numbers of Finding 2 and Finding 4 compare variants that share the walk, so
+they hold; the library's own numbers are in the plan, section 3.10.
+
 ## Validated properties
 
 - cache == ground truth after every connect; replay == ground truth at

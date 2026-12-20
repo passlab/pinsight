@@ -160,6 +160,12 @@ typedef struct pinsight_thread {
   int recent_lexgion; /* index of the region used last; -1 = none */
   int lexgion_overflow_warned;
 
+  /* ---- core: calling context (calling_context.h). The stack the thread
+   * had at its last record with calling context, and its tree of call
+   * paths. NULL until the thread writes such a record; freed when the
+   * thread exits. For the owner thread only. ---- */
+  struct pinsight_cct *calling_context;
+
   /* ---- the two arrays come last, so that the fields above share the
    * first page and the pages of the arrays can be given back on their own
    * when the thread exits ---- */
@@ -201,6 +207,14 @@ static inline pinsight_thread_t *pinsight_thread_self(void) {
     t = pinsight_thread_register(PINSIGHT_THREAD_APPLICATION);
   return t;
 }
+
+/**
+ * Free what the calling context keeps for the thread with object `t`
+ * (calling_context.c). The registry calls it when the thread exits.
+ * pinsight_thread.c has an empty weak definition, for a build without
+ * calling context and for a program that links the registry alone.
+ */
+void pinsight_calling_context_thread_exit(pinsight_thread_t *t);
 
 /**
  * Write a thread_info record about the thread with object `t`
