@@ -28,7 +28,9 @@
 #include "context_connect.h"
 
 #include <dlfcn.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unwind.h>
 
@@ -208,38 +210,64 @@ void ctx_thread_init(unsigned resync_period) {
   memset(&stats, 0, sizeof stats);
 }
 
+/* The walk, the cut and the append: what both variants share. On return the
+ * cache is the live stack; a->new_rev[0..a->n_new-1] holds the frames found
+ * new (leaf->root), *n_new_out of them were appended after `kept` cached
+ * frames. The fields of `a` are set one by one: an initializer would clear
+ * the 8 KB of new_rev at every record. Always inlined: the
+ * tool-frame skip knows the two entry functions by name, a frame of its own
+ * for this function would not be skipped. */
+static inline __attribute__((always_inline)) int
+connect_core(struct conn_arg *a, int *want_resync, int *n_new_out,
+             int *truncated_out) {
+  a->i = *want_resync ? -1 : cached_depth - 1; /* -1: match nothing */
+  a->connected = 0;
+  a->popped = 0;
+  a->in_skip = 1;
+  a->n_new = 0;
+  a->cand = -1;
+  a->pending = 0;
+  _Unwind_Backtrace(conn_cb, a);
+
+  if (!a->connected && a->cand >= 0)
+    flush_pending(a); /* walk ended mid-confirmation: keep those frames */
+  if (!a->connected && a->i >= 0) {
+    /* walk ended (end of stack) without connecting: remaining cached
+     * frames are stale — forced resync */
+    a->popped += a->i + 1;
+    a->i = -1;
+    stats.forced_resyncs++;
+    *want_resync = 1;
+  }
+
+  int kept = a->i + 1;
+  int n_new = a->n_new;
+  *truncated_out = 0;
+  if (kept + n_new > CTX_MAX_FRAMES) { /* cap: drop root-most new frames */
+    n_new = CTX_MAX_FRAMES - kept;
+    *truncated_out = 1;
+  }
+  for (int k = 0; k < n_new; k++) /* append entered, reversed to root->leaf */
+    cached[kept + k] = a->new_rev[a->n_new - 1 - k];
+  cached_depth = kept + n_new;
+  *n_new_out = n_new;
+
+  stats.records++;
+  if (*want_resync)
+    stats.resyncs++;
+  stats.popped_total += a->popped;
+  stats.entered_total += n_new;
+  return kept;
+}
+
 void ctx_connect(ctx_delta_t *out) {
   rec_counter++;
   int prev_depth = cached_depth;
-  int want_resync = (resync_n == 1) || (rec_counter % resync_n == 0) ||
-                    cached_depth == 0;
-
-  struct conn_arg a = {.i = cached_depth - 1, .in_skip = 1, .cand = -1};
-  if (want_resync)
-    a.i = -1; /* match nothing: the whole live stack lands in new_rev */
-  _Unwind_Backtrace(conn_cb, &a);
-
-  if (!a.connected && a.cand >= 0)
-    flush_pending(&a); /* walk ended mid-confirmation: keep those frames */
-  if (!a.connected && a.i >= 0) {
-    /* walk ended (end of stack) without connecting: remaining cached
-     * frames are stale — forced resync */
-    a.popped += a.i + 1;
-    a.i = -1;
-    stats.forced_resyncs++;
-    want_resync = 1;
-  }
-
-  int kept = a.i + 1;
-  int truncated = 0;
-  int n_new = a.n_new;
-  if (kept + n_new > CTX_MAX_FRAMES) { /* cap: drop root-most new frames */
-    n_new = CTX_MAX_FRAMES - kept;
-    truncated = 1;
-  }
-  for (int k = 0; k < n_new; k++) /* append entered, reversed to root->leaf */
-    cached[kept + k] = a.new_rev[a.n_new - 1 - k];
-  cached_depth = kept + n_new;
+  int want_resync =
+      (resync_n == 1) || (rec_counter % resync_n == 0) || cached_depth == 0;
+  int n_new, truncated;
+  struct conn_arg a;
+  connect_core(&a, &want_resync, &n_new, &truncated);
 
   out->seq = seq++;
   out->resync = want_resync ? 1 : 0;
@@ -250,12 +278,116 @@ void ctx_connect(ctx_delta_t *out) {
   out->n_entered = (uint16_t)n_new;
   for (int k = 0; k < n_new; k++)
     out->entered[k] = a.new_rev[a.n_new - 1 - k].ip;
+}
 
-  stats.records++;
-  if (want_resync)
-    stats.resyncs++;
-  stats.popped_total += a.popped;
-  stats.entered_total += n_new;
+/* ---------------- the tree variant (2026-12-19) ----------------
+ *
+ * The same walk and the same cache; what the record carries is different.
+ * Each thread keeps a tree of the paths it has had. A node is one frame (its
+ * return address) below its parent's frame; the cache holds, next to each
+ * (cfa, ip), the node of that frame. A record carries the id of the node of
+ * its innermost frame, 4 bytes, and no record depends on another record.
+ * What a reader needs besides is the definition of each node (id, parent id,
+ * ip). A definition is written before the first record that uses the node,
+ * and again after ctx_defs_epoch_advance(), which stands for a manifest
+ * burst: the mark of a node is the epoch in which its definition was last
+ * written, as the mark of a code object in pysysmon_sampler.c. A node whose
+ * mark is the current epoch has all its ancestors marked, so the test of
+ * the steady state is one comparison.
+ *
+ * Ids are never used again: a thread takes them in blocks from one counter
+ * of the process, so a definition found anywhere in a trace holds for every
+ * record of that id, before or after it.
+ *
+ * There is no periodic full walk. The cache is rebuilt from a full walk at
+ * a thread's first record of each epoch (and when a walk does not connect),
+ * which bounds what a wrong match can leave behind.
+ */
+struct ctx_node {
+  uint64_t ip;
+  struct ctx_node *parent;
+  struct ctx_node *child;   /* first child */
+  struct ctx_node *sibling; /* next child of the parent */
+  uint32_t id;
+  uint32_t mark; /* epoch of the last definition written; 0 = never */
+};
+
+#define CTX_NODE_CHUNK 1024
+#define CTX_ID_BLOCK 256
+static _Atomic uint32_t id_next_global = 1; /* 0 is the root of every thread */
+static _Atomic uint32_t defs_epoch = 1;
+static __thread struct ctx_node *cached_node[CTX_MAX_FRAMES];
+static __thread struct ctx_node root_node;
+static __thread struct ctx_node *chunk;
+static __thread int chunk_used = CTX_NODE_CHUNK;
+static __thread uint32_t id_next, id_end;
+static __thread uint32_t epoch_seen;
+static __thread unsigned long n_nodes, n_lookups, n_lookup_steps;
+
+void ctx_defs_epoch_advance(void) { defs_epoch++; }
+unsigned long ctx_node_count(void) { return n_nodes; }
+double ctx_lookup_steps(void) {
+  return n_lookups ? (double)n_lookup_steps / n_lookups : 0.0;
+}
+
+static struct ctx_node *node_child(struct ctx_node *p, uint64_t ip) {
+  struct ctx_node *prev = NULL, *c;
+  n_lookups++;
+  for (c = p->child; c; prev = c, c = c->sibling) {
+    n_lookup_steps++;
+    if (c->ip == ip) {
+      if (prev) { /* move to the front: the next lookup is likely the same */
+        prev->sibling = c->sibling;
+        c->sibling = p->child;
+        p->child = c;
+      }
+      return c;
+    }
+  }
+  if (chunk_used == CTX_NODE_CHUNK) { /* never freed in the experiment */
+    chunk = malloc(CTX_NODE_CHUNK * sizeof *chunk);
+    chunk_used = 0;
+  }
+  if (id_next == id_end) {
+    id_next = atomic_fetch_add(&id_next_global, CTX_ID_BLOCK);
+    id_end = id_next + CTX_ID_BLOCK;
+  }
+  c = &chunk[chunk_used++];
+  c->ip = ip;
+  c->parent = p;
+  c->child = NULL;
+  c->sibling = p->child;
+  p->child = c;
+  c->id = id_next++;
+  c->mark = 0;
+  n_nodes++;
+  return c;
+}
+
+uint32_t ctx_connect_node(ctx_defs_t *defs) {
+  uint32_t epoch = atomic_load_explicit(&defs_epoch, memory_order_relaxed);
+  int want_resync = cached_depth == 0 || epoch_seen != epoch;
+  epoch_seen = epoch;
+  int n_new, truncated;
+  struct conn_arg a;
+  int kept = connect_core(&a, &want_resync, &n_new, &truncated);
+
+  struct ctx_node *n = kept ? cached_node[kept - 1] : &root_node;
+  for (int k = 0; k < n_new; k++) {
+    n = node_child(n, cached[kept + k].ip);
+    cached_node[kept + k] = n;
+  }
+  defs->n = 0;
+  defs->truncated = truncated;
+  uint32_t id = n->id;
+  for (; n != &root_node && n->mark != epoch; n = n->parent) {
+    defs->d[defs->n].id = n->id;
+    defs->d[defs->n].parent = n->parent->id;
+    defs->d[defs->n].ip = n->ip;
+    defs->n++;
+    n->mark = epoch;
+  }
+  return id;
 }
 
 int ctx_cached_depth(void) { return cached_depth; }

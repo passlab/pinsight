@@ -21,8 +21,8 @@ typedef struct {
   uint64_t ip;  /* return address — identifies the call site */
 } ctx_frame_t;
 
-/* What a trace record would carry (the LTTNG_UST_TP_FIELDS_BACKTRACE
- * replacement). entered[] is IPs only, root->leaf order. */
+/* What a trace record would carry in the delta variant. entered[] is IPs only,
+ * root->leaf order. */
 typedef struct {
   uint16_t seq;       /* per-thread record counter, truncated (gap detect) */
   uint8_t resync;     /* 1 = entered[] is the FULL stack; popped = all */
@@ -44,7 +44,7 @@ typedef struct {
 } ctx_stats_t;
 
 /* resync_period N: every Nth record carries the full stack (N=1 degenerates
- * to full-copy — the old PINSIGHT_BACKTRACE behavior). */
+ * to full-copy, what the removed PINSIGHT_BACKTRACE option did). */
 void ctx_thread_init(unsigned resync_period);
 
 /* The record-collection call: connect live stack with the cached one,
@@ -58,6 +58,25 @@ int ctx_full_walk(ctx_frame_t *buf, int max);
 /* Register a function whose frames the walk must skip (the stand-ins for
  * libpinsight's own frames). Call before first use; max 8. */
 void ctx_register_tool_fn(void *fn_addr);
+
+/* ---- the tree variant (see context_connect.c) ---- */
+typedef struct {
+  uint32_t id, parent; /* parent 0 = the root of the thread */
+  uint64_t ip;
+} ctx_def_t;
+typedef struct {
+  int n; /* definitions to write before the record */
+  int truncated;
+  ctx_def_t d[CTX_MAX_FRAMES];
+} ctx_defs_t;
+
+/* The record-collection call of the tree variant: returns the id of the
+ * node of the current path. */
+uint32_t ctx_connect_node(ctx_defs_t *defs);
+/* What a manifest burst does: every node is defined again at its next use. */
+void ctx_defs_epoch_advance(void);
+unsigned long ctx_node_count(void); /* nodes of the calling thread */
+double ctx_lookup_steps(void);      /* children looked at per lookup */
 
 int ctx_cached_depth(void);
 const ctx_frame_t *ctx_cached_stack(void);

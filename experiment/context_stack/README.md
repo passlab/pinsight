@@ -10,8 +10,8 @@ instead of a full 256 B backtrace; full paths are rebuilt offline by
 replay.
 
 Files:
-- `context_connect.{c,h}` — the core, written to be lifted into
-  `src/backtrace.c`: cached TLS stack, step-wise connect with early stop,
+- `context_connect.{c,h}` — the core, written to be lifted into the
+  library: cached TLS stack, step-wise connect with early stop,
   cut-by-truncation, tool-frame skip, delta + resync + stats.
 - `replay.h` — the offline reader logic: delta replay + `ctx_seq` gap
   detection (lost record → context *unknown*, never silently wrong, until
@@ -79,6 +79,68 @@ replay now begins as "unknown" and becomes valid at the first resync record
 truth). Found while step 3.3 of the hybrid review fixed the same error for
 the names of sampled Python functions; the rules that follow for the
 integration are in the plan, section 3.7.
+
+## Finding 4 (2026-12-19) — a node id per record in place of the delta
+
+The user's question when phase 4 began: can the tree be written by records
+of its own (as the manifest is), so that no thread has to write its full
+stack every N records? The experiment got a second variant to answer it,
+`ctx_connect_node()`: the same walk and the same cache, and next to each
+cached frame the node of that frame in a tree the thread keeps. A node is
+(parent, return address). The record carries the id of the node of its
+innermost frame, 4 bytes. The definition of a node (id, parent id, address)
+is written before the first record that uses it, and once more after each
+"epoch change", which stands for a manifest burst: this is the rule the
+Python sampler follows for the names of code objects. Ids are taken in
+blocks from one counter of the process and are never used again, so a
+definition found anywhere in a trace holds for every record of that id.
+There is no periodic full walk; the cache is rebuilt from a full walk at a
+thread's first record of each epoch.
+
+Checked (`test_correctness.c`, the same programs as for the delta):
+
+- C9: with the whole trace read in order, the path a reader builds from
+  the definitions is the truth at every record (deepen/regrow, recursion,
+  slot reuse, the random tree with and without epoch changes, two threads;
+  the two threads never define the same id).
+- C10: a trace that begins in the middle. From the first epoch change on
+  every record has its path at once. Of the 204 records before it, 135
+  have their path from definitions written later; the other 69 are
+  unknown (their nodes were not used again). None is wrong.
+- C11: 14 of 735 definitions lost at random: 33 of 384 records are
+  unknown, none is wrong. A lost record of another kind changes nothing
+  for any other record.
+
+Cost, ns per record, the minimum of 7 runs on one core. The machine was in
+use and every row is about twice the October table above, the backtrace
+rows too, so the rows are to be compared with each other:
+
+| ns/record | depth 8 | depth 32 | depth 128 |
+|---|--:|--:|--:|
+| glibc backtrace (full copy) | 3,122 | 9,118 | 32,428 |
+| delta, steady state, no periodic full stack | 2,114 | 2,016 | 2,023 |
+| delta, steady state, full stack every 256 records | 1,981 | 2,134 | 2,151 |
+| delta, steady state, full stack every 32 records | 2,131 | 2,250 | 3,010 |
+| delta, 2 frames change, every 32 | 2,464 | 2,520 | 3,237 |
+| delta, 8 frames change, every 32 | 3,601 | 3,753 | 4,398 |
+| tree, steady state | 2,105 | 2,051 | 2,037 |
+| tree, 2 frames change | 2,309 | 2,369 | 2,410 |
+| tree, 8 frames change | 3,412 | 3,549 | 3,548 |
+
+- The tree costs what the delta costs without its periodic full stack. The
+  lookup of a child node is not visible (1.28 children looked at per
+  lookup; the child found is moved to the front of its parent's list).
+- The periodic full stack is what costs: every 32 records it adds nothing
+  at depth 8, about 10 % at depth 32 and about 50 % at depth 128. Every
+  256 records it adds 5 % at depth 128.
+- The tree of the benchmark has 270 nodes of 40 bytes. A tree grows with
+  the number of different paths, and a path is a chain of call sites, not
+  of functions: the same random program called from a second place in
+  `main` made 694 new nodes next to the 750 it had. The integration needs
+  a limit on the number of nodes of a thread.
+
+Also changed: the walk's work area was cleared at every record (8 KB, an
+initializer); the fields are now set one by one.
 
 ## Validated properties
 

@@ -39,7 +39,20 @@ typedef struct { /* one logged record: delta + ground truth + region op */
   ctx_frame_t truth[CTX_MAX_FRAMES];
   int truth_depth;
   int region_op; /* 0 none, +id begin, -id end */
+  uint32_t node; /* tree variant: the id the record carries */
 } log_rec_t;
+
+/* tree variant: the definitions written, each before record `rec` */
+typedef struct {
+  ctx_def_t d;
+  int rec;
+} log_def_t;
+#define MAX_DEFS 200000
+#define MAX_IDS (1u << 20)
+static int tree_mode;   /* record_event uses ctx_connect_node */
+static int epoch_every; /* a "manifest burst" every so many records */
+static __thread log_def_t *dlog;
+static __thread int ndlog;
 
 static __thread log_rec_t *rlog;
 static __thread int nlog;
@@ -63,7 +76,18 @@ record_event(int region_op) { /* non-static: registered as tool frame */
     return;
   log_rec_t *r = &rlog[nlog];
   r->region_op = region_op;
-  ctx_connect(&r->delta); /* delta BEFORE the record's own region op */
+  if (tree_mode) {
+    ctx_defs_t defs;
+    if (epoch_every && nlog && nlog % epoch_every == 0)
+      ctx_defs_epoch_advance();
+    r->node = ctx_connect_node(&defs);
+    r->delta.resync = r->delta.popped = r->delta.n_entered = 0;
+    for (int k = 0; k < defs.n && ndlog < MAX_DEFS; k++) {
+      dlog[ndlog].d = defs.d[k];
+      dlog[ndlog++].rec = nlog;
+    }
+  } else
+    ctx_connect(&r->delta); /* delta BEFORE the record's own region op */
   r->truth_depth = ctx_full_walk(r->truth, CTX_MAX_FRAMES);
   /* C1: the cache must equal truth right now (catches connect errors at the
    * source, independent of the wire format) */
@@ -120,6 +144,158 @@ static void validate_log(const char *name) {
       }
   }
   printf("[ok] %s: %d records, replay == truth\n", name, nlog);
+}
+
+/* ---------------- the tree variant: what a reader does ---------------- */
+
+static unsigned rnd(void);
+
+typedef struct {
+  uint32_t parent;
+  uint64_t ip;
+  uint8_t known;
+} tdef_t;
+
+/* the path of a node from the definitions read so far, root->leaf;
+ * -1 if a definition of the chain is missing */
+static int tree_path(const tdef_t *tab, uint32_t id, uint64_t *out) {
+  uint64_t rev[CTX_MAX_FRAMES];
+  int n = 0;
+  while (id != 0) {
+    if (id >= MAX_IDS || !tab[id].known || n >= CTX_MAX_FRAMES)
+      return -1;
+    rev[n++] = tab[id].ip;
+    id = tab[id].parent;
+  }
+  for (int k = 0; k < n; k++)
+    out[k] = rev[n - 1 - k];
+  return n;
+}
+
+static int path_is_truth(const uint64_t *path, int depth, const log_rec_t *r) {
+  if (depth != r->truth_depth)
+    return 0;
+  for (int k = 0; k < depth; k++)
+    if (path[k] != r->truth[k].ip)
+      return 0;
+  return 1;
+}
+
+static void tab_add(tdef_t *tab, const ctx_def_t *d, const char *name) {
+  if (d->id >= MAX_IDS)
+    return;
+  /* an id is never used for another node */
+  CHECK(!tab[d->id].known ||
+            (tab[d->id].parent == d->parent && tab[d->id].ip == d->ip),
+        "%s: id %u defined twice with different values", name, d->id);
+  tab[d->id].parent = d->parent;
+  tab[d->id].ip = d->ip;
+  tab[d->id].known = 1;
+}
+
+/* C9: a reader that has the whole trace, in order: at every record the
+ * definitions written before it give the path, and it is the truth */
+static void tree_validate(const char *name) {
+  tdef_t *tab = calloc(MAX_IDS, sizeof *tab);
+  uint64_t path[CTX_MAX_FRAMES];
+  int di = 0;
+  for (int i = 0; i < nlog; i++) {
+    while (di < ndlog && dlog[di].rec <= i)
+      tab_add(tab, &dlog[di++].d, name);
+    int depth = tree_path(tab, rlog[i].node, path);
+    CHECK(depth >= 0, "%s: rec %d node %u has no definition", name, i,
+          rlog[i].node);
+    CHECK(depth < 0 || path_is_truth(path, depth, &rlog[i]),
+          "%s: rec %d path of node %u != truth", name, i, rlog[i].node);
+  }
+  free(tab);
+  printf("[ok] %s: %d records, %d definitions, %lu nodes, path(id) == truth\n",
+         name, nlog, ndlog, ctx_node_count());
+}
+
+/* C10: a trace that begins at record `start`. The reader has the
+ * definitions written from there on. From the first epoch change after
+ * `start` every record has its path at once; a record before it has its
+ * path if its nodes are defined later in the trace (an id is never used
+ * again, so a later definition holds), else the path is unknown. Never
+ * wrong. */
+static void tree_late_start_test(void) {
+  int starts = 0;
+  long before = 0, before_known = 0;
+  for (int start = 1; start + 1 < nlog; start += 131) {
+    tdef_t *tab = calloc(MAX_IDS, sizeof *tab);
+    uint64_t path[CTX_MAX_FRAMES];
+    int first_epoch = ((start + epoch_every - 1) / epoch_every) * epoch_every;
+    int di = 0;
+    while (di < ndlog && dlog[di].rec < start)
+      di++; /* not in the trace */
+    int d0 = di;
+    for (int i = start; i < nlog; i++) { /* in order */
+      while (di < ndlog && dlog[di].rec <= i)
+        tab_add(tab, &dlog[di++].d, "late start");
+      if (i < first_epoch)
+        continue;
+      int depth = tree_path(tab, rlog[i].node, path);
+      CHECK(depth >= 0 && path_is_truth(path, depth, &rlog[i]),
+            "tree start@%d: rec %d after the epoch change: path %s", start, i,
+            depth < 0 ? "unknown" : "wrong");
+    }
+    (void)d0;
+    for (int i = start; i < first_epoch && i < nlog; i++) { /* afterwards */
+      int depth = tree_path(tab, rlog[i].node, path);
+      before++;
+      if (depth >= 0) {
+        before_known++;
+        CHECK(path_is_truth(path, depth, &rlog[i]),
+              "tree start@%d: rec %d before the epoch change: path wrong",
+              start, i);
+      }
+    }
+    free(tab);
+    starts++;
+  }
+  printf("[ok] tree, late start: %d starts: every record from the first "
+         "epoch change on has its path; of the %ld records before it %ld "
+         "have it from later definitions, the rest are unknown, none wrong\n",
+         starts, before, before_known);
+}
+
+/* C11: definitions lost (one in `nth`, at random). A record whose chain misses
+ * one is unknown until the node is defined again in the next epoch; no record
+ * is wrong, and no record depends on another record. */
+static void tree_lost_defs_test(int nth) {
+  tdef_t *tab = calloc(MAX_IDS, sizeof *tab);
+  uint64_t path[CTX_MAX_FRAMES];
+  int di = 0, unknown = 0, lost = 0;
+  for (int i = 0; i < nlog; i++) {
+    while (di < ndlog && dlog[di].rec <= i) {
+      if (rnd() % nth == 0)
+        lost++;
+      else
+        tab_add(tab, &dlog[di].d, "lost defs");
+      di++;
+    }
+    int depth = tree_path(tab, rlog[i].node, path);
+    if (depth < 0)
+      unknown++;
+    else
+      CHECK(path_is_truth(path, depth, &rlog[i]),
+            "tree lost defs: rec %d path wrong", i);
+  }
+  /* with the whole trace read, a later definition fills in */
+  int unknown_end = 0;
+  for (int i = 0; i < nlog; i++) {
+    int depth = tree_path(tab, rlog[i].node, path);
+    if (depth < 0)
+      unknown_end++;
+    else
+      CHECK(path_is_truth(path, depth, &rlog[i]),
+            "tree lost defs: rec %d path wrong (second pass)", i);
+  }
+  free(tab);
+  printf("[ok] tree, %d of %d definitions lost: %d of %d records unknown "
+         "when read in order, %d with the whole trace read, none wrong\n",
+         lost, ndlog, unknown, nlog, unknown_end);
 }
 
 /* ---------------- scenarios ---------------- */
@@ -303,8 +479,32 @@ static void *thread_body(void *arg) {
   n_expected_regions = 0;
   ctx_thread_init(64);
   rstate = 999u + (unsigned)(uintptr_t)arg;
+  if (tree_mode) {
+    dlog = calloc(MAX_DEFS, sizeof(log_def_t));
+    ndlog = 0;
+  }
   tree(0, 2000);
-  validate_log((uintptr_t)arg == 1 ? "thread-1 tree" : "thread-2 tree");
+  if (tree_mode) {
+    tree_validate((uintptr_t)arg == 1 ? "tree variant, thread-1 tree"
+                                      : "tree variant, thread-2 tree");
+    /* ids are of the process: the two threads never define the same one */
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static uint8_t *owner;
+    pthread_mutex_lock(&mu);
+    if (!owner)
+      owner = calloc(MAX_IDS, 1);
+    for (int k = 0; k < ndlog; k++) {
+      uint32_t id = dlog[k].d.id;
+      if (id >= MAX_IDS)
+        continue;
+      CHECK(owner[id] == 0 || owner[id] == (uint8_t)(uintptr_t)arg,
+            "id %u defined by both threads", id);
+      owner[id] = (uint8_t)(uintptr_t)arg;
+    }
+    pthread_mutex_unlock(&mu);
+    free(dlog);
+  } else
+    validate_log((uintptr_t)arg == 1 ? "thread-1 tree" : "thread-2 tree");
   free(rlog);
   return NULL;
 }
@@ -313,6 +513,7 @@ int main(void) {
   ctx_register_tool_fn((void *)record_event);
   ctx_register_tool_fn((void *)ctx_connect);
   ctx_register_tool_fn((void *)ctx_full_walk);
+  ctx_register_tool_fn((void *)ctx_connect_node);
 
   rlog = calloc(MAX_RECORDS, sizeof(log_rec_t));
 
@@ -371,6 +572,59 @@ int main(void) {
 
   /* C8 */
   pthread_t t1, t2;
+  pthread_create(&t1, NULL, thread_body, (void *)1);
+  pthread_create(&t2, NULL, thread_body, (void *)2);
+  pthread_join(t1, NULL);
+  pthread_join(t2, NULL);
+
+  /* ---- the tree variant: the same programs, a node id per record ----
+   * Each program is a trace of its own and the tree of the thread lives on
+   * from one to the next, so each begins with an epoch change, as a trace
+   * begins with a manifest burst. */
+  tree_mode = 1;
+  dlog = calloc(MAX_DEFS, sizeof(log_def_t));
+
+  nlog = ndlog = 0;
+  ctx_thread_init(0);
+  ctx_defs_epoch_advance();
+  for (int i = 0; i < 50; i++)
+    mid(10 + (i % 5));
+  tree_validate("tree variant, deepen/regrow");
+
+  nlog = ndlog = 0;
+  ctx_thread_init(0);
+  ctx_defs_epoch_advance();
+  for (int i = 0; i < 30; i++)
+    recur(12);
+  tree_validate("tree variant, recursion");
+
+  nlog = ndlog = 0;
+  ctx_thread_init(0);
+  ctx_defs_epoch_advance();
+  twin_caller();
+  tree_validate("tree variant, slot reuse");
+
+  nlog = ndlog = 0;
+  n_expected_regions = 0;
+  ctx_thread_init(0);
+  ctx_defs_epoch_advance();
+  rstate = 42;
+  tree(0, 4000);
+  tree_validate("tree variant, random tree, no epoch change");
+
+  nlog = ndlog = 0;
+  n_expected_regions = 0;
+  epoch_every = 100;
+  ctx_thread_init(0);
+  ctx_defs_epoch_advance();
+  rstate = 42;
+  tree(0, 4000);
+  tree_validate("tree variant, random tree, epoch change every 100 records");
+  tree_late_start_test();
+  rstate = 7;
+  tree_lost_defs_test(50);
+  epoch_every = 0;
+
   pthread_create(&t1, NULL, thread_body, (void *)1);
   pthread_create(&t2, NULL, thread_body, (void *)2);
   pthread_join(t1, NULL);
