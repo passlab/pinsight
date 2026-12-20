@@ -421,6 +421,7 @@ guide; see [`doc/README.md`](doc/README.md) for the index.
 | Document | Description |
 |----------|-------------|
 | [`doc/user/trace_config_format.md`](doc/user/trace_config_format.md) | Config file format specification |
+| [`doc/user/python_sampling_and_selective_tracing.md`](doc/user/python_sampling_and_selective_tracing.md) | Python at low cost: stack sampling, tracing only the functions you name, and both together |
 | [`doc/user/manifest.md`](doc/user/manifest.md) | Trace manifest: self-describing traces + run sidecar (`pinsight-manifest.sh`) |
 | [`doc/user/trace_records.md`](doc/user/trace_records.md) | Fields of every record, thread identity (`tid`), the thread record and the thread table |
 | [`doc/user/scheduler_launching.md`](doc/user/scheduler_launching.md) | Running under Flux/Slurm: per-node sessions, multi-node recipes, GPU binding |

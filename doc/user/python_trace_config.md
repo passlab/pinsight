@@ -7,6 +7,9 @@ This document covers how to configure PInsight's Python tracing domain
 environment variables.
 
 For the general config file format, see [trace_config_format.md](trace_config_format.md).
+For a guide to looking at a Python program at low cost (sampling, tracing
+only the functions you name, and both together, with an example), see
+[python_sampling_and_selective_tracing.md](python_sampling_and_selective_tracing.md).
 For Python tracing implementation details, see [python_tracing_implementation.md](python_tracing_implementation.md).
 
 ---

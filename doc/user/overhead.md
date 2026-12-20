@@ -217,6 +217,16 @@ How far to trust a number:
   one slow run among the five; the frequency governor made no visible
   difference to either (the same build under `powersave` and under
   `performance`).
+- **The same instructions can take a different time.** On an Intel
+  processor that lowers its clock when wide vector instructions are used
+  (the Xeon W-2133 of these measurements is one), a program can run 7 to 8 %
+  slower with the same instructions and the same cycles. It was seen in one
+  Python example with functions switched off, in every run, and went away
+  when one unused function was added to the script; the cause was not
+  found. Before a time difference below 10 % on such a machine is taken as
+  PInsight's, compare the instruction counts, and look at the share of
+  cycles at the lower clock:
+  `perf stat -e core_power.lvl0_turbo_license,core_power.lvl1_turbo_license`.
 - **`cuda.launch` is the exception.** The time of a launch without PInsight
   was between 4.5 and 7.6 microseconds from one run of the script to the
   next, which is more than what PInsight adds in any case but the last. Take

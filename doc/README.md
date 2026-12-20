@@ -12,6 +12,7 @@ User documentation lives in [`user/`](user/):
 - [pinsight_feature_summary.md](user/pinsight_feature_summary.md) — feature overview
 - [pinsight_region_begin.md](user/pinsight_region_begin.md) — user region API
 - [python_trace_config.md](user/python_trace_config.md) — Python tracing configuration
+- [python_sampling_and_selective_tracing.md](user/python_sampling_and_selective_tracing.md) — Python at low cost: stack sampling, tracing only the functions you name, and both together
 - Trace analysis and TraceCompass integration: see [`../analysis/`](../analysis/)
   (its README is the analysis user guide)
 
