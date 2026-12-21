@@ -59,7 +59,7 @@ Specifies how the new configuration interacts with the existing configuration. T
 
 #### 2. Target
 Specifies what is being configured. There are seven types of targets:
-- **`Tracing.default`**, **`Sampling.default`**: the defaults for all domains, `trace_mode` and the sampling keys. Not sections of a domain; see "Defaults for All Domains" below.
+- **`Tracing.default`**, **`Sampling.default`**: the defaults for all domains, `trace_mode`, `calling_context` and the sampling keys. Not sections of a domain; see "Defaults for All Domains" below.
 - **`Domain.tracing`**: Domain-wide settings and defaults — trace mode (`trace_mode`), punit scope (`Domain.PunitKind = (Range)`), per-event on/off, plus node-policy keys such as `device_activity` (HIP/CUDA). E.g., `OpenMP.tracing`, `HIP.tracing`.
 - **`Domain.PunitKind(PunitSet)`**: Configuration for a subset of parallel units (e.g., `OpenMP.team(0-3, 7, 12-20)`, `MPI.rank(0-4)`).
 - **`Lexgion.default`**: Default configuration for all code regions across all domains. Holds rate keys and the window action only; event switches are not accepted here (write them in `Domain.tracing` or `Lexgion(Domain).default`).
@@ -140,6 +140,7 @@ Additional punit constraints from other domains, separated by commas. **Only app
 
 #### Domain Tracing Configuration (`Domain.tracing`)
 - **Trace Mode**: `trace_mode = OFF|STANDBY|MONITORING|TRACING` — the domain-wide operating mode. Domain-wide only: not valid in `Domain.PunitKind(Set)` sections (a punit subset cannot have its own mode).
+- **Calling Context**: `calling_context = on|off` — whether the records of the domain's regions carry their calling context. See "Calling Context" below for the levels at which the key can be written.
   - **OFF is final.** A domain that is `OFF` when PInsight has read its configuration at start (the file, then the `PINSIGHT_TRACE_<DOMAIN>` variables), or that a reload or a window end action switches to `OFF` later, stays `OFF` for the rest of the run, in every domain. A later request for another mode is ignored, with the message `the <Domain> domain is OFF for the rest of the run`. `OFF` means PInsight takes its hooks out of the domain's runtime as far as that runtime allows, and a hook that is out cannot be put back in every runtime. To switch a domain on later, start it in `STANDBY`.
   - **A switch takes effect at the next call.** For MPI and CUDA: the mode is read when a call begins, and the end of the call follows what its begin did. A call that is open while the mode is switched keeps the mode it began with, so its begin record has its end record. One exception in CUDA: a switch to `STANDBY` or `OFF` turns the CUDA callbacks off at once, so a call that is open at that instant (a thread blocked in `cudaDeviceSynchronize`, for example) has a begin record and no end record.
   - **In OpenMP a switch takes effect at the next parallel region.** The mode is read when a thread begins a parallel region and is not inside a region tree that is being traced. The region takes that mode for itself and for everything inside it (its implicit tasks on every thread of the team, its worksharing and masked constructs, its barriers, the regions nested in it), to its end:
@@ -187,7 +188,7 @@ Two sections hold the values every domain starts from. Like
 
 | Section | Keys |
 |---|---|
-| `[Tracing.default]` | `trace_mode` |
+| `[Tracing.default]` | `trace_mode`, `calling_context` (see "Calling Context" below: this key has more levels than the three of the rule here) |
 | `[Sampling.default]` | `interval_us`, `sampler_thread`, `max_depth`, `output`, `overhead_budget`, `process_fraction` |
 
 **The rule.** The value of one of these keys in a domain is, in this order:
@@ -223,7 +224,7 @@ The rule is per key: `[Python.sampling] interval_us = 0` leaves Python's
   `[Tracing.default]`, and the domain's own value wins either way. (Lexgion
   sections are different: they copy their starting values when they are
   read.)
-- **Only `trace_mode` is valid in `[Tracing.default]`.** An event switch, a
+- **Only `trace_mode` and `calling_context` are valid in `[Tracing.default]`.** An event switch, a
   punit range or a domain setting (`device_activity`,
   `trace_during_import`) belongs to one domain. The parser reports it as an
   error, ignores the key and reads the rest of the section.
@@ -368,6 +369,67 @@ is a service like energy — plain section, two keys:
   - `anchor` — **reserved, not yet implemented** (the parser rejects it and falls back to `first`).
 - **Event Control**: `Domain.EventName = on|off`, or the bare `EventName = on|off`. Not accepted in `Lexgion.default` (ignored with a warning). The bare form uses the section's own domain when it has one (`Lexgion(Domain).default`, `Lexgion(Domain:name)`); in other Lexgion sections the event name must be unique across domains, otherwise use the `Domain.` form. A switch changes only that event; the others keep the inherited value.
 - **Unrecognized keys** in a domain tracing section (`[Domain.tracing]`, `[Domain.PunitKind(Set)]`) or a Lexgion section are reported with a warning and ignored.
+
+#### Calling Context (`calling_context`)
+
+`calling_context = on | off` says whether the records of a region carry
+their calling context: the chain of calls that led to the region, as the id
+of a node of a call tree that PInsight writes into the trace
+([trace_records.md](trace_records.md), section 5). It is off unless a
+section turns it on. So far the OpenMP records have it; MPI, CUDA and HIP
+follow.
+
+The key can be written at five levels. The value of a region is the first
+that is written, from the most specific to the least:
+
+| | Section | It holds for |
+|---|---|---|
+| 1 | `[Lexgion(address)]`, `[Lexgion(Domain:name)]` | that region |
+| 2 | `[Lexgion(Domain).default]` | the regions of the domain without a value of their own |
+| 3 | `[Lexgion.default]` | the regions of every domain |
+| 4 | `[Domain.tracing]` | the domain |
+| 5 | `[Tracing.default]` | the program |
+
+The more specific section wins in both directions. This differs from an
+event switch, where the domain's switch is the master.
+
+| To get | Write |
+|---|---|
+| Calling context for everything | `[Tracing.default] calling_context = on` |
+| For OpenMP only | `[OpenMP.tracing] calling_context = on` |
+| For one region, nothing else | `[Lexgion(0x401C52)] calling_context = on` |
+| For OpenMP, but not one hot region | `[OpenMP.tracing] calling_context = on` and `[Lexgion(0x401C52)] calling_context = off` |
+
+```ini
+[OpenMP.tracing]
+    trace_mode = TRACING
+    calling_context = on
+
+[Lexgion(0x401C52)]
+    calling_context = off
+```
+
+- **The session must record the provider `pinsight_cct_lttng_ust`**
+  (`scripts/trace.sh` enables it). Without it the records carry 0 and no
+  stack is walked.
+- **The order in the file does not matter.** The value of every region is
+  worked out when the whole file has been read.
+- **Reload.** A reload takes effect at the next region that begins. In
+  `[Tracing.default]`, `[Domain.tracing]` and `[Lexgion.default]` the key
+  stays as it was written until it is written again or the section is
+  reset (`[RESET ...]`), as every key of those sections. In the section of
+  a region and in `[Lexgion(Domain).default]` it is what the file that was
+  read last says: a section that no longer has the key takes the value of
+  the next level.
+- **Not valid** in a `[Domain.PunitKind(Set)]` section and in the sampling
+  sections.
+- **Cost.** With the key off a record costs what it cost before the field
+  existed (the field took the place of `omp_team_num`). With it on, the stack is walked
+  where a construct begins, which costs about as much as writing six
+  records: see [overhead.md](overhead.md). A region that is not traced
+  (rate control, the mode) pays nothing.
+- **A library built without `PINSIGHT_CALLING_CONTEXT`** has no such field
+  in its records; `calling_context = on` is reported with a warning.
 
 ---
 

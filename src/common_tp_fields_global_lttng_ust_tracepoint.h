@@ -52,6 +52,20 @@ extern int mpirank; /* -1 until it is known (pmpi_mpi.c) */
 #define COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM \
             COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM_OF(pinsight_thread)
 
+/* The calling context of a record: the id of a node of the tree that the
+ * cct_node records describe (calling_context.h); 0 where the configuration
+ * has calling_context off for the record's region, where no session records
+ * cct_node, and for a record that has none. One field, the same in every
+ * domain, in a build with PINSIGHT_CALLING_CONTEXT; `cc` is the expression
+ * that gives the id (an argument of the event, or a field of the thread's
+ * object). */
+#ifdef PINSIGHT_CALLING_CONTEXT
+#define COMMON_LTTNG_UST_TP_FIELDS_CALLING_CONTEXT(cc) \
+            lttng_ust_field_integer(unsigned int, calling_context, cc)
+#else
+#define COMMON_LTTNG_UST_TP_FIELDS_CALLING_CONTEXT(cc)
+#endif
+
 /* Host name and pid: for the records written once per process or per node
  * (manifest, enter/exit, energy), not for the records of events. */
 #define COMMON_LTTNG_UST_TP_FIELDS_GLOBAL \

@@ -23,23 +23,24 @@ struct pinsight_openmp_thread;
 #endif
 
 /** Macros used to simplify the definition of LTTNG_UST_TRACEPOINT_EVENT */
-/* Every OpenMP event takes the calling thread's object `t` and its OpenMP
- * state `s` as its first two arguments, and the fields that are in every
- * record read from them. An argument is a register, where a thread-local
- * variable read in a field expression is a call to __tls_get_addr (5 per
- * record before). */
+/* Every OpenMP event takes the calling thread's object `t`, its OpenMP
+ * state `s` and the record's calling context `cc` as its first three
+ * arguments, and the fields that are in every record read from them. An
+ * argument is a register, where a thread-local variable read in a field
+ * expression is a call to __tls_get_addr (5 per record before). */
 #define COMMON_LTTNG_UST_TP_ARGS_OMPT \
     const pinsight_thread_t *, t, \
-    const struct pinsight_openmp_thread *, s
+    const struct pinsight_openmp_thread *, s, \
+    unsigned int, cc
 #define COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD \
     lttng_ust_field_integer(int, tid, t->tid) \
-    lttng_ust_field_integer(int, omp_team_num, s->pub.team_num) \
     lttng_ust_field_integer(int, omp_thread_num, s->pub.thread_num) \
     lttng_ust_field_integer_hex(unsigned long int, parallel_codeptr, (unsigned long int)(s->cur.parallel_codeptr)) \
     lttng_ust_field_integer(unsigned int, parallel_record_id, s->cur.parallel_record_id)
 #define COMMON_LTTNG_UST_TP_FIELDS_OMPT \
     COMMON_LTTNG_UST_TP_FIELDS_PROCESS \
-    COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD
+    COMMON_LTTNG_UST_TP_FIELDS_OMPT_THREAD \
+    COMMON_LTTNG_UST_TP_FIELDS_CALLING_CONTEXT(cc)
 // For future tasking extension of OpenMP
 //    lttng_ust_field_integer_hex(long int, task_codeptr, s->cur.task_codeptr) \
 //    lttng_ust_field_integer(unsigned int, task_record_id, s->cur.task_record_id)

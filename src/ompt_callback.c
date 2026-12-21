@@ -12,6 +12,9 @@
 #include <libunwind.h>
 #endif
 #include "pinsight.h"
+#ifdef PINSIGHT_CALLING_CONTEXT
+#include "calling_context.h"
+#endif
 
 // --------------------------------------------------------
 // Environment config variable names and default values.
@@ -70,6 +73,9 @@ typedef struct pinsight_openmp_level {
   int thread_num;              /* the thread's number in the region's team */
   int nested;                  /* the region was begun inside another parallel
                                 * region (not the thread's initial region) */
+  unsigned int sync_cc;        /* calling context of the barrier the thread is
+                                * in (not the join barrier), taken at the
+                                * barrier's first record; 0: not taken */
 } pinsight_openmp_level_t;
 
 typedef struct pinsight_openmp_thread {
@@ -102,6 +108,7 @@ typedef struct pinsight_openmp_thread {
     const void *codeptr;      /* where the construct began */
     lexgion_record_t *region; /* record of the parallel region it binds to */
     int type;                 /* pinsight_openmp_region_t */
+    unsigned int cc;          /* calling context of its begin record */
   } construct_begin_stack[CONSTRUCT_BEGIN_STACK_DEPTH];
 
   /* ---- the thread itself ---- */
@@ -192,7 +199,7 @@ static inline int pinsight_openmp_work_region(ompt_work_t wstype) {
 
 /* What a thread that OpenMP has not used reports as its OpenMP numbers in the
  * records of other domains (pinsight_openmp_public() in pinsight.h). */
-const pinsight_openmp_public_t pinsight_openmp_public_none = {-1, -1};
+const pinsight_openmp_public_t pinsight_openmp_public_none = {-1};
 
 /* Used by a thread whose state could not be allocated, so that running out of
  * memory in PInsight does not by itself crash the application. */
@@ -355,24 +362,28 @@ static inline unsigned int work_or_task_trace_bit(pinsight_openmp_thread_t *s,
  * TRACING.
  * Deeper nesting than the stack holds is counted but not stored, and its ends
  * report NULL as the begin address. */
-static inline void construct_begin_push(pinsight_openmp_thread_t *s, int type,
-                                        lexgion_record_t *region,
-                                        const void *codeptr) {
+static inline struct pinsight_openmp_construct_begin *
+construct_begin_push(pinsight_openmp_thread_t *s, int type,
+                     lexgion_record_t *region, const void *codeptr) {
+  struct pinsight_openmp_construct_begin *e = NULL;
   if (s->construct_begin_depth < CONSTRUCT_BEGIN_STACK_DEPTH) {
-    struct pinsight_openmp_construct_begin *e =
-        &s->construct_begin_stack[s->construct_begin_depth];
+    e = &s->construct_begin_stack[s->construct_begin_depth];
     e->codeptr = codeptr;
     e->region = region;
     e->type = type;
+    e->cc = 0;
   }
   s->construct_begin_depth++;
+  return e; /* NULL: counted, not stored */
 }
-/* Returns 0 if the begin of the construct was not followed. Otherwise 1, and
- * *codeptr is where the construct began (NULL if that was not stored). */
+/* Returns 0 if the begin of the construct was not followed. Otherwise 1,
+ * *codeptr is where the construct began (NULL if that was not stored) and
+ * *cc the calling context of its begin record (0 if not stored). */
 static inline int construct_begin_pop(pinsight_openmp_thread_t *s, int type,
                                       lexgion_record_t *region,
-                                      const void **codeptr) {
+                                      const void **codeptr, unsigned int *cc) {
   *codeptr = NULL;
+  *cc = 0;
   if (s->construct_begin_depth > CONSTRUCT_BEGIN_STACK_DEPTH) {
     s->construct_begin_depth--; /* a begin that was counted, not stored */
     return 1;
@@ -382,6 +393,7 @@ static inline int construct_begin_pop(pinsight_openmp_thread_t *s, int type,
     if (e->type == type && e->region == region) {
       s->construct_begin_depth = i;
       *codeptr = e->codeptr;
+      *cc = e->cc;
       return 1;
     }
   }
@@ -522,6 +534,68 @@ enum {
 static int openmp_callbacks = OPENMP_CALLBACKS_NONE;
 static void pinsight_openmp_register(int level);
 
+/* THE CALLING CONTEXT OF AN OPENMP RECORD (the field calling_context)
+ * (pinsight-eval/docs/design/s2_cct_impl_plan.md, section 3.11)
+ *
+ * The stack is walked where a construct begins, on the thread that begins
+ * it, and only if the configuration has calling_context on for the region
+ * (lexgion_trace_config_t.calling_context_on) and the record is written. The
+ * later records of the construct carry the same node, without a walk:
+ *   parallel_begin     the walk: where the program is when it begins the
+ *                      region. Kept in the region's record.
+ *   parallel_end       the region's node.
+ *   implicit_task_begin, implicit_task_end, and the four records of the join
+ *   barrier, on every thread of the team: the region's node. A worker's own
+ *                      stack at these records is the runtime's, from the
+ *                      start of the thread, and says nothing about the
+ *                      program; the node of the region does, and it is one
+ *                      load (a node's id holds in every thread's records).
+ *   work_begin, masked_begin   the walk, on each thread: the path to the
+ *                      construct, through the region's outlined function and
+ *                      what it called. On a worker the path starts at the
+ *                      start of the thread, not at main: the part above the
+ *                      region is the region's node (parallel_record_id of
+ *                      the record leads to it).
+ *   work_end, masked_end       the node of the construct's begin record.
+ *   a barrier that is not the join barrier (four records): the walk at the
+ *                      first of them that is written, the same node for the
+ *                      others.
+ *   thread_begin, thread_end, and the records of a thread's initial region:
+ *                      0, there is no construct of the program.
+ * A later record carries 0 if the first one was not written (a session that
+ * began in between).
+ *
+ * The innermost frames of a walk are the runtime's (the call of the callback
+ * comes out of libomp); they are left out, so a path ends at the program's
+ * call into the runtime. The runtime's range is that of the library that
+ * called ompt_initialize(). */
+#ifdef PINSIGHT_CALLING_CONTEXT
+static uintptr_t openmp_runtime_start, openmp_runtime_end;
+static inline unsigned int openmp_calling_context(pinsight_thread_t *t,
+                                                  const lexgion_t *lgp) {
+  const lexgion_trace_config_t *tc = lgp->trace_config;
+  if (tc == NULL || !((tc->calling_context_on >> OpenMP_domain_index) & 1))
+    return 0;
+  return pinsight_calling_context(t, openmp_runtime_start, openmp_runtime_end);
+}
+/* of a record that begins a construct: nothing is done unless a session
+ * records the event */
+#define OPENMP_CC(event, t, lgp)                                               \
+  (lttng_ust_tracepoint_enabled(ompt_pinsight_lttng_ust, event)                \
+       ? openmp_calling_context(t, lgp)                                        \
+       : 0u)
+/* of a record of a barrier that is not the join barrier */
+#define OPENMP_SYNC_CC(event, t, s, lgp)                                       \
+  (lttng_ust_tracepoint_enabled(ompt_pinsight_lttng_ust, event)                \
+       ? ((s)->cur.sync_cc != 0                                                \
+              ? (s)->cur.sync_cc                                               \
+              : ((s)->cur.sync_cc = openmp_calling_context(t, lgp)))           \
+       : 0u)
+#else
+#define OPENMP_CC(event, t, lgp) 0u
+#define OPENMP_SYNC_CC(event, t, s, lgp) 0u
+#endif
+
 #define INITIAL_PARALLEL_CODEPTR 0x000000000000
 #define UNKNOWN_END_CODEPTR 0x100000000000
 #define NULL_DEFAULT_CODEPTR 0x200000000000
@@ -624,6 +698,7 @@ static inline int openmp_level_enter(pinsight_openmp_thread_t *s,
   s->cur.task_record_id = (unsigned int)-1;
   s->cur.thread_num = 0;
   s->cur.nested = 0;
+  s->cur.sync_cc = 0;
   s->pub.thread_num = 0;
   return 1;
 }
@@ -650,7 +725,7 @@ static void pinsight_openmp_open_initial(pinsight_thread_t *t,
    * own, see the work callback). */
   if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index)) {
     s->initial_traced = 1; /* thread_end writes the parallel_end record */
-    lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_begin, t, s, 1,
+    lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_begin, t, s, 0, 1,
                          ompt_parallel_team || ompt_parallel_invoker_runtime,
                          NULL);
   }
@@ -715,7 +790,7 @@ void on_ompt_callback_thread_begin(ompt_thread_t thread_type,
    * follows what was written here. */
   if (PINSIGHT_SHOULD_TRACE(OpenMP_domain_index)) {
     s->thread_begin_traced = 1;
-    lttng_ust_tracepoint(ompt_pinsight_lttng_ust, thread_begin, t, s,
+    lttng_ust_tracepoint(ompt_pinsight_lttng_ust, thread_begin, t, s, 0,
                          (short)thread_type);
   }
 
@@ -756,13 +831,13 @@ void on_ompt_callback_thread_end(ompt_data_t *thread_data) {
     /* the end records follow the begin records, not the mode of now */
     if (s->initial_traced) {
       s->initial_traced = 0;
-      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_end, t, s,
+      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_end, t, s, 0,
                            ompt_parallel_team || ompt_parallel_invoker_runtime);
     }
   }
   if (s->thread_begin_traced) {
     s->thread_begin_traced = 0;
-    lttng_ust_tracepoint(ompt_pinsight_lttng_ust, thread_end, t, s, 0);
+    lttng_ust_tracepoint(ompt_pinsight_lttng_ust, thread_end, t, s, 0, 0);
   }
 
 #ifdef PRINT_LEXGION_SUMMARY
@@ -897,6 +972,7 @@ static __attribute__((noinline)) void pinsight_openmp_parallel_begin(
   }
   s->cur.nested = nested;
   lexgion_t *lgp = record->lgp;
+  record->calling_context = 0; /* a push does not clear it */
   parallel_data->ptr = record;
 
   if (bits) { /* TRACING; MONITORING only counts the region */
@@ -924,8 +1000,13 @@ static __attribute__((noinline)) void pinsight_openmp_parallel_begin(
       void *enter_frame_ptr = (parent_task_frame == NULL)
                                   ? NULL
                                   : parent_task_frame->enter_frame.ptr;
+      /* the region's node: for this record, and through the record of the
+       * region for the region's end, its implicit tasks and its join
+       * barrier */
+      record->calling_context = OPENMP_CC(parallel_begin, t, lgp);
       lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_begin, t, s,
-                           requested_team_size, flag, enter_frame_ptr);
+                           record->calling_context, requested_team_size, flag,
+                           enter_frame_ptr);
     } else {
       record->trace_bit = OPENMP_BIT_TRACING;
     }
@@ -1003,7 +1084,8 @@ pinsight_openmp_parallel_end(lexgion_record_t *prec, int flag,
     lgp->end_codeptr_ra = codeptr_ra;
   if (traced) {
 
-    lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_end, t, s, flag);
+    lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_end, t, s,
+                         prec->calling_context, flag);
     /* Only an instance that was counted at its begin (see
      * parallel_is_rate_limited) can end a tracing window. */
     if (rate_limited) {
@@ -1098,11 +1180,14 @@ static __attribute__((noinline)) void pinsight_openmp_implicit_task_begin(
   /* Take the region instance's bits over to this thread's own record;
    * the master's parallel record is valid here (the region is open). */
   task_record->trace_bit = parallel_record->trace_bit;
+  /* and the region's node: the task's records and the join barrier's carry
+   * it (the initial region's is 0) */
+  task_record->calling_context = parallel_record->calling_context;
   if (lgp != NULL && (task_record->trace_bit & OPENMP_BIT_TRACED) &&
       lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                   ompt_callback_implicit_task)) {
     lttng_ust_tracepoint(ompt_pinsight_lttng_ust, implicit_task_begin, t, s,
-                         team_size);
+                         task_record->calling_context, team_size);
   }
 }
 
@@ -1132,7 +1217,7 @@ pinsight_openmp_implicit_task_end(lexgion_record_t *task_record,
       lexgion_check_event_enabled(parallel_lgp, OpenMP_domain_index,
                                   ompt_callback_implicit_task)) {
     lttng_ust_tracepoint(ompt_pinsight_lttng_ust, implicit_task_end, t, s,
-                         team_size);
+                         task_record->calling_context, team_size);
     /* No lexgion_post_trace_update here: implicit_task is associated
      * with the enclosing parallel region.  Rate-limiting for the
      * parallel region is enforced by the master thread at parallel_end.
@@ -1232,8 +1317,8 @@ pinsight_openmp_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
     if (!(task_record->trace_bit & OPENMP_BIT_TRACING) &&
         !PINSIGHT_SHOULD_TRACE(OpenMP_domain_index))
       return;
-    construct_begin_push(s, pinsight_openmp_work_region(wstype),
-                         parallel_record, codeptr_ra);
+    struct pinsight_openmp_construct_begin *open = construct_begin_push(
+        s, pinsight_openmp_work_region(wstype), parallel_record, codeptr_ra);
     /* unless it has its own lexgion */
     traced = task_record->trace_bit & OPENMP_BIT_TRACED;
     /* A work lexgion of its own only for a construct that has an
@@ -1272,7 +1357,10 @@ pinsight_openmp_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
 
     if (traced && lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                               ompt_callback_work)) {
-      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, work_begin, t, s,
+      unsigned int cc = OPENMP_CC(work_begin, t, lgp);
+      if (open != NULL)
+        open->cc = cc; /* for the construct's end record */
+      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, work_begin, t, s, cc,
                            (short)wstype, codeptr_ra, (void *)0x000000,
                            record->record_id, count);
     }
@@ -1296,9 +1384,10 @@ pinsight_openmp_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
     break;
   case ompt_scope_end:;
     unsigned int record_id;
+    unsigned int begin_cc;
     /* the mode is not read: the end follows the construct's begin */
     if (!construct_begin_pop(s, pinsight_openmp_work_region(wstype),
-                             parallel_record, &begin_codeptr))
+                             parallel_record, &begin_codeptr, &begin_cc))
       return;
     /* Check if a work lexgion was created at begin (address-specific config)
      * before popping.  Only rate-limit if work has its own lexgion. */
@@ -1328,7 +1417,7 @@ pinsight_openmp_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
     }
     if (traced && lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                               ompt_callback_work)) {
-      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, work_end, t, s,
+      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, work_end, t, s, begin_cc,
                            (short)wstype, begin_codeptr, codeptr_ra, record_id,
                            count);
       /* Rate-limit only if work region has its own lexgion, meaning user
@@ -1375,7 +1464,8 @@ pinsight_openmp_masked(ompt_scope_endpoint_t endpoint,
     if (!(task_record->trace_bit & OPENMP_BIT_TRACING) &&
         !PINSIGHT_SHOULD_TRACE(OpenMP_domain_index))
       return;
-    construct_begin_push(s, OPENMP_REGION_MASKED, parallel_record, codeptr_ra);
+    struct pinsight_openmp_construct_begin *open = construct_begin_push(
+        s, OPENMP_REGION_MASKED, parallel_record, codeptr_ra);
     /* unless it has its own lexgion */
     traced = task_record->trace_bit & OPENMP_BIT_TRACED;
     /* Option C: Only create a masked lexgion if address-specific config
@@ -1400,15 +1490,19 @@ pinsight_openmp_masked(ompt_scope_endpoint_t endpoint,
     }
     if (traced && lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                               ompt_callback_masked)) {
-      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, masked_begin, t, s,
+      unsigned int cc = OPENMP_CC(masked_begin, t, lgp);
+      if (open != NULL)
+        open->cc = cc; /* for the construct's end record */
+      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, masked_begin, t, s, cc,
                            codeptr_ra, (void *)0x000000, record->record_id);
     }
     break;
   case ompt_scope_end:;
     unsigned int record_id;
+    unsigned int begin_cc;
     /* the mode is not read: the end follows the construct's begin */
     if (!construct_begin_pop(s, OPENMP_REGION_MASKED, parallel_record,
-                             &begin_codeptr))
+                             &begin_codeptr, &begin_cc))
       return;
     /* Check if a masked lexgion was created at begin (address-specific config)
      * before popping.  Only rate-limit if masked has its own lexgion. */
@@ -1428,7 +1522,7 @@ pinsight_openmp_masked(ompt_scope_endpoint_t endpoint,
     }
     if (traced && lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                               ompt_callback_masked)) {
-      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, masked_end, t, s,
+      lttng_ust_tracepoint(ompt_pinsight_lttng_ust, masked_end, t, s, begin_cc,
                            begin_codeptr, codeptr_ra, record_id);
       /* Rate-limit only if masked region has its own lexgion, meaning user
        * provided an address-specific config for this masked region. */
@@ -1472,6 +1566,9 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
    * the task's bits, at its begin and at its end. */
   if (task_data->ptr == NULL)
     return;
+  /* the task's own record: its calling_context is the region's node, which
+   * the records of the join barrier carry */
+  const lexgion_record_t *task_record = (lexgion_record_t *)task_data->ptr;
   pinsight_thread_t *t = pinsight_thread_self();
   pinsight_openmp_thread_t *s = pinsight_openmp_thread(t);
   lexgion_t *lgp;
@@ -1494,16 +1591,18 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
         if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               parallel_join_sync_begin, t, s, 0);
+                               parallel_join_sync_begin, t, s,
+                               task_record->calling_context, 0);
         }
       }
       break;
     case ompt_sync_region_barrier_explicit: // barrier (explicit)
       if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                       ompt_callback_sync_region)) {
-        lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                             barrier_explicit_sync_begin, t, s,
-                             (unsigned short)kind, codeptr_ra);
+        lttng_ust_tracepoint(
+            ompt_pinsight_lttng_ust, barrier_explicit_sync_begin, t, s,
+            OPENMP_SYNC_CC(barrier_explicit_sync_begin, t, s, lgp),
+            (unsigned short)kind, codeptr_ra);
       }
       break;
     case ompt_sync_region_barrier_implementation:
@@ -1516,9 +1615,10 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
         lgp = s->enclosing_work_lgp;
       if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                       ompt_callback_sync_region)) {
-        lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                             barrier_implicit_sync_begin, t, s,
-                             (unsigned short)kind, codeptr_ra);
+        lttng_ust_tracepoint(
+            ompt_pinsight_lttng_ust, barrier_implicit_sync_begin, t, s,
+            OPENMP_SYNC_CC(barrier_implicit_sync_begin, t, s, lgp),
+            (unsigned short)kind, codeptr_ra);
       }
       break;
 #else // LLVM OpenMP runtime does not fully implement the different kinds of
@@ -1538,7 +1638,8 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
          * master thread */
         if (task_trace_bit(s, task_data)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               parallel_join_sync_begin, t, s, 0);
+                               parallel_join_sync_begin, t, s,
+                               task_record->calling_context, 0);
         }
       } else {
         /* implicit barrier in worksharing, single, sections, and explicit
@@ -1549,12 +1650,14 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
           lgp = s->enclosing_work_lgp;
         else
           lgp = ((lexgion_record_t *)parallel_data->ptr)->lgp;
+        s->cur.sync_cc = 0; /* a new barrier: its node is not taken yet */
         if (work_or_task_trace_bit(s, task_data) &&
             lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region)) {
-          lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               barrier_implicit_sync_begin, t, s,
-                               (unsigned short)kind, codeptr_ra);
+          lttng_ust_tracepoint(
+              ompt_pinsight_lttng_ust, barrier_implicit_sync_begin, t, s,
+              OPENMP_SYNC_CC(barrier_implicit_sync_begin, t, s, lgp),
+              (unsigned short)kind, codeptr_ra);
         }
       }
       break;
@@ -1583,15 +1686,17 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
         if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_join_sync_end,
-                               t, s, 0);
+                               t, s, task_record->calling_context, 0);
         }
       }
       break;
     case ompt_sync_region_barrier_explicit: // barrier (explicit)
       if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                       ompt_callback_sync_region)) {
-        lttng_ust_tracepoint(ompt_pinsight_lttng_ust, barrier_explicit_sync_end,
-                             t, s, (unsigned short)kind, codeptr_ra);
+        lttng_ust_tracepoint(
+            ompt_pinsight_lttng_ust, barrier_explicit_sync_end, t, s,
+            OPENMP_SYNC_CC(barrier_explicit_sync_end, t, s, lgp),
+            (unsigned short)kind, codeptr_ra);
       }
       break;
     case ompt_sync_region_barrier_implementation:
@@ -1604,8 +1709,10 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
         lgp = s->enclosing_work_lgp;
       if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                       ompt_callback_sync_region)) {
-        lttng_ust_tracepoint(ompt_pinsight_lttng_ust, barrier_implicit_sync_end,
-                             t, s, (unsigned short)kind, codeptr_ra);
+        lttng_ust_tracepoint(
+            ompt_pinsight_lttng_ust, barrier_implicit_sync_end, t, s,
+            OPENMP_SYNC_CC(barrier_implicit_sync_end, t, s, lgp),
+            (unsigned short)kind, codeptr_ra);
       }
       s->enclosing_work_lgp = NULL; /* barrier done, clear work lgp */
       break;
@@ -1631,7 +1738,7 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
         lgp = s->cur.parallel_lgp;
         if (task_trace_bit(s, task_data)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_join_sync_end,
-                               t, s, 0);
+                               t, s, task_record->calling_context, 0);
         }
       } else {
         /* implicit barrier in worksharing, single, sections, and explicit
@@ -1645,11 +1752,13 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
         if (work_or_task_trace_bit(s, task_data) &&
             lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region)) {
-          lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               barrier_implicit_sync_end, t, s,
-                               (unsigned short)kind, codeptr_ra);
+          lttng_ust_tracepoint(
+              ompt_pinsight_lttng_ust, barrier_implicit_sync_end, t, s,
+              OPENMP_SYNC_CC(barrier_implicit_sync_end, t, s, lgp),
+              (unsigned short)kind, codeptr_ra);
         }
         s->enclosing_work_lgp = NULL; /* barrier done, clear work lgp */
+        s->cur.sync_cc = 0;
       }
       break;
 #endif
@@ -1671,6 +1780,9 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
   /* as sync_region: the task is not followed, nothing to write */
   if (task_data->ptr == NULL)
     return;
+  /* the task's own record: its calling_context is the region's node, which
+   * the records of the join barrier carry */
+  const lexgion_record_t *task_record = (lexgion_record_t *)task_data->ptr;
   pinsight_thread_t *t = pinsight_thread_self();
   pinsight_openmp_thread_t *s = pinsight_openmp_thread(t);
   lexgion_t *lgp;
@@ -1689,16 +1801,18 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
         if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region_wait)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               parallel_join_sync_wait_begin, t, s, 0);
+                               parallel_join_sync_wait_begin, t, s,
+                               task_record->calling_context, 0);
         }
       }
       break;
     case ompt_sync_region_barrier_explicit: // barrier (explicit)
       if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                       ompt_callback_sync_region_wait)) {
-        lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                             barrier_explicit_sync_wait_begin, t, s,
-                             (unsigned short)kind, codeptr_ra);
+        lttng_ust_tracepoint(
+            ompt_pinsight_lttng_ust, barrier_explicit_sync_wait_begin, t, s,
+            OPENMP_SYNC_CC(barrier_explicit_sync_wait_begin, t, s, lgp),
+            (unsigned short)kind, codeptr_ra);
       }
       break;
     case ompt_sync_region_barrier_implementation:
@@ -1712,9 +1826,10 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
         lgp = s->enclosing_work_lgp;
       if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                       ompt_callback_sync_region_wait)) {
-        lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                             barrier_implicit_sync_wait_begin, t, s,
-                             (unsigned short)kind, codeptr_ra);
+        lttng_ust_tracepoint(
+            ompt_pinsight_lttng_ust, barrier_implicit_sync_wait_begin, t, s,
+            OPENMP_SYNC_CC(barrier_implicit_sync_wait_begin, t, s, lgp),
+            (unsigned short)kind, codeptr_ra);
       }
       break;
 #else
@@ -1733,7 +1848,8 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
          * master thread */
         if (task_trace_bit(s, task_data)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               parallel_join_sync_wait_begin, t, s, 0);
+                               parallel_join_sync_wait_begin, t, s,
+                               task_record->calling_context, 0);
         }
       } else {
         /* implicit barrier in worksharing, single, sections, and explicit
@@ -1748,9 +1864,10 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
         if (work_or_task_trace_bit(s, task_data) &&
             lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region_wait)) {
-          lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               barrier_implicit_sync_wait_begin, t, s,
-                               (unsigned short)kind, codeptr_ra);
+          lttng_ust_tracepoint(
+              ompt_pinsight_lttng_ust, barrier_implicit_sync_wait_begin, t, s,
+              OPENMP_SYNC_CC(barrier_implicit_sync_wait_begin, t, s, lgp),
+              (unsigned short)kind, codeptr_ra);
         }
       }
       break;
@@ -1779,16 +1896,18 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
         if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region_wait)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               parallel_join_sync_wait_end, t, s, 0);
+                               parallel_join_sync_wait_end, t, s,
+                               task_record->calling_context, 0);
         }
       }
       break;
     case ompt_sync_region_barrier_explicit: // barrier (explicit)
       if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                       ompt_callback_sync_region_wait)) {
-        lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                             barrier_explicit_sync_wait_end, t, s,
-                             (unsigned short)kind, codeptr_ra);
+        lttng_ust_tracepoint(
+            ompt_pinsight_lttng_ust, barrier_explicit_sync_wait_end, t, s,
+            OPENMP_SYNC_CC(barrier_explicit_sync_wait_end, t, s, lgp),
+            (unsigned short)kind, codeptr_ra);
       }
       break;
     case ompt_sync_region_barrier_implementation:
@@ -1801,9 +1920,10 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
         lgp = s->enclosing_work_lgp;
       if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                       ompt_callback_sync_region_wait)) {
-        lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                             barrier_implicit_sync_wait_end, t, s,
-                             (unsigned short)kind, codeptr_ra);
+        lttng_ust_tracepoint(
+            ompt_pinsight_lttng_ust, barrier_implicit_sync_wait_end, t, s,
+            OPENMP_SYNC_CC(barrier_implicit_sync_wait_end, t, s, lgp),
+            (unsigned short)kind, codeptr_ra);
       }
       break;
 #else
@@ -1830,7 +1950,8 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
           break; /* Safety: no valid lexgion context */
         if (task_trace_bit(s, task_data)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               parallel_join_sync_wait_end, t, s, 0);
+                               parallel_join_sync_wait_end, t, s,
+                               task_record->calling_context, 0);
         }
       } else {
         /* implicit barrier in worksharing, single, sections, and explicit
@@ -1844,9 +1965,10 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
         if (work_or_task_trace_bit(s, task_data) &&
             lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region_wait)) {
-          lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
-                               barrier_implicit_sync_wait_end, t, s,
-                               (unsigned short)kind, codeptr_ra);
+          lttng_ust_tracepoint(
+              ompt_pinsight_lttng_ust, barrier_implicit_sync_wait_end, t, s,
+              OPENMP_SYNC_CC(barrier_implicit_sync_wait_end, t, s, lgp),
+              (unsigned short)kind, codeptr_ra);
         }
       }
       break;
@@ -2268,6 +2390,12 @@ int ompt_initialize(ompt_function_lookup_t lookup, int initial_device_num,
    * threads of such a run have no OpenMP number in their thread records. */
   if (domain_trace_config[OpenMP_domain_index].mode == PINSIGHT_TRACE_MODE_OFF)
     return 0;
+#ifdef PINSIGHT_CALLING_CONTEXT
+  /* the runtime's address range: its frames at the innermost end of a walk
+   * are left out (see "THE CALLING CONTEXT OF AN OPENMP RECORD") */
+  pinsight_calling_context_library_range(
+      __builtin_return_address(0), &openmp_runtime_start, &openmp_runtime_end);
+#endif
   ompt_set_callback = (ompt_set_callback_t)lookup("ompt_set_callback");
   ompt_get_task_info = (ompt_get_task_info_t)lookup("ompt_get_task_info");
   ompt_get_thread_data = (ompt_get_thread_data_t)lookup("ompt_get_thread_data");

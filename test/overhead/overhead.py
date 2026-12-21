@@ -15,6 +15,9 @@ prints the time of the loop. This script runs every unit in seven cases:
                               (max_num_traces reached, session on)
     TRACING, no session       the cost up to the tracepoint
     TRACING, session          the cost with the records written
+    TRACING, calling context  (OpenMP only) the same with calling_context =
+                              on: the records carry the node of their calling
+                              context, and a construct's begin walks the stack
 
 and prints, per unit and case:
 
@@ -71,7 +74,11 @@ QUOTA = 10  # max_num_traces of the case 'quota'
 # The domains with the case 'lowered': those in which a program that was
 # traced and then switched to STANDBY does not cost what STANDBY costs.
 LOWERED_DOMAINS = ("OpenMP",)
+# The domains with the case 'context': those whose records can carry a
+# calling context.
+CONTEXT_DOMAINS = ("OpenMP",)
 PROVIDERS = ["pinsight_enter_exit", "pinsight_manifest", "pinsight_thread",
+             "pinsight_cct",
              "ompt_pinsight", "pmpi_pinsight", "cupti_pinsight",
              "roctracer_pinsight", "pysysmon_pinsight"]
 
@@ -84,6 +91,7 @@ CASES = [  # key, title, mode, session
     ("quota", "TRACING, quota used up", "TRACING", True),
     ("nosession", "TRACING, no session", "TRACING", False),
     ("session", "TRACING, session", "TRACING", True),
+    ("context", "TRACING, calling context", "TRACING", True),
 ]
 
 
@@ -264,6 +272,8 @@ def run_once(env, unit, case, n):
         cfg = os.path.join(env.work, "config.txt")
         with open(cfg, "w") as f:
             f.write(f"[{unit.domain}.tracing]\n    trace_mode = {mode}\n")
+            if key == "context":
+                f.write("    calling_context = on\n")
             if key == "quota":
                 f.write(f"[Lexgion({unit.domain}).default]\n    max_num_traces = {QUOTA}\n")
         e["PINSIGHT_CONFIG_FILE"] = cfg
@@ -306,7 +316,7 @@ def run_once(env, unit, case, n):
 def measure(env, unit, case, reps):
     """A result row (dict) of the unit in the case."""
     key, _, _, session = case
-    n = unit.n_session if key == "session" else unit.n
+    n = unit.n_session if key in ("session", "context") else unit.n
     row = {"unit": unit.key, "case": key, "n": n}
     try:
         full = [run_once(env, unit, case, n) for _ in range(reps)]
@@ -521,6 +531,8 @@ def main():
                 continue
             urows = []
             for c in cases:
+                if c[0] == "context" and u.domain not in CONTEXT_DOMAINS:
+                    continue
                 if c[0] == "lowered" and u.domain not in LOWERED_DOMAINS:
                     continue
                 print(f"  {u.key}: {c[1]} ...", end="\r", file=sys.stderr, flush=True)

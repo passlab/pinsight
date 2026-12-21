@@ -71,6 +71,17 @@ void pinsight_calling_context_init(void);
 uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
                                   uintptr_t skip_end);
 
+/**
+ * The address range [*start, *end) of the shared library that holds `addr`,
+ * for the skip range above: a domain gives an address it knows to be in its
+ * runtime library (the return address of a callback the runtime made).
+ * 0, 0 if `addr` is in no loaded object, or in the executable: a runtime
+ * that is linked into the program shares its range with the program's own
+ * code, which must not be left out.
+ */
+void pinsight_calling_context_library_range(const void *addr, uintptr_t *start,
+                                            uintptr_t *end);
+
 /* The registry calls it when the thread of `t` exits: frees the remembered
  * stack and the tree. */
 void pinsight_calling_context_thread_exit(pinsight_thread_t *t);

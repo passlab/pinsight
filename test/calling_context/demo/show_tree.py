@@ -13,91 +13,18 @@
 #                     calling context is the id of a node
 # Names and lines come from the files the library list names, with addr2line
 # (and nm for a library without debugging information).
-import bisect
 import os
-import subprocess
 import sys
 from collections import defaultdict
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "..", "..", "analysis"))
-from pinsight_reader import events, LibraryTable, file_build_id
+from pinsight_reader import events, LibraryTable, CallTree
 
 # The functions between the system's start of a thread and the program's own
 # first function: shown in the tree, left out of the one-line paths.
 STARTUP = ("_start", "__libc_start_main", "__libc_start_main_impl",
            "__libc_start_call_main", "start_thread", "clone3", "__clone3", "clone")
-
-# ---------------- names --------------------------------------------------
-class Names:
-    """(function, file:line) of addresses in files, asked in one addr2line
-    run per file. An address is a return address, so the line asked for is
-    that of the byte before it: the call."""
-    def __init__(self):
-        self.want = defaultdict(set)    # path -> offsets
-        self.got = {}                   # (path, offset) -> (function, where, inlined)
-        self.dyn = {}                   # path -> (sorted addresses, names)
-
-    def ask(self, path, offset):
-        self.want[path].add(offset)
-
-    def _nm(self, path, offset):
-        if path not in self.dyn:
-            syms = []
-            try:
-                out = subprocess.run(["nm", "-D", "--defined-only", path],
-                                     capture_output=True, text=True).stdout
-            except OSError:
-                out = ""
-            for line in out.splitlines():
-                p = line.split()
-                if len(p) == 3 and p[1] in "TtWw":
-                    syms.append((int(p[0], 16), p[2].split("@")[0]))
-            syms.sort()
-            self.dyn[path] = ([a for a, _ in syms], [n for _, n in syms])
-        addrs, names = self.dyn[path]
-        k = bisect.bisect_right(addrs, offset) - 1
-        return names[k] if k >= 0 else None
-
-    def run(self):
-        for path, offs in self.want.items():
-            offs = sorted(offs)
-            out = []
-            if os.path.isfile(path):
-                try:
-                    out = subprocess.run(
-                        ["addr2line", "-a", "-f", "-C", "-i", "-e", path] +
-                        [hex(o - 1) for o in offs],
-                        capture_output=True, text=True).stdout.splitlines()
-                except OSError:
-                    out = []
-            blocks = []     # per address: list of (function, where)
-            for line in out:
-                if line.startswith("0x"):
-                    blocks.append([])
-                elif blocks:
-                    if blocks[-1] and len(blocks[-1][-1]) == 1:
-                        blocks[-1][-1].append(line)
-                    else:
-                        blocks[-1].append([line])
-            for k, o in enumerate(offs):
-                pairs = blocks[k] if k < len(blocks) else []
-                fn, where, inl = "??", "", []
-                if pairs:
-                    fn, where = pairs[-1][0], pairs[-1][1] if len(pairs[-1]) > 1 else ""
-                    inl = [p[0] for p in pairs[:-1]]
-                if fn == "??":
-                    fn = self._nm(path, o - 1) or f"{os.path.basename(path)}+{o:#x}"
-                where = where.split(" (discriminator")[0]
-                if where.startswith("??"):
-                    where = os.path.basename(path)
-                else:
-                    f, _, l = where.rpartition(":")
-                    where = f"{os.path.basename(f)}:{l}"
-                self.got[(path, o)] = (fn, where, inl)
-
-    def of(self, path, offset):
-        return self.got.get((path, offset), ("??", "", []))
 
 # ---------------- the trace ----------------------------------------------
 def main(argv):
@@ -112,49 +39,24 @@ def main(argv):
         return 2
 
     libs = LibraryTable()
-    node = {}            # id -> (parent, ip, tid, t_ns, host, pid)
-    node_records = 0
+    tree = CallTree()
     work = []            # (t_ns, tid, what, ns, node id)
     for ev in events(dirs, parallel=1):
         libs.add(ev)
-        if ev.provider == "pinsight_cct" and ev.name == "cct_node":
-            node_records += 1
-            node.setdefault(ev.i("id"), (ev.i("parent"), ev.i("ip"), ev.i("vtid"),
-                                         ev.t_ns, ev.host, ev.i("pid")))
-        elif ev.provider == "cct_demo" and ev.name == "work":
+        tree.add(ev)
+        if ev.provider == "cct_demo" and ev.name == "work":
             work.append((ev.t_ns, ev.i("vtid"), ev.s("what"), ev.i("ns"),
                          ev.i("calling_context")))
     if not work:
         print("no record of cct_demo in this trace"); return 1
-
-    # where each node's ip is
-    names = Names()
-    place = {}           # id -> (path, offset) or None
-    for nid, (parent, ip, tid, t_ns, host, pid) in node.items():
-        hit = libs.find(host, pid, ip, t_ns)
-        if hit:
-            place[nid] = (hit[0]["path"], hit[1])
-            names.ask(*place[nid])
-        else:
-            place[nid] = None
-    names.run()
-
-    def label(nid):
-        if place[nid] is None:
-            return (f"{node[nid][1]:#x}", "", [])
-        return names.of(*place[nid])
-
-    def path_of(nid):    # node ids, outermost first; None if a node is missing
-        p = []
-        while nid >= 16:
-            if nid not in node: return None
-            p.append(nid); nid = node[nid][0]
-        return p[::-1]
+    tree.resolve(libs)          # the file, the function and the line of each node
+    node, place, node_records = tree.node, tree.place, tree.records
+    label, path_of = tree.label, tree.path
 
     # ---- 1. what the trace has ----
     tids = sorted({w[1] for w in work})
     per_thread = defaultdict(int)
-    for nid in node: per_thread[node[nid][2]] += 1
+    for nid in node: per_thread[node[nid][5]] += 1
     depth = [len(path_of(w[4]) or []) for w in work]
     print("1. What the trace has")
     print(f"   work records      {len(work):6d}   each carries one node number (4 bytes)")

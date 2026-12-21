@@ -129,6 +129,67 @@ void pinsight_config_resolve_defaults(void) {
   }
 }
 
+/* The value of calling_context in effect, for every lexgion config and
+ * every domain (trace_config.h, lexgion_trace_config_t). Called when a file
+ * has been read, so the order of the sections in the file does not matter. */
+void pinsight_config_resolve_calling_context(void) {
+  /* what a region of domain d takes when no Lexgion section says anything */
+  unsigned char base[MAX_NUM_DOMAINS];
+  int any_on = 0;
+  for (int d = 0; d < num_domain; d++) {
+    if (domain_own_keys[d] & PINSIGHT_KEY_CALLING_CONTEXT)
+      base[d] = domain_trace_config[d].calling_context;
+    else if (config_defaults.written & PINSIGHT_KEY_CALLING_CONTEXT)
+      base[d] = config_defaults.calling_context;
+    else
+      base[d] = 0;
+    if (lexgion_default_trace_config->calling_context != PINSIGHT_CC_UNSET)
+      base[d] =
+          (lexgion_default_trace_config->calling_context == PINSIGHT_CC_ON);
+  }
+  unsigned int on = 0;
+  for (int d = 0; d < num_domain; d++)
+    on |= (unsigned int)base[d] << d;
+  lexgion_default_trace_config->calling_context_on = on;
+  any_on |= (on != 0);
+
+  /* [Lexgion(d).default]: only bit d is read */
+  unsigned int dflt = 0;
+  for (int d = 0; d < num_domain; d++) {
+    lexgion_trace_config_t *dl = &lexgion_domain_default_trace_config[d];
+    unsigned int v =
+        (dl->codeptr != NULL && dl->calling_context != PINSIGHT_CC_UNSET)
+            ? (dl->calling_context == PINSIGHT_CC_ON)
+            : base[d];
+    dl->calling_context_on = v << d;
+    dflt |= v << d;
+  }
+  any_on |= (dflt != 0);
+
+  /* the sections of regions: their own value for every domain, else what
+   * the domain's regions take */
+  for (int i = 0; i < num_lexgion_trace_configs; i++) {
+    lexgion_trace_config_t *lc = &lexgion_trace_config[i];
+    if (lc->calling_context == PINSIGHT_CC_UNSET)
+      lc->calling_context_on = dflt;
+    else
+      lc->calling_context_on =
+          (lc->calling_context == PINSIGHT_CC_ON) ? ~0u : 0u;
+    any_on |= (lc->calling_context_on != 0 && !lc->removed);
+  }
+#ifndef PINSIGHT_CALLING_CONTEXT
+  static int warned = 0;
+  if (any_on && !warned) {
+    warned = 1;
+    fprintf(stderr,
+            "PInsight Warning: calling_context = on has no effect: "
+            "this library is built without PINSIGHT_CALLING_CONTEXT.\n");
+  }
+#else
+  (void)any_on;
+#endif
+}
+
 lexgion_trace_config_t
     all_lexgion_trace_config[MAX_NUM_DOMAINS + MAX_NUM_LEXGIONS + 1];
 lexgion_trace_config_t *lexgion_default_trace_config =
@@ -359,13 +420,15 @@ void pinsight_load_config(char *filepath) {
         continue;
       }
       // Combine global lexgion default with domain event config
-      *dlg = *lexgion_default_trace_config;
+      lexgion_config_from_default(dlg, lexgion_default_trace_config);
       // Set non-NULL marker (convention: domain index + 1)
       dlg->codeptr = (void *)(uintptr_t)(i + 1);
       // Merge this domain's default event config
       dlg->domain_events[i].set = 1;
       dlg->domain_events[i].events = domain_trace_config[i].events;
     }
+    /* the domain defaults are complete now */
+    pinsight_config_resolve_calling_context();
 
     config_change_counter++; // Bump counter so threads re-resolve
                                    // cached trace_config pointers
@@ -682,9 +745,16 @@ void print_domain_config(FILE *out) {
    * Nothing is printed for a config without them, so its dump (and its
    * hash) is what it was before these sections existed. */
   unsigned int w = config_defaults.written;
-  if (w & PINSIGHT_KEY_TRACE_MODE)
-    fprintf(out, "[Tracing.default]\n    trace_mode = %s\n\n",
-            pinsight_trace_mode_str(config_defaults.trace_mode));
+  if (w & PINSIGHT_KEYS_TRACING) {
+    fprintf(out, "[Tracing.default]\n");
+    if (w & PINSIGHT_KEY_TRACE_MODE)
+      fprintf(out, "    trace_mode = %s\n",
+              pinsight_trace_mode_str(config_defaults.trace_mode));
+    if (w & PINSIGHT_KEY_CALLING_CONTEXT)
+      fprintf(out, "    calling_context = %s\n",
+              config_defaults.calling_context ? "on" : "off");
+    fprintf(out, "\n");
+  }
   if (w & PINSIGHT_KEYS_SAMPLING) {
     const domain_sampling_config_t *ds = &config_defaults.sampling;
     fprintf(out, "[Sampling.default]\n");
@@ -723,6 +793,10 @@ void print_domain_config(FILE *out) {
     DUMP_FROM_DEFAULT(i, PINSIGHT_KEY_TRACE_MODE, "trace_mode",
                       "Tracing.default");
     fprintf(out, "    trace_mode = %s\n", mode_str);
+    /* as written: a config without the key has the dump it had before */
+    if (pinsight_config_key_is_own(i, PINSIGHT_KEY_CALLING_CONTEXT))
+      fprintf(out, "    calling_context = %s\n",
+              domain_trace_config[i].calling_context ? "on" : "off");
     for (int p = 0; p < d->num_punits; p++) {
       struct punit *pu = &d->punits[p];
       fprintf(out, "    %s.%s = (%u, %u)\n", d->name, pu->name, pu->low,
@@ -832,6 +906,9 @@ static void print_single_lexgion_config(FILE *out, lexgion_trace_config_t *lg,
   fprintf(out, "    trace_starts_at = %d\n", lg->trace_starts_at);
   fprintf(out, "    max_num_traces = %d\n", lg->max_num_traces);
   fprintf(out, "    tracing_rate = %d\n", lg->tracing_rate);
+  if (lg->calling_context != PINSIGHT_CC_UNSET) /* as written */
+    fprintf(out, "    calling_context = %s\n",
+            lg->calling_context == PINSIGHT_CC_ON ? "on" : "off");
   {
     window_end_action_t *ma = &lg->end_action;
     if (ma->introspect) {
@@ -973,6 +1050,9 @@ void print_lexgion_trace_config(FILE *out) {
     fprintf(out, "    trace_starts_at = %d\n", lg->trace_starts_at);
     fprintf(out, "    max_num_traces = %d\n", lg->max_num_traces);
     fprintf(out, "    tracing_rate = %d\n", lg->tracing_rate);
+    if (lg->calling_context != PINSIGHT_CC_UNSET) /* as written */
+      fprintf(out, "    calling_context = %s\n",
+              lg->calling_context == PINSIGHT_CC_ON ? "on" : "off");
 
     for (int di = 0; di < num_domain; di++) {
       if (lg->domain_events[di].set) {

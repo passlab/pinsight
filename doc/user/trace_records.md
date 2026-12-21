@@ -16,7 +16,7 @@ with the same fields.
 | `mpirank` | every record of a build with MPI | the MPI rank of the process. -1 until it is known: the launcher's value from the environment (`PMI_RANK`, `OMPI_COMM_WORLD_RANK`) from the start if there is one, the real rank from `MPI_Init` on. -1 for a program that does not use MPI |
 | `tid` | every record, every build | the OS thread id of the thread the record is about. This is the identity of a thread |
 | `omp_thread_num` | OpenMP, MPI, CUDA and HIP records of a build with OpenMP | the thread's number in its current OpenMP team. -1 on a thread OpenMP has not used |
-| `omp_team_num` | OpenMP records | -1 on a thread OpenMP has not used, 0 otherwise |
+| `calling_context` | OpenMP records of a build with `PINSIGHT_CALLING_CONTEXT` (the default) | the id of a node of the call tree in the trace: where the program was (section 5). 0: none |
 | `python_thread_id` | Python records | CPython's own id of the thread; the main thread is 1 |
 
 The host name is not in the records of events. An event's host is the host
@@ -27,7 +27,7 @@ records carry `hostname` with `pid`.
 Examples (`babeltrace2` text, shortened):
 
 ```
-ompt_pinsight_lttng_ust:parallel_begin: { pid = 904866, mpirank = -1, tid = 904866, omp_team_num = 0, omp_thread_num = 0, parallel_codeptr = 0x7F2A541A8, ... }
+ompt_pinsight_lttng_ust:parallel_begin: { pid = 904866, mpirank = -1, tid = 904866, omp_thread_num = 0, parallel_codeptr = 0x7F2A541A8, calling_context = 0, ... }
 pmpi_pinsight_lttng_ust:MPI_Send_begin: { pid = 41210, mpirank = 1, tid = 41213, omp_thread_num = 1, mpi_codeptr = 0x401C52, ... }
 pysysmon_pinsight_lttng_ust:function_begin: { pid = 904866, mpirank = -1, tid = 904872, qualname = "compute", ..., python_thread_id = 2, ... }
 ```
@@ -142,7 +142,84 @@ for life in thread_table(events(dirs)):
     print(life["host"], life["pid"], life["tid"], life["num"], thread_label(life), life["domains"])
 ```
 
-## 5. Reading traces written before 2026-12
+## 5. The calling context of a record
+
+A record with the field `calling_context` says where in the program it
+happened: not only the address of the region (`parallel_codeptr`), which is
+the same however the region was reached, but the chain of calls that led
+there.
+
+The field is the id of a **node**. A node is one frame of a call path:
+
+```
+pinsight_cct_lttng_ust:cct_node: { pid = 328047, id = 22, parent = 21, ip = 0x566D3FAA4A0B }
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | the node's number. Never used for two nodes of a process, also not by two threads |
+| `parent` | the node of the calling frame; 0: the start of a thread |
+| `ip` | a return address: where the node's function goes on when the frame it called returns. The byte before it belongs to the call |
+
+Following `parent` from a record's node to 0 gives the path, innermost frame
+first. A `cct_node` record is written before the first record that uses the
+node, and again at the node's first use after each manifest burst, so that
+a part of a trace that begins at a burst has the nodes its records use.
+
+| `calling_context` | Meaning |
+|---|---|
+| 0 | none: the configuration has `calling_context` off for the record's region (the default), no session records `cct_node`, or the record has none (a thread's begin and end, a thread's initial region) |
+| 1 | the thread's tree reached its limit of nodes (65,536; `PINSIGHT_CALLING_CONTEXT_MAX_NODES` raises it). One message at the end of the run says so |
+| 16 and above | a node |
+
+A node whose `ip` is 0 marks a path that was cut: a stack deeper than 512
+frames keeps its outermost 512, and the marker is the innermost node.
+
+**From an address to a name.** `ip` is an address of the process. The
+library list of the trace says which file it is in and where
+([manifest.md](manifest.md), "The library list"); the function and the line
+come from that file. In Python:
+
+```python
+from pinsight_reader import events, LibraryTable, CallTree
+libs, tree = LibraryTable(), CallTree()
+for ev in events(dirs):
+    libs.add(ev)
+    tree.add(ev)
+tree.resolve(libs)                 # runs addr2line once per file
+tree.functions(22)                 # ['_start', ..., 'main', 'step', 'assemble', 'kernel']
+tree.label(22)                     # ('kernel', 'cct_demo.c:61', ['record'])
+```
+
+`label()` gives the function, the place and the functions that were inlined
+at it. A frame of a library without debugging information is named only if
+it is in an exported function; otherwise it is written as file and address
+(`libomp.so.5+0x87721`). `test/calling_context/demo` is a complete example.
+
+**What the OpenMP records carry.** The stack is walked where a construct
+begins, on the thread that begins it. The construct's later records carry
+the same node.
+
+| Records | Node |
+|---|---|
+| `parallel_begin` | where the program is when it begins the region: `main > ... > the function with the construct`. The frames of the OpenMP runtime at the innermost end are left out |
+| `parallel_end`; `implicit_task_begin`, `implicit_task_end` and the four `parallel_join_sync_*` records on every thread of the team | the region's node, the one of its `parallel_begin` |
+| `work_begin`, `masked_begin` | the path to the construct on the thread that runs it: through the region's outlined function and whatever it called (an orphaned construct in a called function has that function in its path) |
+| `work_end`, `masked_end` | the node of the construct's begin record |
+| the four records of a barrier that is not the join barrier | one node, taken at the barrier's first record |
+| `thread_begin`, `thread_end`, the records of a thread's initial region | 0 |
+
+On the thread that began the region the path of a construct inside it
+starts at `main` and goes through the runtime's call of the outlined
+function. On a worker thread it starts at the start of the thread: the part
+above the region is not on the worker's stack. It is the region's node,
+which the worker's `implicit_task_begin` record has, and which
+`parallel_codeptr` and `parallel_record_id` of every record lead to.
+
+A later record carries 0 if the construct's first record was not written,
+for example when the session began in between.
+
+## 6. Reading traces written before 2026-12
 
 | Older traces | Now |
 |---|---|
@@ -150,6 +227,8 @@ for life in thread_table(events(dirs)):
 | `hostname` in every record | only in `enter_pinsight`, `exit_pinsight`, `manifest_process` and the energy records. Take an event's host from its trace |
 | `omp_thread_num`, `omp_team_num` unsigned, 0 on a thread OpenMP had not used | signed, -1 on such a thread. A view with one row per `omp_thread_num` gets a row -1 for those threads |
 | `omp_thread_num`, `omp_team_num` in `enter_pinsight`, `exit_pinsight` | not in these two records |
+| `omp_team_num` in the OpenMP records | removed on 2026-12-20. It was 0 in every record of a thread OpenMP uses; a record without it costs what one with `calling_context` in its place costs |
+| no `calling_context` | the OpenMP records have it, 0 unless the configuration turns it on (section 5) |
 | `omp_device_num` | removed |
 | Python records with `python_thread_id` only, PInsight's count of Python threads, main thread 0 | `pid`, `mpirank`, `tid` as in every domain; `python_thread_id` is CPython's id, main thread 1 |
 | no thread record | `thread_info` |

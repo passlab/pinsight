@@ -3276,6 +3276,148 @@ static void test_manifest_section(void) {
   unlink("default_sections_config.txt");
 }
 
+/* calling_context = on | off (D89): the value a region of a domain takes is
+ * the first that is written of the region's own section,
+ * [Lexgion(Domain).default], [Lexgion.default], [Domain.tracing],
+ * [Tracing.default]; off if none. */
+static int cc_bit(const lexgion_trace_config_t *c, int d) {
+  return (c->calling_context_on >> d) & 1;
+}
+/* what a region of domain d at `addr` takes: the config the run-time lookup
+ * gives it (lexgion_trace_config_lookup in pinsight.c) */
+static int cc_region(int d, void *addr) {
+  for (int i = 0; i < num_lexgion_trace_configs; i++)
+    if (lexgion_trace_config[i].codeptr == addr &&
+        !lexgion_trace_config[i].removed && addr != NULL)
+      return cc_bit(&lexgion_trace_config[i], d);
+  if (lexgion_domain_default_trace_config[d].codeptr != NULL)
+    return cc_bit(&lexgion_domain_default_trace_config[d], d);
+  return cc_bit(lexgion_default_trace_config, d);
+}
+/* a file read as at a reload: the domain defaults of the file before are
+ * forgotten first (pinsight_load_config) */
+static void cc_parse(const char *text) {
+  for (int i = 0; i < num_domain; i++)
+    lexgion_domain_default_trace_config[i].codeptr = NULL;
+  df_parse(text);
+}
+static int cc_dump_has(const char *needle) {
+  FILE *f = tmpfile();
+  print_domain_config(f);
+  print_lexgion_trace_config(f);
+  fflush(f);
+  long n = ftell(f);
+  char *buf = calloc(1, (size_t)n + 1);
+  rewind(f);
+  if (fread(buf, 1, (size_t)n, f) != (size_t)n)
+    buf[0] = '\0';
+  fclose(f);
+  int has = strstr(buf, needle) != NULL;
+  free(buf);
+  return has;
+}
+static void test_calling_context(void) {
+  printf("\n=== calling_context ===\n");
+  int omp = find_domain_index("OpenMP"), mpi = find_domain_index("MPI");
+  if (omp < 0 || mpi < 0) {
+    printf("[SKIP] calling_context: needs the OpenMP and MPI domains\n");
+    return;
+  }
+  void *A = (void *)0xCA11C001, *B = (void *)0xCA11C002,
+       *X = (void *)0xCA11C0FF;
+  df_reset_all();
+  cc_parse("[RESET Lexgion.default]\n");
+  df_check(!cc_region(omp, X) && !cc_region(mpi, X) &&
+               !cc_dump_has("calling_context"),
+           "CC1: nothing written: off, and no line in the dump");
+
+  cc_parse("[Tracing.default]\n    calling_context = on\n");
+  df_check(cc_region(omp, X) && cc_region(mpi, X),
+           "CC2: [Tracing.default] on: on in every domain");
+  df_check(cc_dump_has("[Tracing.default]\n    calling_context = on\n"),
+           "CC3: the dump has the key under [Tracing.default]");
+
+  cc_parse("[MPI.tracing]\n    calling_context = off\n");
+  df_check(cc_region(omp, X) && !cc_region(mpi, X),
+           "CC4: [MPI.tracing] off over [Tracing.default] on");
+
+  cc_parse("[Lexgion.default]\n    calling_context = off\n"
+           "[MPI.tracing]\n    calling_context = on\n");
+  df_check(!cc_region(omp, X) && !cc_region(mpi, X),
+           "CC5: [Lexgion.default] off over [MPI.tracing] on and "
+           "[Tracing.default] on");
+
+  cc_parse("[Lexgion(OpenMP).default]\n    calling_context = on\n");
+  df_check(cc_region(omp, X) && !cc_region(mpi, X),
+           "CC6: [Lexgion(OpenMP).default] on over [Lexgion.default] off");
+
+  cc_parse("[Lexgion(OpenMP).default]\n    calling_context = on\n"
+           "[Lexgion(0xCA11C001)]\n    calling_context = off\n");
+  df_check(!cc_region(omp, A) && cc_region(omp, X),
+           "CC7: a region's section off over its domain's default on");
+
+  /* the order of the sections in the file does not matter */
+  cc_parse("[Lexgion(0xCA11C002)]\n    tracing_rate = 1\n"
+           "[Lexgion(OpenMP).default]\n    calling_context = on\n");
+  df_check(cc_region(omp, B),
+           "CC8: a region's section without the key, written before the "
+           "section it takes the value from");
+
+  /* off for the program, on for one region */
+  df_reset_all();
+  cc_parse("[RESET Lexgion.default]\n"
+           "[Lexgion(0xCA11C001)]\n    calling_context = on\n");
+  df_check(cc_region(omp, A) && cc_region(mpi, A) && !cc_region(omp, X) &&
+               !cc_region(omp, B),
+           "CC9: off for the program, on for one region");
+
+  /* the file read again without the key: the region takes the default */
+  cc_parse("[Lexgion(0xCA11C001)]\n    tracing_rate = 1\n");
+  df_check(!cc_region(omp, A),
+           "CC10: a reload whose section no longer has the key");
+
+  cc_parse("[OpenMP.tracing]\n    calling_context = on\n");
+  df_check(cc_region(omp, X) && !cc_region(mpi, X) &&
+               cc_dump_has("    calling_context = on\n"),
+           "CC11: [OpenMP.tracing] on: OpenMP only, and in the dump");
+  cc_parse("[RESET OpenMP.tracing]\n");
+  df_check(!cc_region(omp, X), "CC12: [RESET OpenMP.tracing] forgets it");
+
+  cc_parse("[Tracing.default]\n    calling_context = on\n");
+  cc_parse("[RESET Tracing.default]\n");
+  df_check(!cc_region(omp, X) && !cc_region(mpi, X),
+           "CC13: [RESET Tracing.default] forgets it");
+
+  cc_parse("[Lexgion(MPI:MPI_Send)]\n    calling_context = on\n");
+  {
+    int on = 0;
+    for (int i = 0; i < num_lexgion_trace_configs; i++)
+      if (strcmp(lexgion_trace_config[i].name, "MPI_Send") == 0 &&
+          !lexgion_trace_config[i].removed)
+        on = cc_bit(&lexgion_trace_config[i], mpi);
+    df_check(on && !cc_region(mpi, X),
+             "CC14: a named region's section on, the rest of MPI off");
+  }
+
+  df_check(df_stderr_has("[OpenMP.tracing]\n    calling_context = maybe\n",
+                         "of 'calling_context' in a [Domain.tracing] section "
+                         "is not on/off") &&
+               !cc_region(omp, X),
+           "CC15: a value that is not on or off: a warning, no change");
+  df_check(df_stderr_has("[OpenMP.thread(0-1)]\n    calling_context = on\n",
+                         "calling_context is not valid in a punit section") &&
+               !cc_region(omp, X),
+           "CC16: the key in a punit section: a warning, no effect");
+  df_check(df_stderr_has("[Sampling.default]\n    calling_context = on\n",
+                         "unknown [Sampling.default] key 'calling_context'"),
+           "CC17: no such key in a sampling section");
+
+  df_reset_all();
+  cc_parse("[RESET Lexgion.default]\n[REMOVE Lexgion(0xCA11C001)]\n"
+           "[REMOVE Lexgion(0xCA11C002)]\n[REMOVE OpenMP.thread(0-1)]\n");
+  unlink("default_sections_config.txt");
+}
+
 int main() {
   // Setup mock domain info
   // ... (This part was in original file, assuming it's still there)
@@ -3300,6 +3442,7 @@ int main() {
 #endif
   test_default_sections(); /* it resets every domain's own values */
   test_manifest_section();
+  test_calling_context();
   test_off_is_final();
 
   return 0;

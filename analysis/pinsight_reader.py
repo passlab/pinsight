@@ -8,7 +8,8 @@
 #   from pinsight_reader import events
 #   for ev in events(["/path/node1", "/path/node2"]):
 #       ev.t_ns, ev.host, ev.provider, ev.name, ev.fields (dict of str->str)
-import re, subprocess, sys
+import bisect, os, re, subprocess, sys
+from collections import defaultdict
 from dataclasses import dataclass
 
 _ts_re  = re.compile(r'^\[(\d\d):(\d\d):(\d\d)\.(\d{9})\]')
@@ -319,6 +320,182 @@ def file_build_id(path):
         return ""
     m = re.search(r"Build ID: ([0-9a-f]+)", out)
     return m.group(1) if m else ""
+
+# ---------------- calling context -------------------------------------------
+# A record's field calling_context is the id of a node of a tree of call
+# paths. The tree is in the trace as cct_node records (provider pinsight_cct):
+# id, parent and ip, the return address of the node's frame: where its
+# function goes on when the frame it called returns. parent 0 is the start of
+# a thread. Ids below 16 are not nodes: 0 no calling context, 1 the thread's
+# tree was full. A node with ip 0 marks a path that was cut (the frames
+# between it and its parent are missing). An id is never used for two nodes,
+# so a cct_node record anywhere in a trace holds for every record of that id;
+# it is written again after each manifest burst.
+#   The file and the address in the file of an ip come from the library list
+# (LibraryTable), the function and the line from the file (AddressNames).
+
+class AddressNames:
+    """(function, file:line, inlined functions) of addresses in files, asked
+    in one addr2line run per file. The addresses are return addresses, so
+    the line asked for is that of the byte before: the call. For a file
+    without debugging information the function comes from `nm -D` if it is
+    an exported one, else it is written as file+address; the place is the
+    file's name."""
+    def __init__(self):
+        self.want = defaultdict(set)    # path -> offsets
+        self.got = {}                   # (path, offset) -> (function, where, inlined)
+        self.dyn = {}                   # path -> (sorted addresses, symbols)
+        self.symtab = {}                # path -> the file has a symbol table
+
+    def ask(self, path, offset):
+        self.want[path].add(offset)
+
+    def _has_symtab(self, path):
+        if path not in self.symtab:
+            try:
+                out = subprocess.run(["nm", "--defined-only", path],
+                                     capture_output=True, text=True).stdout
+            except OSError:
+                out = ""
+            self.symtab[path] = bool(out.strip())
+        return self.symtab[path]
+
+    def _nm(self, path, offset):
+        """The exported function that holds the address, or None: an address
+        in a function that is not exported lies after another one's end."""
+        if path not in self.dyn:
+            syms = []
+            try:
+                out = subprocess.run(["nm", "-D", "-S", "--defined-only", path],
+                                     capture_output=True, text=True).stdout
+            except OSError:
+                out = ""
+            for line in out.splitlines():
+                p = line.split()
+                if len(p) == 4 and p[2] in "TtWw":
+                    syms.append((int(p[0], 16), int(p[1], 16), p[3].split("@")[0]))
+            syms.sort()
+            self.dyn[path] = ([a for a, _, _ in syms], syms)
+        addrs, syms = self.dyn[path]
+        k = bisect.bisect_right(addrs, offset) - 1
+        if k >= 0 and offset < syms[k][0] + syms[k][1]:
+            return syms[k][2]
+        return None
+
+    def run(self):
+        """Look up everything asked for since the last run."""
+        for path, offs in self.want.items():
+            offs = sorted(o for o in offs if (path, o) not in self.got)
+            if not offs:
+                continue
+            out = []
+            if os.path.isfile(path):
+                try:
+                    out = subprocess.run(
+                        ["addr2line", "-a", "-f", "-C", "-i", "-e", path] +
+                        [hex(o - 1) for o in offs],
+                        capture_output=True, text=True).stdout.splitlines()
+                except OSError:
+                    out = []
+            blocks = []     # per address: [function, place] pairs, innermost first
+            for line in out:
+                if line.startswith("0x"):
+                    blocks.append([])
+                elif blocks:
+                    if blocks[-1] and len(blocks[-1][-1]) == 1:
+                        blocks[-1][-1].append(line)
+                    else:
+                        blocks[-1].append([line])
+            for k, o in enumerate(offs):
+                pairs = blocks[k] if k < len(blocks) else []
+                fn, where, inl = "??", "", []
+                if pairs:
+                    fn = pairs[-1][0]
+                    where = pairs[-1][1] if len(pairs[-1]) > 1 else ""
+                    inl = [p[0] for p in pairs[:-1]]
+                where = where.split(" (discriminator")[0]
+                if not where or where.startswith("??"):
+                    # No debugging information for the address. In a file
+                    # that has only its exported symbols left, addr2line's
+                    # function is the nearest exported symbol before the
+                    # address, which need not be the function that holds it.
+                    if fn == "??" or not self._has_symtab(path):
+                        fn = (self._nm(path, o - 1) or
+                              f"{os.path.basename(path)}+{o:#x}")
+                    where = os.path.basename(path)
+                else:
+                    f, _, l = where.rpartition(":")
+                    where = f"{os.path.basename(f)}:{l}"
+                self.got[(path, o)] = (fn, where, inl)
+        self.want.clear()
+
+    def of(self, path, offset):
+        return self.got.get((path, offset), ("??", "", []))
+
+class CallTree:
+    """The calling-context nodes of a trace. add(ev) takes the Events in any
+    order (other records than cct_node are ignored). node[id] is (parent, ip,
+    t_ns, host, pid, tid): the first record of the id; tid is the thread that
+    wrote it, if the session has the vtid context, else None."""
+    FIRST_ID = 16
+
+    def __init__(self):
+        self.node = {}
+        self.records = 0        # cct_node records read
+        self.place = {}         # id -> (path of the file, address in it) or None
+        self.names = AddressNames()
+
+    def add(self, ev):
+        if ev.provider != "pinsight_cct" or ev.name != "cct_node":
+            return
+        self.records += 1
+        self.node.setdefault(ev.i("id"), (ev.i("parent"), ev.i("ip"), ev.t_ns,
+                                          ev.host, ev.i("pid"), ev.i("vtid")))
+
+    def path(self, nid):
+        """The node ids of the path of node `nid`, outermost first. [] for an
+        id that is not a node (0, 1), None if a node of the path has no
+        cct_node record in the trace."""
+        p = []
+        while nid is not None and nid >= self.FIRST_ID:
+            n = self.node.get(nid)
+            if n is None:
+                return None
+            p.append(nid)
+            nid = n[0]
+        return p[::-1]
+
+    def resolve(self, libs):
+        """Find the file and the address in it of every node's ip in the
+        LibraryTable `libs`, and the names. Call it when the trace is read."""
+        for nid, (parent, ip, t_ns, host, pid, tid) in self.node.items():
+            if nid in self.place:
+                continue
+            hit = libs.find(host, pid, ip, t_ns) if ip else None
+            self.place[nid] = (hit[0]["path"], hit[1]) if hit else None
+            if hit:
+                self.names.ask(*self.place[nid])
+        self.names.run()
+
+    def label(self, nid):
+        """(function, file:line, inlined functions) of a node; the function is
+        the ip in hex if no listed file has it, "(cut)" for the marker of a
+        path that was cut."""
+        n = self.node.get(nid)
+        if n is None:
+            return ("??", "", [])
+        if n[1] == 0:
+            return ("(cut)", "", [])
+        pl = self.place.get(nid)
+        if pl is None:
+            return (f"{n[1]:#x}", "", [])
+        return self.names.of(*pl)
+
+    def functions(self, nid):
+        """The functions of the path of node `nid`, outermost first; None as
+        path() gives it."""
+        p = self.path(nid)
+        return None if p is None else [self.label(x)[0] for x in p]
 
 # ---------------- threads ---------------------------------------------------
 # What PInsight knows about a thread is the record thread_info (provider

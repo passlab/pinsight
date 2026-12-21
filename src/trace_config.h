@@ -296,6 +296,10 @@ typedef struct domain_trace_config { // The trace config for a domain
   // On/off settings, bit i = domain_info.setting_keys[i]. Set from
   // [Domain.tracing]; defaults from the DSL-declared defaults.
   volatile unsigned int settings;
+  // calling_context of [Domain.tracing], 1 = on; holds only while the key is
+  // the domain's own (PINSIGHT_KEY_CALLING_CONTEXT). What a record takes is
+  // lexgion_trace_config_t.calling_context_on.
+  unsigned char calling_context;
 } domain_trace_config_t;
 extern domain_trace_config_t domain_trace_config[MAX_NUM_DOMAINS];
 extern punit_trace_config_t *domain_punit_trace_config[MAX_NUM_DOMAINS];
@@ -322,6 +326,9 @@ extern punit_trace_config_t *domain_punit_trace_config[MAX_NUM_DOMAINS];
 #define PINSIGHT_KEY_OVERHEAD_BUDGET (1u << 4)
 #define PINSIGHT_KEY_OUTPUT (1u << 5)
 #define PINSIGHT_KEY_PROCESS_FRACTION (1u << 6)
+#define PINSIGHT_KEY_CALLING_CONTEXT (1u << 7)
+#define PINSIGHT_KEYS_TRACING                                                  \
+  (PINSIGHT_KEY_TRACE_MODE | PINSIGHT_KEY_CALLING_CONTEXT)
 #define PINSIGHT_KEYS_SAMPLING                                                 \
   (PINSIGHT_KEY_INTERVAL_US | PINSIGHT_KEY_SAMPLER_THREAD |                    \
    PINSIGHT_KEY_MAX_DEPTH | PINSIGHT_KEY_OVERHEAD_BUDGET |                     \
@@ -330,6 +337,7 @@ extern punit_trace_config_t *domain_punit_trace_config[MAX_NUM_DOMAINS];
 typedef struct pinsight_config_defaults {
   unsigned int written;           /* the keys the two sections have written */
   domain_trace_mode_t trace_mode; /* [Tracing.default] */
+  unsigned char calling_context;  /* [Tracing.default], 1 = on */
   domain_sampling_config_t sampling; /* [Sampling.default] */
 } pinsight_config_defaults_t;
 extern pinsight_config_defaults_t config_defaults;
@@ -439,7 +447,34 @@ typedef struct lexgion_trace_config {
 
   // Auto-trigger: switch domain modes when max_num_traces is reached
   window_end_action_t end_action;
+
+  /* calling_context = on | off: whether the records of a region carry the
+   * node of their calling context (calling_context.h).
+   * `calling_context` is what this section has written, one of
+   * PINSIGHT_CC_UNSET, _OFF, _ON. `calling_context_on` is the value in
+   * effect: bit d is the value for a region of domain d that takes this
+   * config. It is set for every config when a file has been read
+   * (pinsight_config_resolve_calling_context), from the first that has
+   * written the key of: the region's own section, [Lexgion(Domain).default],
+   * [Lexgion.default], [Domain.tracing], [Tracing.default]; off if none has.
+   * The more specific section wins in both directions, which differs from an
+   * event switch, where the domain is the master. */
+  unsigned char calling_context;
+  unsigned int calling_context_on;
 } lexgion_trace_config_t;
+#define PINSIGHT_CC_UNSET 0
+#define PINSIGHT_CC_OFF 1
+#define PINSIGHT_CC_ON 2
+void pinsight_config_resolve_calling_context(void);
+/* A copy of [Lexgion.default] is the start of every other lexgion config;
+ * what that section wrote for calling_context is not part of the start. */
+static inline void
+lexgion_config_from_default(lexgion_trace_config_t *lc,
+                            const lexgion_trace_config_t *def) {
+  *lc = *def;
+  lc->calling_context = PINSIGHT_CC_UNSET;
+  lc->calling_context_on = 0;
+}
 
 // Default rate trace config: trace every execution,
 // no limit on the number of traces, start from the first execution

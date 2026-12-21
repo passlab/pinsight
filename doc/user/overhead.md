@@ -21,7 +21,7 @@ in a loop.
 | `python.ccall` | a call of `len()` |
 | `python.cmethod` | a call of `d.get(1)`, a method of a dict |
 
-Each unit runs in seven cases (the OpenMP units in eight):
+Each unit runs in seven cases (the OpenMP units in nine):
 
 | Case | What it shows |
 |---|---|
@@ -31,6 +31,7 @@ Each unit runs in seven cases (the OpenMP units in eight):
 | TRACING, quota used up | a region whose `max_num_traces` is reached: it is no longer traced. This is most of a long run. A session is recording |
 | TRACING, no session | every event goes as far as the tracepoint; no session records it |
 | TRACING, session | every event is written to a session |
+| TRACING, calling context (OpenMP units only) | the same with `calling_context = on`: the records carry the node of their calling context, and the stack is walked where a construct begins |
 
 Two numbers per unit and case:
 
@@ -149,6 +150,41 @@ against a program that was in STANDBY all along:
 | `openmp.parallel.1` | 45 (28 %) | 63 (39 %) | 378 (27 %) | 453 (32 %) |
 | `openmp.parallel.4` | 85 (8 %) | 143 (14 %) | | |
 | `openmp.for.1` | 31 (7 %) | 87 (19 %) | 237 (5 %) | 620 (14 %) |
+
+**OpenMP with calling context** (2026-12-20, the machine in use; the two
+time columns of a row were measured in the same minutes, when the records
+still had `omp_team_num`, about 8 ns per record more in both columns). What `calling_context
+= on` adds to a unit that is traced and recorded:
+
+| Unit | TRACING, session: ns | with calling context: ns | added | TRACING, session: instructions | with calling context | Stack walks per unit |
+|---|---|---|---|---|---|---|
+| `openmp.parallel.1` | 899 | 2,153 | 1,254 | 8,780 | 21,258 | 1 (the region's begin) |
+| `openmp.parallel.4` | 3,237 | 4,461 | 1,224 | | | 1 (the workers take the region's node) |
+| `openmp.for.1` | 1,534 | 3,974 | 2,440 | 15,647 | 40,982 | 2 (the loop's begin, its barrier) |
+
+A walk costs about 1.25 microseconds, as much as six records, whatever the
+depth of the stack: it stops where the stack meets the one the thread had
+at its last walk. So calling context is paid per construct that begins, not
+per record: a parallel region of 4 threads writes 26 records and walks
+once. A library that walked at every record was measured the same day:
+5,426, 20,153 and 8,717 ns for the three units.
+
+With the key off (the default) an OpenMP record costs what it cost before
+2026-12-20: it has the field `calling_context` and no longer has
+`omp_team_num`, which was 0 in every record of an OpenMP thread.
+`openmp.parallel.1` with a session: 8,740 instructions before, 8,780 now;
+`openmp.for.1`: 15,497 and 15,647. A region that is not recorded: 2,609
+and 2,613 with the quota used up, 2,715 and 2,722 without a session.
+
+**What a field costs.** A program that writes LTTng records of 1 to 12
+integer fields and nothing else: 946 instructions for a record of one
+field, 1,176 for 4, 1,462 for 8, 1,753 for 12. That is about 870
+instructions per record and 73 per field; each field is a call of its own
+into LTTng's buffer code. Eight numbers written as one array field cost
+963, as much as one field. The four records of `openmp.parallel.1` have 38
+fields, about 2,770 of the 6,060 instructions the records cost. With
+`calling_context` added and nothing removed the unit was 9,072
+instructions.
 
 How to read it:
 

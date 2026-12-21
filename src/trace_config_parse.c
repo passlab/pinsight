@@ -278,6 +278,21 @@ void parse_config_file(char *filename) {
   /* The whole file is read: give every key that is not a domain's own the
    * value of [Tracing.default] / [Sampling.default], or the built-in one. */
   pinsight_config_resolve_defaults();
+  /* (again in pinsight_load_config, once the domain defaults are filled) */
+  pinsight_config_resolve_calling_context();
+}
+
+/* on | off | 1 | 0 -> 1, 0; -1 and a message for anything else */
+static int parse_on_off(const char *key, const char *val, const char *where) {
+  if (strcasecmp(val, "on") == 0 || strcmp(val, "1") == 0)
+    return 1;
+  if (strcasecmp(val, "off") == 0 || strcmp(val, "0") == 0)
+    return 0;
+  fprintf(stderr,
+          "PInsight Warning: value '%s' of '%s' in %s is not on/off. "
+          "Ignoring.\n",
+          val, key, where);
+  return -1;
 }
 
 static int process_line(char *line) {
@@ -446,7 +461,7 @@ static int parse_section_header(char *line) {
             // key-values apply on top of the correct base.  Also marks
             // codeptr non-NULL so the fill loop in
             // pinsight_load_config() skips this entry.
-            *lg = *lexgion_default_trace_config;
+            lexgion_config_from_default(lg, lexgion_default_trace_config);
             lg->codeptr = (void *)(uintptr_t)(d_idx + 2);
             lg->domain_events[d_idx].set = 1;
             lg->domain_events[d_idx].events =
@@ -626,7 +641,7 @@ static int parse_section_header(char *line) {
       /* forget the section's values: the domains that took them go back to
        * the built-in ones */
       config_defaults.written &=
-          tracing ? ~PINSIGHT_KEY_TRACE_MODE : ~PINSIGHT_KEYS_SAMPLING;
+          tracing ? ~PINSIGHT_KEYS_TRACING : ~PINSIGHT_KEYS_SAMPLING;
       current_section_type = SECTION_NONE;
       return 0;
     }
@@ -955,6 +970,13 @@ static void parse_key_value(char *line) {
       }
       for (int ci = 0; ci < cfg_count; ci++)
         cfgs[ci]->end_action.trigger = trig;
+    } else if (strcmp(key, "calling_context") == 0) {
+      /* the records of the region(s) carry their calling context, or not;
+       * the value in effect is set when the file is read
+       * (pinsight_config_resolve_calling_context) */
+      int v = parse_on_off(key, val, "a Lexgion section");
+      for (int ci = 0; v >= 0 && ci < cfg_count; ci++)
+        cfgs[ci]->calling_context = v ? PINSIGHT_CC_ON : PINSIGHT_CC_OFF;
     } else {
       /* Event switch. Two spellings:
        *   Domain.EventName = on|off   (any lexgion section)
@@ -1062,12 +1084,19 @@ static void parse_key_value(char *line) {
     if (strcmp(key, "trace_mode") == 0) {
       config_defaults.trace_mode = parse_trace_mode_value(val);
       config_defaults.written |= PINSIGHT_KEY_TRACE_MODE;
+    } else if (strcmp(key, "calling_context") == 0) {
+      int v = parse_on_off(key, val, "[Tracing.default]");
+      if (v >= 0) {
+        config_defaults.calling_context = (unsigned char)v;
+        config_defaults.written |= PINSIGHT_KEY_CALLING_CONTEXT;
+      }
     } else {
       /* an event switch, a punit range or a domain setting exists in one
        * domain only */
       fprintf(stderr,
               "PInsight ERROR: '%s' is not valid in [Tracing.default], which "
-              "takes trace_mode only. An event switch, a punit range or a "
+              "takes trace_mode and calling_context. An event switch, a "
+              "punit range or a "
               "domain setting belongs to one domain: write it in that "
               "domain's [<Domain>.tracing] section. Ignoring the key.\n",
               key);
@@ -1203,6 +1232,24 @@ static void parse_key_value(char *line) {
           /* Re-arm auto-trigger only when the mode actually changed */
           if (new_mode != old_mode)
             domain_trace_config[current_domain_idx].mode_change_fired = 0;
+        }
+      }
+      d = NULL; // handled; skip event lookup below
+    }
+
+    // calling_context: the domain's value, [Domain.tracing] only
+    if (d && strcmp(key, "calling_context") == 0) {
+      if (current_section_type != SECTION_DOMAIN_TRACING) {
+        fprintf(stderr,
+                "PInsight Warning: calling_context is not valid in a punit "
+                "section of [%s.tracing]. Ignoring.\n",
+                d->name);
+      } else {
+        int v = parse_on_off(key, val, "a [Domain.tracing] section");
+        if (v >= 0) {
+          domain_trace_config[current_domain_idx].calling_context =
+              (unsigned char)v;
+          domain_own_keys[current_domain_idx] |= PINSIGHT_KEY_CALLING_CONTEXT;
         }
       }
       d = NULL; // handled; skip event lookup below
@@ -1424,7 +1471,7 @@ static void reset_domain_trace_config(int domain_idx) {
       pinsight_default_settings(domain_idx);
   /* no own trace_mode left: the domain takes [Tracing.default] again, when
    * the file has been read */
-  domain_own_keys[domain_idx] &= ~PINSIGHT_KEY_TRACE_MODE;
+  domain_own_keys[domain_idx] &= ~PINSIGHT_KEYS_TRACING;
 }
 
 static void reset_lexgion_config(lexgion_trace_config_t *lg) {
@@ -1432,7 +1479,7 @@ static void reset_lexgion_config(lexgion_trace_config_t *lg) {
     return;
   void *saved_ptr = lg->codeptr;
   // Copy defaults from global lexgion default
-  *lg = *lexgion_default_trace_config;
+  lexgion_config_from_default(lg, lexgion_default_trace_config);
   lg->codeptr = saved_ptr; // Restore codeptr
 }
 
@@ -1661,6 +1708,8 @@ static void lexgion_config_inherit_events(lexgion_trace_config_t *lc) {
       lc->domain_events[d].events = domain_trace_config[d].events;
     }
   }
+  /* calling_context is taken as this file writes it in the section */
+  lc->calling_context = PINSIGHT_CC_UNSET;
   lc->inherit_gen = config_parse_gen;
 }
 
@@ -1685,7 +1734,7 @@ static lexgion_trace_config_t *alloc_lexgion_config(void) {
     return NULL;
   }
   lexgion_trace_config_t *lc = &lexgion_trace_config[num_lexgion_trace_configs++];
-  *lc = *lexgion_default_trace_config;
+  lexgion_config_from_default(lc, lexgion_default_trace_config);
   lc->removed = 0;
   lc->inherit_gen = 0; /* force the default inheritance below */
   lexgion_config_inherit_events(lc);

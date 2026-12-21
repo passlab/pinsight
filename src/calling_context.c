@@ -142,11 +142,17 @@ static uint64_t now_ns(void) {
   return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-/* ---- the library's own address range ---- */
+/* ---- the address range of a loaded object ---- */
 
-static int own_range_cb(struct dl_phdr_info *info, size_t size, void *arg) {
+typedef struct {
+  uintptr_t here, start, end;
+  int index, found_at; /* 0 is the executable */
+} cct_range_t;
+
+static int range_cb(struct dl_phdr_info *info, size_t size, void *arg) {
   (void)size;
-  uintptr_t here = (uintptr_t)arg, lo = ~(uintptr_t)0, hi = 0;
+  cct_range_t *r = arg;
+  uintptr_t lo = ~(uintptr_t)0, hi = 0;
   for (int k = 0; k < info->dlpi_phnum; k++) {
     const ElfW(Phdr) *ph = &info->dlpi_phdr[k];
     if (ph->p_type != PT_LOAD)
@@ -157,15 +163,30 @@ static int own_range_cb(struct dl_phdr_info *info, size_t size, void *arg) {
     if (a + ph->p_memsz > hi)
       hi = a + ph->p_memsz;
   }
-  if (here < lo || here >= hi)
+  int index = r->index++;
+  if (r->here < lo || r->here >= hi)
     return 0;
-  own_start = lo;
-  own_len = hi - lo;
+  r->start = lo;
+  r->end = hi;
+  r->found_at = index;
   return 1;
 }
 
+void pinsight_calling_context_library_range(const void *addr, uintptr_t *start,
+                                            uintptr_t *end) {
+  cct_range_t r = {(uintptr_t)addr, 0, 0, 0, -1};
+  dl_iterate_phdr(range_cb, &r);
+  if (r.found_at <= 0) /* in no object, or in the executable */
+    r.start = r.end = 0;
+  *start = r.start;
+  *end = r.end;
+}
+
 void pinsight_calling_context_init(void) {
-  dl_iterate_phdr(own_range_cb, (void *)(uintptr_t)&pinsight_calling_context);
+  cct_range_t r = {(uintptr_t)&pinsight_calling_context, 0, 0, 0, -1};
+  dl_iterate_phdr(range_cb, &r);
+  own_start = r.start;
+  own_len = r.end - r.start;
   /* A session that records the event when the program starts was there
    * before it: LTTng's start function has waited for the session's buffers
    * (LTTNG_UST_REGISTER_TIMEOUT), nothing written from here on is lost, and

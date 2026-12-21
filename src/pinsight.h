@@ -133,6 +133,11 @@ typedef struct lexgion_record_t {
                            * thread (recursion), and because threads of an
                            * OpenMP team emit events of an instance after the
                            * lexgion has started its next one. */
+  unsigned int calling_context; /* the node of the instance's calling
+                                 * context (calling_context.h), for the records
+                                 * of the instance after its begin record.
+                                 * Written and read only by a domain that uses
+                                 * it (OpenMP): a push does not clear it. */
 } lexgion_record_t;
 
 extern domain_trace_config_t domain_trace_config[];
@@ -159,13 +164,12 @@ extern domain_trace_config_t domain_trace_config[];
  * domains read it through pinsight_openmp_public() and need no OMPT type and
  * no thread-local variable of the OpenMP domain. */
 typedef struct pinsight_openmp_public {
-  int team_num;   /* never set so far: 0 on every OpenMP thread */
   int thread_num; /* the thread's number in its team */
 } pinsight_openmp_public_t;
 
 #ifdef PINSIGHT_OPENMP
 extern int OpenMP_domain_index;
-/* what a thread that OpenMP has not used reports: -1, -1 */
+/* what a thread that OpenMP has not used reports: -1 */
 extern const pinsight_openmp_public_t pinsight_openmp_public_none;
 /* The OpenMP numbers of thread t; t is the calling thread's own object. */
 static inline const pinsight_openmp_public_t *

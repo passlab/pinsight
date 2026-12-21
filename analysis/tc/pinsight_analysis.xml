@@ -76,7 +76,10 @@
 
 		<location id="OMPTeamThread">
 			<stateAttribute type="constant" value="OMP Team" />
-			<stateAttribute type="eventField" value="omp_team_num" />
+			<!-- the records had a field omp_team_num until 2026-12-20; it was 0
+			     in every record of an OpenMP thread. The constant keeps the
+			     attribute tree, and the views that walk it, as they were -->
+			<stateAttribute type="constant" value="0" />
 			<stateAttribute type="constant" value="OMP Thread" />
 			<stateAttribute type="eventField" value="omp_thread_num" />
 		</location>

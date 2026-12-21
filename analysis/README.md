@@ -104,6 +104,12 @@ Notes:
   `find(host, pid, address, t_ns)` gives the object an address belongs to
   and the address in its file; `file_build_id(path)` the build-id of a file
   on this machine.
+  And the calling context of records (`doc/user/trace_records.md`, section
+  5): `CallTree` holds the `cct_node` records of a trace; `path(id)` gives
+  the nodes of a record's `calling_context`, outermost first, and after
+  `resolve(libs)` `functions(id)` their function names and `label(id)` the
+  function, the source line and the inlined functions of one node
+  (`AddressNames` runs `addr2line` once per file).
 - `tc/check_xml.py --trace <trace_dir> tc/*.xml` checks the TraceCompass XML
   analyses against the records of a trace: it lists every event handler
   that reads a field its record does not have. Run it after a change to a
