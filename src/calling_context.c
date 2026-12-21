@@ -46,6 +46,18 @@
  * record walks its whole stack: correct, and as slow as a backtrace
  * (-DPINSIGHT_CCT_WALK_ALL builds that way on x86-64, for the test).
  *
+ * No walk at all. A function of PInsight that the program calls directly
+ * (an MPI wrapper) knows the innermost frame of the path without unwinding:
+ * its own canonical frame address and return address are what the unwinder
+ * reports as cfa and ip of its caller's frame. If the innermost remembered
+ * frame that is still on the stack is that frame, and the check of the
+ * frames below holds, the path is the remembered one and its node is
+ * returned: one comparison and one load per frame
+ * (pinsight_calling_context_at). Anything else is a walk as above. A call
+ * made again from the same place, with the same callers at the same call
+ * sites, costs no walk, also when the callers have returned and were
+ * called again in between.
+ *
  * PInsight's own frames. The innermost frames of every walk are the
  * library's: this function and the domain's callback. Remembered, they
  * would be cut and entered again at every record. Frames at the innermost
@@ -143,7 +155,7 @@ typedef struct pinsight_cct {
   const cct_node_t *base_src;
   uint32_t base_src_id;
   /* counters */
-  unsigned long records, full_walks, steps, full_records;
+  unsigned long records, full_walks, steps, full_records, no_walks;
   cct_frame_t frame[PINSIGHT_CCT_MAX_FRAMES]; /* outermost first */
   cct_node_t *node[PINSIGHT_CCT_MAX_FRAMES];  /* the node of each frame */
 } pinsight_cct_t;
@@ -156,7 +168,7 @@ static int was_enabled;          /* the event was recorded at the last call */
 static uint64_t settle_until_ns; /* end of a new session's first 100 ms */
 /* sums over the threads that have exited */
 static unsigned long sum_records, sum_full_walks, sum_steps, sum_nodes,
-    sum_full_records, sum_threads, sum_threads_full;
+    sum_full_records, sum_threads, sum_threads_full, sum_no_walks;
 
 static uint64_t now_ns(void) {
   struct timespec ts;
@@ -204,6 +216,44 @@ void pinsight_calling_context_library_range(const void *addr, uintptr_t *start,
   *end = r.end;
 }
 
+typedef struct {
+  const char *prefix;
+  size_t len;
+  uintptr_t start, end;
+} cct_named_t;
+
+static int named_cb(struct dl_phdr_info *info, size_t size, void *arg) {
+  (void)size;
+  cct_named_t *r = arg;
+  const char *base = info->dlpi_name ? strrchr(info->dlpi_name, '/') : NULL;
+  base = base ? base + 1 : (info->dlpi_name ? info->dlpi_name : "");
+  if (strncmp(base, r->prefix, r->len) != 0)
+    return 0;
+  uintptr_t lo = ~(uintptr_t)0, hi = 0;
+  for (int k = 0; k < info->dlpi_phnum; k++) {
+    const ElfW(Phdr) *ph = &info->dlpi_phdr[k];
+    if (ph->p_type != PT_LOAD)
+      continue;
+    uintptr_t a = info->dlpi_addr + ph->p_vaddr;
+    if (a < lo)
+      lo = a;
+    if (a + ph->p_memsz > hi)
+      hi = a + ph->p_memsz;
+  }
+  r->start = lo;
+  r->end = hi;
+  return 1;
+}
+
+int pinsight_calling_context_library_named(const char *prefix,
+                                           pinsight_cct_range_t *range) {
+  cct_named_t r = {prefix, strlen(prefix), 0, 0};
+  dl_iterate_phdr(named_cb, &r);
+  range->start = r.start;
+  range->end = r.end;
+  return r.end != 0;
+}
+
 void pinsight_calling_context_init(void) {
   cct_range_t r = {(uintptr_t)&pinsight_calling_context, 0, 0, 0, -1};
   dl_iterate_phdr(range_cb, &r);
@@ -225,7 +275,8 @@ void pinsight_calling_context_init(void) {
 
 typedef struct {
   pinsight_cct_t *s;
-  uintptr_t skip_start, skip_len;
+  const pinsight_cct_range_t *skip; /* the caller's ranges to leave out */
+  int nskip;
   int i;         /* the innermost remembered frame not yet dealt with */
   int connected; /* the walk met the remembered stack */
   int in_skip;   /* still among the innermost frames that are left out */
@@ -245,7 +296,12 @@ static inline void walk_push(cct_walk_t *a, uint64_t cfa, uint64_t ip) {
 }
 
 static inline int walk_skips(const cct_walk_t *a, uintptr_t ip) {
-  return ip - own_start < own_len || ip - a->skip_start < a->skip_len;
+  if (ip - own_start < own_len)
+    return 1;
+  for (int k = 0; k < a->nskip; k++)
+    if (ip - a->skip[k].start < a->skip[k].end - a->skip[k].start)
+      return 1;
+  return 0;
 }
 
 /* Frame i is live as remembered. Are the frames below it? Returns the index
@@ -398,8 +454,15 @@ static inline void node_records(const pinsight_cct_t *s, cct_node_t *n,
   }
 }
 
-static uint32_t cct_take(pinsight_thread_t *t, uintptr_t skip_start,
-                         uintptr_t skip_end, const cct_node_t **node) {
+/* at_cfa, at_ip: the innermost frame of the path as the caller knows it, or
+ * 0, 0 (see "No walk at all" at the head of the file).
+ *   Inlined into each of the entries below: as a function of its own it
+ * would be one more frame of PInsight's at the innermost end of every walk,
+ * and a frame costs the unwinder about 1,200 instructions (measured: 2,500
+ * more per worksharing loop, which walks twice). */
+static inline __attribute__((always_inline)) uint32_t
+cct_take(pinsight_thread_t *t, const pinsight_cct_range_t *skip, int nskip,
+         const cct_node_t **node, uintptr_t at_cfa, uintptr_t at_ip) {
   if (node)
     *node = NULL;
   if (!lttng_ust_tracepoint_enabled(pinsight_cct_lttng_ust, cct_node)) {
@@ -416,12 +479,40 @@ static uint32_t cct_take(pinsight_thread_t *t, uintptr_t skip_start,
   unsigned int burst = pinsight_manifest_burst_count();
   uint32_t epoch = burst + session_gen_now() + 1;
 
+#if defined(__x86_64__) && !defined(PINSIGHT_CCT_WALK_ALL)
+  /* The innermost frame is known: is it the remembered one, with all the
+   * frames below it as remembered? (Not at the first record after a
+   * manifest burst, which walks the whole stack.) */
+  if (at_cfa != 0 && s->depth > 0 && s->walk_burst == burst) {
+    int i = s->depth - 1;
+    while (i >= 0 && s->frame[i].cfa < at_cfa)
+      i--; /* returned */
+    /* the frame given is checked as the remembered ones are: its return
+     * address is at its cfa - 8, or the caller's cfa is not one */
+    if (i >= 0 && s->frame[i].cfa == at_cfa && s->frame[i].ip == at_ip &&
+        *(const uint64_t *)(at_cfa - 8) == at_ip &&
+        walk_check_below(s->frame, i) < 0) {
+      cct_node_t *n = s->node[i];
+      s->depth = i + 1;
+      s->records++;
+      s->no_walks++;
+      node_records(s, n, epoch);
+      if (node)
+        *node = n;
+      return n->id;
+    }
+  }
+#else
+  (void)at_cfa;
+  (void)at_ip;
+#endif
+
   /* The walk. The fields are set one by one: an initializer would clear
    * the 8 KB of new_rev at every record. */
   cct_walk_t a;
   a.s = s;
-  a.skip_start = skip_start;
-  a.skip_len = skip_end - skip_start;
+  a.skip = skip;
+  a.nskip = nskip;
   a.connected = 0;
   a.in_skip = 1;
   a.bad = PINSIGHT_CCT_MAX_FRAMES;
@@ -477,13 +568,29 @@ static uint32_t cct_take(pinsight_thread_t *t, uintptr_t skip_start,
 
 uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
                                   uintptr_t skip_end) {
-  return cct_take(t, skip_start, skip_end, NULL);
+  pinsight_cct_range_t r = {skip_start, skip_end};
+  return cct_take(t, &r, skip_end != skip_start, NULL, 0, 0);
 }
 
 uint32_t pinsight_calling_context_node(pinsight_thread_t *t,
                                        uintptr_t skip_start, uintptr_t skip_end,
                                        const pinsight_cct_node_t **node) {
-  return cct_take(t, skip_start, skip_end, node);
+  pinsight_cct_range_t r = {skip_start, skip_end};
+  return cct_take(t, &r, skip_end != skip_start, node, 0, 0);
+}
+
+uint32_t pinsight_calling_context_ranges(pinsight_thread_t *t,
+                                         const pinsight_cct_range_t *skip,
+                                         int nskip) {
+  return cct_take(t, skip, nskip, NULL, 0, 0);
+}
+
+uint32_t pinsight_calling_context_at(pinsight_thread_t *t, uintptr_t cfa,
+                                     uintptr_t ip,
+                                     const pinsight_cct_range_t *skip,
+                                     int nskip,
+                                     const pinsight_cct_node_t **node) {
+  return cct_take(t, skip, nskip, node, cfa, ip);
 }
 
 void pinsight_calling_context_define(pinsight_thread_t *t,
@@ -568,6 +675,7 @@ static void sums_add(const pinsight_cct_t *s) {
   __atomic_fetch_add(&sum_steps, s->steps, __ATOMIC_RELAXED);
   __atomic_fetch_add(&sum_nodes, s->num_nodes, __ATOMIC_RELAXED);
   __atomic_fetch_add(&sum_full_records, s->full_records, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&sum_no_walks, s->no_walks, __ATOMIC_RELAXED);
   __atomic_fetch_add(&sum_threads, 1, __ATOMIC_RELAXED);
   if (s->full_records)
     __atomic_fetch_add(&sum_threads_full, 1, __ATOMIC_RELAXED);
@@ -607,9 +715,10 @@ void pinsight_calling_context_fini(void) {
     fprintf(stderr,
             "PInsight: calling context: %lu thread(s), %lu record(s), %lu "
             "node(s), %lu walk(s) of a whole stack, %.2f frames walked per "
-            "record\n",
+            "record, %lu record(s) without a walk\n",
             sum_threads, sum_records, sum_nodes, sum_full_walks,
-            sum_records ? (double)sum_steps / (double)sum_records : 0.0);
+            sum_records ? (double)sum_steps / (double)sum_records : 0.0,
+            sum_no_walks);
 }
 
 /* ---- for tests ---- */
@@ -636,7 +745,17 @@ static _Unwind_Reason_Code truth_cb(struct _Unwind_Context *uc, void *p) {
 }
 
 uint32_t pinsight_calling_context_test(uint64_t *ips, int max, int *depth) {
-  uint32_t id = pinsight_calling_context(pinsight_thread_self(), 0, 0);
+  /* With PINSIGHT_CALLING_CONTEXT_TEST_AT set, as a wrapper that the program
+   * calls directly: this function's own frame address and return address
+   * are the caller's cfa and ip. */
+  static int at = -1;
+  if (at < 0)
+    at = getenv("PINSIGHT_CALLING_CONTEXT_TEST_AT") != NULL;
+  uint32_t id =
+      at ? pinsight_calling_context_at(
+               pinsight_thread_self(), (uintptr_t)__builtin_dwarf_cfa(),
+               (uintptr_t)__builtin_return_address(0), NULL, 0, NULL)
+         : pinsight_calling_context(pinsight_thread_self(), 0, 0);
   if (ips == NULL)
     return id;
   cct_truth_t a;

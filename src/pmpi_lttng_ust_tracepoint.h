@@ -46,12 +46,15 @@ extern "C" {
     const void *, codeptr
 /* The fields of every MPI record: pid, mpirank and tid as in every domain
  * (common_tp_fields_global_lttng_ust_tracepoint.h), omp_thread_num in a build
- * with OpenMP, and the address the MPI call returns to. */
+ * with OpenMP, the address the MPI call returns to, and the calling context:
+ * there is no argument left for it (see above), so it is read from the
+ * thread's object, where the wrapper puts it before each record. */
 #define COMMON_LTTNG_UST_TP_FIELDS_PMPI \
     COMMON_LTTNG_UST_TP_FIELDS_PROCESS \
     COMMON_LTTNG_UST_TP_FIELDS_THREAD_OF(t) \
     COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM_OF(t) \
-    lttng_ust_field_integer_hex(unsigned long int, mpi_codeptr, (unsigned long int)(codeptr))
+    lttng_ust_field_integer_hex(unsigned long int, mpi_codeptr, (unsigned long int)(codeptr)) \
+    COMMON_LTTNG_UST_TP_FIELDS_CALLING_CONTEXT(t->calling_context_id)
 
 /* int MPI_Init(int *argc, char ***argv) */
 LTTNG_UST_TRACEPOINT_EVENT(

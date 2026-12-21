@@ -71,8 +71,51 @@ void pinsight_calling_context_init(void);
 uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
                                   uintptr_t skip_end);
 
+/** An address range [start, end) of code. */
+typedef struct {
+  uintptr_t start, end;
+} pinsight_cct_range_t;
+
+/**
+ * pinsight_calling_context() for a domain whose runtime is several
+ * libraries: the frames at the innermost end whose return address is in one
+ * of the `nskip` ranges are left out (CUDA: the runtime, the driver and
+ * CUPTI lie between the program's call and PInsight's callback).
+ */
+uint32_t pinsight_calling_context_ranges(pinsight_thread_t *t,
+                                         const pinsight_cct_range_t *skip,
+                                         int nskip);
+
+/**
+ * The address range of the loaded shared library whose file name begins
+ * with `prefix` ("libcudart.so"), the first one if there are several.
+ * Returns 0, and an empty range, if no such library is loaded.
+ */
+int pinsight_calling_context_library_named(const char *prefix,
+                                           pinsight_cct_range_t *range);
+
 /** A node of a thread's tree; only its address is used outside. */
 typedef struct pinsight_cct_node pinsight_cct_node_t;
+
+/**
+ * The calling context when the caller knows the innermost frame of the path
+ * without unwinding: `cfa` and `ip` as the unwinder reports them for that
+ * frame. In a function of PInsight that the program calls directly (an MPI
+ * wrapper), they are that function's own __builtin_dwarf_cfa() and
+ * __builtin_return_address(0); take them in the function itself, not in one
+ * it calls. If the thread's remembered stack has this frame, with the
+ * frames below it unchanged, the node is returned without a walk; otherwise
+ * the stack is walked as by pinsight_calling_context_ranges(). On other
+ * architectures than x86-64 it always walks. A `cfa` that is not the frame's
+ * (the stack does not hold `ip` just below it) is not believed: the stack
+ * is walked.
+ * `node` may be NULL.
+ */
+uint32_t pinsight_calling_context_at(pinsight_thread_t *t, uintptr_t cfa,
+                                     uintptr_t ip,
+                                     const pinsight_cct_range_t *skip,
+                                     int nskip,
+                                     const pinsight_cct_node_t **node);
 
 /**
  * pinsight_calling_context(), and the node itself in *node: NULL where the

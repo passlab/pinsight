@@ -165,6 +165,11 @@ typedef struct pinsight_thread {
    * paths. NULL until the thread writes such a record; freed when the
    * thread exits. For the owner thread only. ---- */
   struct pinsight_cct *calling_context;
+  /* The calling context of the record the thread is writing: the id that
+   * the events of a domain without a free argument read from here (MPI,
+   * CUDA; common_tp_fields_global_lttng_ust_tracepoint.h). The domain sets
+   * it right before each of its records, also to 0. */
+  unsigned int calling_context_id;
 
   /* ---- the two arrays come last, so that the fields above share the
    * first page and the pages of the arrays can be given back on their own

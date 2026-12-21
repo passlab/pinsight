@@ -376,8 +376,8 @@ is a service like energy — plain section, two keys:
 their calling context: the chain of calls that led to the region, as the id
 of a node of a call tree that PInsight writes into the trace
 ([trace_records.md](trace_records.md), section 5). It is off unless a
-section turns it on. So far the OpenMP records have it; MPI, CUDA and HIP
-follow.
+section turns it on. The OpenMP, MPI and CUDA records have it; HIP
+follows.
 
 The key can be written at five levels. The value of a region is the first
 that is written, from the most specific to the least:
@@ -423,11 +423,13 @@ event switch, where the domain's switch is the master.
   the next level.
 - **Not valid** in a `[Domain.PunitKind(Set)]` section and in the sampling
   sections.
-- **Cost.** With the key off a record costs what it cost before the field
-  existed (the field took the place of `omp_team_num`). With it on, the stack is walked
-  where a construct begins, which costs about as much as writing six
-  records: see [overhead.md](overhead.md). A region that is not traced
-  (rate control, the mode) pays nothing.
+- **Cost.** With the key off a record costs the writing of one more field
+  (about 75 instructions; none for an OpenMP record, where the field took
+  the place of `omp_team_num`). With it on, the stack is walked where a
+  construct or a call begins, which costs about as much as writing six
+  records; an MPI call and a parallel region that are made again from the
+  same place take no walk. See [overhead.md](overhead.md). A region that is
+  not traced (rate control, the mode) pays nothing.
 - **A library built without `PINSIGHT_CALLING_CONTEXT`** has no such field
   in its records; `calling_context = on` is reported with a warning.
 

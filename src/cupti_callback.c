@@ -17,6 +17,26 @@
 #include <unistd.h>
 
 int CUDA_domain_index;
+#ifdef PINSIGHT_CALLING_CONTEXT
+#include "calling_context.h"
+/* The libraries between the program's call of a CUDA function and
+ * PInsight's callback: the runtime, the driver and CUPTI. Their frames at
+ * the innermost end of a walk are left out, so that a path ends at the
+ * program's call. Looked up by name at the first walk, when all three are
+ * loaded. */
+static pinsight_cct_range_t cuda_runtime_range[3];
+static int cuda_runtime_ranges = -1; /* -1: not looked up yet */
+static __attribute__((noinline)) void cuda_runtime_ranges_init(void) {
+  static const char *const name[] = {"libcupti.so", "libcuda.so",
+                                     "libcudart.so"};
+  int n = 0;
+  for (int k = 0; k < 3; k++)
+    if (pinsight_calling_context_library_named(name[k], &cuda_runtime_range[n]))
+      n++;
+  /* several threads can get here at once: they write the same values */
+  __atomic_store_n(&cuda_runtime_ranges, n, __ATOMIC_RELEASE);
+}
+#endif
 domain_info_t *CUDA_domain_info;
 domain_trace_config_t *CUDA_trace_config;
 
@@ -529,6 +549,40 @@ static inline void cuda_calibrate_once(void) {
  *   6. Per-cbid dispatch: lexgion begin/end + rate + trace
  * ================================================================ */
 
+/* THE CALLING CONTEXT OF A CUDA RECORD (the field calling_context)
+ * The enter of a runtime call walks the stack, if the call is recorded and
+ * the configuration has calling_context on for its region
+ * (lexgion_trace_config_t.calling_context_on); the exit record carries the
+ * same node, kept in the call's lexgion record. The id goes to the record
+ * through the thread's object: the events have no argument left, and it is
+ * set at every enter, also to 0. The records of device activity, which
+ * another thread writes later, have no calling context.
+ *   A CUDA region is a runtime function or a kernel, not a call site, so the
+ * calling context is what tells two calls of cudaMemcpy apart. */
+#ifdef PINSIGHT_CALLING_CONTEXT
+#define CUDA_CC_SET(t, cc) ((t)->calling_context_id = (cc))
+static inline void cuda_calling_context(pinsight_thread_t *t,
+                                        lexgion_record_t *record,
+                                        const lexgion_t *lgp) {
+  unsigned int cc = 0;
+  if (record->trace_bit) {
+    const lexgion_trace_config_t *tc = lgp->trace_config;
+    if (tc != NULL && ((tc->calling_context_on >> CUDA_domain_index) & 1)) {
+      if (__builtin_expect(
+              __atomic_load_n(&cuda_runtime_ranges, __ATOMIC_ACQUIRE) < 0, 0))
+        cuda_runtime_ranges_init();
+      cc = pinsight_calling_context_ranges(t, cuda_runtime_range,
+                                           cuda_runtime_ranges);
+    }
+  }
+  record->calling_context = cc;
+  CUDA_CC_SET(t, cc);
+}
+#else
+#define CUDA_CC_SET(t, cc) ((void)0)
+#define cuda_calling_context(t, record, lgp) ((void)0)
+#endif
+
 void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
                                    CUpti_CallbackId cbid,
                                    const CUpti_CallbackData *cbInfo) {
@@ -597,6 +651,9 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
     lexgion_drop_leftover(t, CUDA_domain_index);
   } else if (!lexgion_top_is_domain(t, CUDA_domain_index)) {
     return; /* the enter of this call was not recorded */
+  } else {
+    /* the exit record carries the calling context of the call's enter */
+    CUDA_CC_SET(t, top_lexgion(t)->calling_context);
   }
 
   /* 4. Deferred Activity API init + one-shot clock calibration (first
@@ -689,6 +746,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         record->trace_bit = 1; /* the end reads it from this instance */
         lexgion_trace_commit(lgp);
       }
+      cuda_calling_context(t, record, lgp);
 
       if (record->trace_bit) {
         cudaStream_t stream;
@@ -771,6 +829,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         record->trace_bit = 1; /* the end reads it from this instance */
         lexgion_trace_commit(lgp);
       }
+      cuda_calling_context(t, record, lgp);
 
       if (record->trace_bit) {
         const char *funName = cbInfo->functionName;
@@ -826,6 +885,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         record->trace_bit = 1; /* the end reads it from this instance */
         lexgion_trace_commit(lgp);
       }
+      cuda_calling_context(t, record, lgp);
 
       if (record->trace_bit) {
         const char *funName = cbInfo->functionName;
@@ -887,6 +947,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         record->trace_bit = 1; /* the end reads it from this instance */
         lexgion_trace_commit(lgp);
       }
+      cuda_calling_context(t, record, lgp);
 
       if (record->trace_bit) {
         size_t size = p->size;
@@ -937,6 +998,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         record->trace_bit = 1; /* the end reads it from this instance */
         lexgion_trace_commit(lgp);
       }
+      cuda_calling_context(t, record, lgp);
 
       if (record->trace_bit) {
         void *dev_ptr = p->devPtr;
@@ -987,6 +1049,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         record->trace_bit = 1; /* the end reads it from this instance */
         lexgion_trace_commit(lgp);
       }
+      cuda_calling_context(t, record, lgp);
 
       if (record->trace_bit) {
         uint64_t timeStamp = cuda_fast_timestamp();
@@ -1045,6 +1108,7 @@ void CUPTIAPI CUPTI_callback_lttng(void *userdata, CUpti_CallbackDomain domain,
         record->trace_bit = 1; /* the end reads it from this instance */
         lexgion_trace_commit(lgp);
       }
+      cuda_calling_context(t, record, lgp);
 
       if (record->trace_bit) {
         uint64_t timeStamp = cuda_fast_timestamp();

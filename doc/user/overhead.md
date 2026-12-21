@@ -21,7 +21,8 @@ in a loop.
 | `python.ccall` | a call of `len()` |
 | `python.cmethod` | a call of `d.get(1)`, a method of a dict |
 
-Each unit runs in seven cases (the OpenMP units in nine):
+Each unit runs in seven cases (the MPI and CUDA units in eight, the OpenMP
+units in nine):
 
 | Case | What it shows |
 |---|---|
@@ -31,7 +32,7 @@ Each unit runs in seven cases (the OpenMP units in nine):
 | TRACING, quota used up | a region whose `max_num_traces` is reached: it is no longer traced. This is most of a long run. A session is recording |
 | TRACING, no session | every event goes as far as the tracepoint; no session records it |
 | TRACING, session | every event is written to a session |
-| TRACING, calling context (OpenMP units only) | the same with `calling_context = on`: the records carry the node of their calling context, and the stack is walked where a construct begins |
+| TRACING, calling context (OpenMP, MPI and CUDA units) | the same with `calling_context = on`: the records carry the node of their calling context, and the stack is walked where a construct or a call begins, unless PInsight knows without a walk that the place is the one of the last record |
 
 Two numbers per unit and case:
 
@@ -151,30 +152,56 @@ against a program that was in STANDBY all along:
 | `openmp.parallel.4` | 85 (8 %) | 143 (14 %) | | |
 | `openmp.for.1` | 31 (7 %) | 87 (19 %) | 237 (5 %) | 620 (14 %) |
 
-**OpenMP with calling context** (2026-12-20, the machine in use; the two
-time columns of a row were measured in the same minutes, when the records
-still had `omp_team_num`, about 8 ns per record more in both columns). What `calling_context
-= on` adds to a unit that is traced and recorded:
+**With calling context** (2026-12-20, the machine in use; the columns of a
+row were measured in the same minutes). What `calling_context = on` adds to
+a unit that is traced and recorded:
 
-| Unit | TRACING, session: ns | with calling context: ns | added | TRACING, session: instructions | with calling context | Stack walks per unit |
-|---|---|---|---|---|---|---|
-| `openmp.parallel.1` | 899 | 2,153 | 1,254 | 8,780 | 21,258 | 1 (the region's begin) |
-| `openmp.parallel.4` | 3,237 | 4,461 | 1,224 | | | 1 (the workers take the region's node and hang their own paths under it, without a walk) |
-| `openmp.for.1` | 1,534 | 3,974 | 2,440 | 15,647 | 40,982 | 2 (the loop's begin, its barrier) |
+| Unit | TRACING, session: ns | with calling context: ns | TRACING, session: instructions | with calling context | Stack walks per unit |
+|---|---|---|---|---|---|
+| `openmp.parallel.1` | 883 | 924 | 8,794 | 9,065 | none: the region is begun again from the same place |
+| `openmp.parallel.4` | 3,582 | 3,436 | | | none (the workers take the region's node and hang their own paths under it) |
+| `openmp.for.1` | 1,601 | 4,091 | 15,647 | 41,160 | 2 (the loop's begin, its barrier) |
+| `mpi.sendrecv` | 525 | 535 | 4,978 | 5,115 | none: the call is made again from the same place |
+| `cuda.sync` | 1,035 | 3,332 | 9,157 | 27,877 | 1 |
+| `cuda.launch` | 6,812 | 10,006 | | | 2 (the launch, the synchronization) |
 
-A walk costs about 1.25 microseconds, as much as six records, whatever the
-depth of the stack: it stops where the stack meets the one the thread had
-at its last walk. So calling context is paid per construct that begins, not
-per record: a parallel region of 4 threads writes 26 records and walks
-once. A library that walked at every record was measured the same day:
-5,426, 20,153 and 8,717 ns for the three units.
+How to read these:
+
+- **A walk costs 1.25 microseconds in OpenMP and about 2 in CUDA**, as much
+  as six to ten records, whatever the depth of the stack: it stops where
+  the stack meets the one the thread had at its last walk. What it costs
+  is the frames between PInsight's callback and the program, about 1,200
+  instructions each: two of PInsight's own, one or two of the OpenMP
+  runtime, five of CUPTI, the CUDA driver and the CUDA runtime.
+- **It is paid per construct or call that begins, not per record.** A
+  parallel region of 4 threads writes 26 records and walks once at most;
+  the end record of a call has the node of its begin record. A library
+  that walked at every OpenMP record was measured the same day: 5,426,
+  20,153 and 8,717 ns for the three OpenMP units.
+- **An MPI call and a parallel region that are made again from the same
+  place take no walk.** PInsight knows the frame that makes the call there
+  without unwinding (its own wrapper is called by it; OMPT reports it), and
+  if it is the frame of the thread's last record, with the same callers at
+  the same call sites, the node is the same. That is the whole of these
+  units, which do one thing in a loop: 10 ns per MPI call and 40 ns per
+  region. The first call from a place, and a call after a record from
+  another place, walk: a program that alternates between two call paths
+  walks at each. A compiler that unrolls a loop of calls makes two call
+  sites of one, which take turns.
+- **A worksharing loop and a CUDA call always walk.** PInsight is not told
+  the frame that makes the call there.
 
 With the key off (the default) an OpenMP record costs what it cost before
 2026-12-20: it has the field `calling_context` and no longer has
 `omp_team_num`, which was 0 in every record of an OpenMP thread.
-`openmp.parallel.1` with a session: 8,740 instructions before, 8,780 now;
+`openmp.parallel.1` with a session: 8,740 instructions before, 8,794 now;
 `openmp.for.1`: 15,497 and 15,647. A region that is not recorded: 2,609
-and 2,613 with the quota used up, 2,715 and 2,722 without a session.
+and 2,622 with the quota used up, 2,715 and 2,739 without a session. An
+MPI and a CUDA record have one field more than before: `mpi.sendrecv` with
+a session went from 4,827 to 4,978 instructions for its two records,
+`cuda.sync` from 8,821 to 9,157; without a session they are unchanged
+(1,622 and 1,628; 5,199 and 5,200). The rows of these units in the two
+tables above are from before the field.
 
 **What a field costs.** A program that writes LTTng records of 1 to 12
 integer fields and nothing else: 946 instructions for a record of one

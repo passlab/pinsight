@@ -16,7 +16,7 @@ with the same fields.
 | `mpirank` | every record of a build with MPI | the MPI rank of the process. -1 until it is known: the launcher's value from the environment (`PMI_RANK`, `OMPI_COMM_WORLD_RANK`) from the start if there is one, the real rank from `MPI_Init` on. -1 for a program that does not use MPI |
 | `tid` | every record, every build | the OS thread id of the thread the record is about. This is the identity of a thread |
 | `omp_thread_num` | OpenMP, MPI, CUDA and HIP records of a build with OpenMP | the thread's number in its current OpenMP team. -1 on a thread OpenMP has not used |
-| `calling_context` | OpenMP records of a build with `PINSIGHT_CALLING_CONTEXT` (the default) | the id of a node of the call tree in the trace: where the program was (section 5). 0: none |
+| `calling_context` | OpenMP, MPI and CUDA records of a build with `PINSIGHT_CALLING_CONTEXT` (the default); not the CUDA device activity records | the id of a node of the call tree in the trace: where the program was (section 5). 0: none |
 | `python_thread_id` | Python records | CPython's own id of the thread; the main thread is 1 |
 
 The host name is not in the records of events. An event's host is the host
@@ -237,6 +237,34 @@ works the same way, level by level.
 A later record carries 0 if the construct's first record was not written,
 for example when the session began in between.
 
+**What the MPI records carry.** The begin record of an MPI call has the
+path to the call: its innermost frame is the function that makes the call,
+at the call. The end record has the same node. An MPI call inside an OpenMP
+region has the region's path in its own, on a worker thread too. In a
+Fortran program the innermost frame is the MPI library's Fortran binding,
+which calls PInsight's wrapper.
+
+**What the CUDA records carry.** The begin record of a runtime call
+(`cudaMemcpy_begin`, `cudaKernelLaunch_begin`, ...) has the path to the
+call, the end record the same node. The frames of CUPTI, the CUDA driver
+and the CUDA runtime library between the program's call and PInsight are
+left out; a program linked with the static CUDA runtime, which `nvcc` does
+by default, has the runtime function as its innermost frame (`... > upload
+> cudaMemcpy`). A kernel launch ends in the stub the compiler makes for the
+kernel (`... > kernel_step > __device_stub__...`). A CUDA region is a
+runtime function or a kernel, not a call site (`cuda_codeptr` is the same
+for every `cudaMemcpy`), so the calling context is what tells two calls
+apart. The device activity records (`cudaKernelActivity`,
+`cudaMemcpyActivity`), which another thread writes later, have no calling
+context; `correlationId` leads from them to the call's record.
+
+**Records without a stack walk.** Where PInsight knows the frame that makes
+the call without unwinding, a call made again from the same place, with
+the same callers at the same call sites, takes its node without a walk: an
+MPI call (the wrapper is called by that frame) and the begin of an OpenMP
+parallel region (OMPT reports that frame). The callers may have returned
+and been called again in between. The path is the same as with a walk.
+
 ## 6. Reading traces written before 2026-12
 
 | Older traces | Now |
@@ -246,7 +274,7 @@ for example when the session began in between.
 | `omp_thread_num`, `omp_team_num` unsigned, 0 on a thread OpenMP had not used | signed, -1 on such a thread. A view with one row per `omp_thread_num` gets a row -1 for those threads |
 | `omp_thread_num`, `omp_team_num` in `enter_pinsight`, `exit_pinsight` | not in these two records |
 | `omp_team_num` in the OpenMP records | removed on 2026-12-20. It was 0 in every record of a thread OpenMP uses; a record without it costs what one with `calling_context` in its place costs |
-| no `calling_context` | the OpenMP records have it, 0 unless the configuration turns it on (section 5) |
+| no `calling_context` | the OpenMP, MPI and CUDA records have it, 0 unless the configuration turns it on (section 5) |
 | `omp_device_num` | removed |
 | Python records with `python_thread_id` only, PInsight's count of Python threads, main thread 0 | `pid`, `mpirank`, `tid` as in every domain; `python_thread_id` is CPython's id, main thread 1 |
 | no thread record | `thread_info` |

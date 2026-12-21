@@ -18,7 +18,8 @@
 #       record's node; the four records of a barrier have one node; the
 #       records of a thread and of its initial region have none; a thread
 #       writes a node once and before the first record that uses it, and two
-#       threads that write the same node write the same
+#       threads that write the same node write the same; a region begun again
+#       from the same place takes no walk
 #   O2  no key: every record has 0, no cct_node record
 #   O3  off for the domain, on for one region (by its address), and the
 #       reverse; on for the program ([Tracing.default])
@@ -71,12 +72,13 @@ run() {
   lttng start >/dev/null
   # setarch -R: the same addresses in every run, so that a region's address
   # of one run can go into the configuration of the next
-  PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" timeout -k 2 120 \
+  PINSIGHT_CONFIG_FILE="$W/cfg" PINSIGHT_CALLING_CONTEXT_STATS=1 OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" timeout -k 2 120 \
     setarch -R "$W/occ_prog" "$@" >"$W/out" 2>"$W/err"; RC=$?
   lttng destroy $S >/dev/null 2>&1
   python3 "$HERE/occ_paths.py" ${AFTER:+--after-burst $AFTER} "$W/tr" > "$W/p.txt" 2>"$W/p.err"
 }
 st() { python3 "$HERE/occ_check.py" "$W/p.txt" "$@"; }
+nowalk() { sed -n 's/.* \([0-9]*\) record(s) without a walk.*/\1/p' "$W/err" | tail -1; }
 ON='[OpenMP.tracing]
     trace_mode = TRACING
     calling_context = on'
@@ -117,6 +119,9 @@ O1)
   ok "records whose node has no path" "$(st bad)" 0
   ok "nodes with two cct_node records that differ" "$(st node_conflicts)" 0
   ok "cct_node records of one node by one thread, at most" "$(st node_writes)" 1
+  # solve() begins the region in relax() three times from one place: the
+  # second and the third time the frame OMPT reports is the remembered one
+  ok "regions begun again from the same place, without a walk" "$(nowalk)" 10
   ;;
 O2)
   echo "== O2: no key =="

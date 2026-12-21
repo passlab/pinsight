@@ -578,6 +578,7 @@ static void pinsight_openmp_register(int level);
  * called ompt_initialize(). */
 #ifdef PINSIGHT_CALLING_CONTEXT
 static uintptr_t openmp_runtime_start, openmp_runtime_end;
+static pinsight_cct_range_t openmp_runtime_range; /* the same, as a range */
 static inline unsigned int openmp_calling_context(pinsight_thread_t *t,
                                                   const lexgion_t *lgp) {
   const lexgion_trace_config_t *tc = lgp->trace_config;
@@ -585,16 +586,41 @@ static inline unsigned int openmp_calling_context(pinsight_thread_t *t,
     return 0;
   return pinsight_calling_context(t, openmp_runtime_start, openmp_runtime_end);
 }
-/* the same, and the node itself in *node (NULL if there is none) */
-static inline unsigned int openmp_calling_context_node(pinsight_thread_t *t,
-                                                       const lexgion_t *lgp,
-                                                       const void **node) {
+/* The same for the begin of a parallel region, and the node itself in *node
+ * (NULL if there is none).
+ *   OMPT gives the frame of the program that calls the runtime: `frame` is
+ * the encountering task's, whose enter_frame is the runtime's entry
+ * function's, and `ra` is the address that function returns to. That is the
+ * innermost frame of the path, so a region begun again from the same place
+ * needs no walk (pinsight_calling_context_at). What the unwinder calls the
+ * cfa of that frame is the address just above the place `ra` is stored at.
+ * enter_frame.ptr is that address in a runtime that reports a canonical
+ * frame address; libomp reports its entry function's frame pointer, 16
+ * bytes below it on x86-64, under the same flag. So neither is believed:
+ * the one of the two that has `ra` just below it is taken, and if none has,
+ * the stack is walked. */
+static inline unsigned int
+openmp_calling_context_node(pinsight_thread_t *t, const lexgion_t *lgp,
+                            const ompt_frame_t *frame, const void *ra,
+                            const void **node) {
   const lexgion_trace_config_t *tc = lgp->trace_config;
   if (tc == NULL || !((tc->calling_context_on >> OpenMP_domain_index) & 1))
     return 0;
-  return pinsight_calling_context_node(t, openmp_runtime_start,
-                                       openmp_runtime_end,
-                                       (const pinsight_cct_node_t **)node);
+  uintptr_t cfa = 0;
+#if defined(__x86_64__)
+  if (frame != NULL && frame->enter_frame.ptr != NULL && ra != NULL) {
+    uintptr_t p = (uintptr_t)frame->enter_frame.ptr;
+    if (*(const uintptr_t *)(p - 8) == (uintptr_t)ra)
+      cfa = p;
+    else if (*(const uintptr_t *)(p + 8) == (uintptr_t)ra)
+      cfa = p + 16;
+  }
+#else
+  (void)frame;
+#endif
+  return pinsight_calling_context_at(t, cfa, (uintptr_t)ra,
+                                     &openmp_runtime_range, 1,
+                                     (const pinsight_cct_node_t **)node);
 }
 /* A worker begins its implicit task in a region whose node is `region`
  * (NULL: the region has none): the worker's paths start there. Returns the
@@ -626,13 +652,13 @@ static inline const void *openmp_calling_context_root(pinsight_thread_t *t,
               ? (s)->cur.sync_cc                                               \
               : ((s)->cur.sync_cc = openmp_calling_context(t, lgp)))           \
        : 0u)
-#define OPENMP_CC_NODE(event, t, lgp, node)                                    \
+#define OPENMP_CC_NODE(event, t, lgp, frame, ra, node)                         \
   (lttng_ust_tracepoint_enabled(ompt_pinsight_lttng_ust, event)                \
-       ? openmp_calling_context_node(t, lgp, node)                             \
+       ? openmp_calling_context_node(t, lgp, frame, ra, node)                  \
        : 0u)
 #else
 #define OPENMP_CC(event, t, lgp) 0u
-#define OPENMP_CC_NODE(event, t, lgp, node) 0u
+#define OPENMP_CC_NODE(event, t, lgp, frame, ra, node) 0u
 #define OPENMP_SYNC_CC(event, t, s, lgp) 0u
 #define OPENMP_CC_DEFINE(t, node) ((void)0)
 #endif
@@ -1046,7 +1072,8 @@ static __attribute__((noinline)) void pinsight_openmp_parallel_begin(
        * region for the region's end, its implicit tasks and its join
        * barrier */
       record->calling_context =
-          OPENMP_CC_NODE(parallel_begin, t, lgp, &record->calling_context_node);
+          OPENMP_CC_NODE(parallel_begin, t, lgp, parent_task_frame, codeptr_ra,
+                         &record->calling_context_node);
       lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_begin, t, s,
                            record->calling_context, requested_team_size, flag,
                            enter_frame_ptr);
@@ -2449,6 +2476,8 @@ int ompt_initialize(ompt_function_lookup_t lookup, int initial_device_num,
    * are left out (see "THE CALLING CONTEXT OF AN OPENMP RECORD") */
   pinsight_calling_context_library_range(
       __builtin_return_address(0), &openmp_runtime_start, &openmp_runtime_end);
+  openmp_runtime_range.start = openmp_runtime_start;
+  openmp_runtime_range.end = openmp_runtime_end;
 #endif
   ompt_set_callback = (ompt_set_callback_t)lookup("ompt_set_callback");
   ompt_get_task_info = (ompt_get_task_info_t)lookup("ompt_get_task_info");

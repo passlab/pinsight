@@ -22,6 +22,12 @@
 #       every id after it has its path
 #   C8  manifest bursts every second: a node in use is written again after
 #       each burst, with the same values
+#   C9  the caller's frame given to the library, as by a wrapper that the
+#       program calls directly: a record at a place whose callers are as at
+#       the last record takes no walk, and every path is still the stack
+#       (the same places again and again, two places in one frame, the same
+#       callee from two callers, frames of changing size); then C1 to C4 in
+#       that way
 #
 # Usage: ./calling_context_test.sh [C1 C3 ...]     default: all cases
 #   env: PINSIGHT_LIB  libpinsight.so (default ../../build/libpinsight.so)
@@ -33,7 +39,7 @@ BT=$(command -v babeltrace2 || command -v babeltrace)
 nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context_test$' || { echo "the library is built without calling context"; exit 1; }
 S=cctxtest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-C1 C2 C3 C4 C5 C6 C7 C8}
+CASES=${*:-C1 C2 C3 C4 C5 C6 C7 C8 C9}
 PASS=0; FAIL=0; SKIP=0
 CCT=pinsight_cct_lttng_ust
 
@@ -134,6 +140,27 @@ C8)
   all_right
   atleast "cct_node records of the node written most often" "$(st repeats)" 3
   atmost "and not more than once per burst" "$(st repeats)" "$NB"
+  ;;
+C9)
+  echo "== C9: the caller's frame is given: records without a walk =="
+  nowalk() { sed -n 's/.* \([0-9]*\) record(s) without a walk.*/\1/p' "$W/err" | tail -1; }
+  session; PINSIGHT_CALLING_CONTEXT_STATS=1 run "$W/cc_paths" repeat; finish
+  atleast "records" "$(st records)" 4000
+  all_right
+  ok "records without a walk, when the frame is not given" "$(nowalk)" 0
+  export PINSIGHT_CALLING_CONTEXT_TEST_AT=1
+  session; PINSIGHT_CALLING_CONTEXT_STATS=1 run "$W/cc_paths" repeat; finish
+  all_right
+  atleast "records without a walk, when it is given" "$(nowalk)" 1500
+  session; run "$W/cc_paths" basic; finish
+  echo "  one thread (the program of C1):"; all_right
+  session; run "$W/cc_paths" threads 8; finish
+  echo "  8 threads (C2):"; all_right
+  session; run "$W/cc_paths" deep 700; finish
+  ok "700 frames (C3): records with another path" "$(st wrong)" 0
+  session; run "$W/cc_paths" signal; finish
+  ok "a signal handler (C4): records with another path" "$(st wrong)" 0
+  unset PINSIGHT_CALLING_CONTEXT_TEST_AT
   ;;
 *) echo "unknown case $C";;
 esac

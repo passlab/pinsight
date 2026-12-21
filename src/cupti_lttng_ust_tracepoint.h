@@ -67,6 +67,7 @@ struct dimension_t {
     lttng_ust_field_integer(unsigned int, correlationId, correlationId) \
     lttng_ust_field_integer(unsigned long int, cupti_timeStamp, cupti_timeStamp) \
     lttng_ust_field_integer_hex(unsigned long int, cuda_codeptr, codeptr) \
+    COMMON_LTTNG_UST_TP_FIELDS_CALLING_CONTEXT(pinsight_thread->calling_context_id) \
     lttng_ust_field_string(kernel_func, func_name)
 
 /* define cudaMemcpyKind enum

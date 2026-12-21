@@ -15,7 +15,7 @@ prints the time of the loop. This script runs every unit in seven cases:
                               (max_num_traces reached, session on)
     TRACING, no session       the cost up to the tracepoint
     TRACING, session          the cost with the records written
-    TRACING, calling context  (OpenMP only) the same with calling_context =
+    TRACING, calling context  (OpenMP, MPI, CUDA) the same with calling_context =
                               on: the records carry the node of their calling
                               context, and a construct's begin walks the stack
 
@@ -76,7 +76,7 @@ QUOTA = 10  # max_num_traces of the case 'quota'
 LOWERED_DOMAINS = ("OpenMP",)
 # The domains with the case 'context': those whose records can carry a
 # calling context.
-CONTEXT_DOMAINS = ("OpenMP",)
+CONTEXT_DOMAINS = ("OpenMP", "MPI", "CUDA")
 PROVIDERS = ["pinsight_enter_exit", "pinsight_manifest", "pinsight_thread",
              "pinsight_cct",
              "ompt_pinsight", "pmpi_pinsight", "cupti_pinsight",

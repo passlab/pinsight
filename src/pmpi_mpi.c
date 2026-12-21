@@ -11,6 +11,9 @@
  */
 #include "manifest.h"
 #include "pinsight.h"
+#ifdef PINSIGHT_CALLING_CONTEXT
+#include "calling_context.h"
+#endif
 #include "pinsight_control_thread.h"
 #include "trace_config.h"
 #include "trace_domain_MPI.h"
@@ -171,8 +174,43 @@ int MPI_get_rank(void) { return mpirank; }
  * control thread (pinsight_control_thread.c). Mode flags are volatile —
  * reads here see the latest value written by the control thread.
  * ================================================================ */
+/* THE CALLING CONTEXT OF AN MPI RECORD (the field calling_context)
+ * The begin record of a call walks the stack, if the configuration has
+ * calling_context on for the call site (lexgion_trace_config_t
+ * .calling_context_on) and a session records the event; the end record
+ * carries the same node. The wrapper is PInsight's own frame and is left out
+ * by the walk, so the path ends in the function that makes the MPI call, at
+ * the call (for a Fortran program: in the MPI library's Fortran binding that
+ * calls this wrapper). The id goes to the record through the thread's
+ * object: the events have no argument left. */
+#ifdef PINSIGHT_CALLING_CONTEXT
+static inline unsigned int mpi_calling_context(pinsight_thread_t *t,
+                                               const lexgion_t *lgp,
+                                               uintptr_t cfa, uintptr_t ip) {
+  const lexgion_trace_config_t *tc = lgp->trace_config;
+  if (tc == NULL || !((tc->calling_context_on >> MPI_domain_index) & 1))
+    return 0;
+  return pinsight_calling_context_at(t, cfa, ip, NULL, 0, NULL);
+}
+/* Expanded in the wrapper itself: the wrapper's own frame address and return
+ * address are what the unwinder reports for the frame that makes the MPI
+ * call, so a call made again from the same place needs no walk. */
+#define MPI_CC(event, t, lgp)                                                  \
+  (lttng_ust_tracepoint_enabled(pmpi_pinsight_lttng_ust, event)                \
+       ? mpi_calling_context(t, lgp, (uintptr_t)__builtin_dwarf_cfa(),         \
+                             (uintptr_t)__builtin_return_address(0))           \
+       : 0u)
+#define MPI_CC_SET(t, cc) ((t)->calling_context_id = (cc))
+#else
+#define MPI_CC(event, t, lgp) 0u
+#define MPI_CC_SET(t, cc) ((void)0)
+#endif
+
 #define PMPI_CALL_PROLOGUE(MPI_FUNC, ...)                                      \
   pinsight_check_pause(); /* cooperative pause for introspection */            \
+  /* the calling context of the call's two records */                          \
+  unsigned int _cc = 0;                                                        \
+  (void)_cc;                                                                   \
   /* OFF/STANDBY killswitch: lgp = NULL signals epilogue to skip entirely */   \
   lexgion_t *lgp = NULL;                                                       \
   /* the calling thread's object (registers the thread on its first call);     \
@@ -206,6 +244,8 @@ int MPI_get_rank(void) { return mpirank; }
                                             MPI_FUNC##_LEXGION)) {             \
       _record->trace_bit = 1; /* the end reads it from this instance */        \
       lexgion_trace_commit(lgp);                                               \
+      _cc = MPI_CC(MPI_FUNC##_begin, _pt, lgp);                                \
+      MPI_CC_SET(_pt, _cc);                                                    \
       lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_begin, _pt,     \
                            mpi_codeptr, __VA_ARGS__);                          \
     }                                                                          \
@@ -219,6 +259,7 @@ int MPI_get_rank(void) { return mpirank; }
     /* the end obeys the begin: an end record if and only if the begin record  \
      * was written, whatever the mode is now */                                \
     if (_traced) {                                                             \
+      MPI_CC_SET(_pt, _cc);                                                    \
       lttng_ust_tracepoint(pmpi_pinsight_lttng_ust, MPI_FUNC##_end, _pt,       \
                            mpi_codeptr, __VA_ARGS__);                          \
       lexgion_post_trace_update(lgp);                                          \

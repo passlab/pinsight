@@ -18,6 +18,10 @@
  *                               stack, and before and after it
  *   cc_paths run S              the random tree again and again for S
  *                               seconds, a record line for every record
+ *   cc_paths repeat             the same places again and again: what a record
+ *                               without a walk has to get right (with
+ *                               PINSIGHT_CALLING_CONTEXT_TEST_AT the library's
+ *                               test entry takes its caller's frame as known)
  *   cc_paths bench              ns per call, three patterns, three depths
  */
 #define _GNU_SOURCE
@@ -233,6 +237,50 @@ run_at_depth(int depth, void (*body)(void), int per_call) {
   return (now_ns() - t0) / ((double)REPS * per_call);
 }
 
+/* ---- the same place again ---- */
+/* A loop whose body is one call must stay one call site: a compiler that
+ * unrolls it makes two sites that take turns, and then no call is "from the
+ * same place as the last". */
+#ifdef __clang__
+#define ONE_CALL_SITE _Pragma("clang loop unroll(disable)")
+#else
+#define ONE_CALL_SITE _Pragma("GCC unroll 1")
+#endif
+__attribute__((noinline)) void rp_leaf(void) {
+  rec();
+  sink++;
+}
+__attribute__((noinline)) void rp_twice(void) { /* two places, one frame */
+  rec();
+  rec();
+  sink++;
+}
+__attribute__((noinline)) void rp_loop(int n) { /* the callee entered again */
+  ONE_CALL_SITE
+  for (int i = 0; i < n; i++)
+    rp_leaf();
+  sink++;
+}
+__attribute__((noinline)) void rp_other(int n) { /* the same shape, another
+                                                    function */
+  ONE_CALL_SITE
+  for (int i = 0; i < n; i++)
+    rp_leaf();
+  sink--;
+}
+__attribute__((noinline)) void rp_alt(void) { /* three places of one caller */
+  rp_leaf();
+  rp_twice();
+  rp_leaf();
+  sink++;
+}
+__attribute__((noinline)) void rp_pad(int k) { /* a frame of another size */
+  volatile char *pad = alloca((size_t)(16 * k));
+  pad[0] = 0;
+  rp_leaf();
+  sink += pad[0];
+}
+
 int main(int argc, char **argv) {
   const char *what = argc > 1 ? argv[1] : "basic";
   int n = argc > 2 ? atoi(argv[2]) : 0;
@@ -248,6 +296,18 @@ int main(int argc, char **argv) {
     tree(0, 4000);
     rstate = 42;
     tree(0, 4000); /* the same tree from another place in main */
+  } else if (!strcmp(what, "repeat")) {
+    for (int i = 0; i < 200; i++) {
+      rp_loop(5);
+      rp_other(5);
+      rp_loop(2);
+      rp_alt();
+      rp_pad(i % 4 + 1);
+      twin_caller();
+      same_chain();
+      if (i % 20 == 0)
+        recur(12);
+    }
   } else if (!strcmp(what, "threads")) {
     pthread_t th[64];
     if (n > 64)
