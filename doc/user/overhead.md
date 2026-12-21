@@ -144,25 +144,33 @@ against a program that was in STANDBY all along:
 | `openmp.for.1` | 9 (2 %) | 76 (19 %) | 237 (5 %) | 624 (14 %) |
 
 **With calling context.** What `calling_context = on` adds to a unit that
-is traced and recorded:
+is traced and recorded. The two cases were measured together on
+2026-12-21, after PInsight got its own unwinder (the rows "context" of the
+CSV); the walk with libgcc, before it, is in the last column:
 
-| Unit | TRACING, session: ns | with calling context: ns | TRACING, session: instructions | with calling context | Stack walks per unit |
-|---|---|---|---|---|---|
-| `openmp.parallel.1` | 879 | 902 | 8,794 | 9,065 | none: the region is begun again from the same place |
-| `openmp.parallel.4` | 3,306 | 3,356 | | | none (the workers take the region's node and hang their own paths under it) |
-| `openmp.for.1` | 1,526 | 4,247 | 15,686 | 41,483 | 2 (the loop's begin, its barrier) |
-| `mpi.sendrecv` | 532 | 561 | 4,976 | 5,115 | none: the call is made again from the same place |
-| `cuda.sync` | 1,052 | 3,020 | 8,985 | 27,810 | 1 |
-| `cuda.launch` | 6,749 | 10,093 | | | 2 (the launch, the synchronization) |
+| Unit | TRACING, session: ns | with calling context: ns | TRACING, session: instructions | with calling context | Stack walks per unit | with calling context, libgcc's walk (2026-12-20) |
+|---|---|---|---|---|---|---|
+| `openmp.parallel.1` | 865 | 904 | 8,794 | 9,065 | none: the region is begun again from the same place | 902 ns, 9,065 |
+| `openmp.parallel.4` | 3,077 | 3,131 | | | none (the workers take the region's node and hang their own paths under it) | 3,356 ns |
+| `openmp.for.1` | 1,524 | 1,624 | 15,686 | 16,901 | 2 (the loop's begin, its barrier) | 4,247 ns, 41,483 |
+| `mpi.sendrecv` | 518 | 535 | 4,978 | 5,115 | none: the call is made again from the same place | 561 ns, 5,115 |
+| `cuda.sync` | 1,013 | 1,092 | 9,020 | 9,683 | 1 | 3,020 ns, 27,810 |
+| `cuda.launch` | 5,886 | 5,953 | | | 2 (the launch, the synchronization) | 10,093 ns |
 
 How to read these:
 
-- **A walk costs 1.25 microseconds in OpenMP and about 2 in CUDA**, as much
-  as six to ten records, whatever the depth of the stack: it stops where
-  the stack meets the one the thread had at its last walk. What it costs
-  is the frames between PInsight's callback and the program, about 1,200
-  instructions each: two of PInsight's own, one or two of the OpenMP
-  runtime, five of CUPTI, the CUDA driver and the CUDA runtime.
+- **A walk costs about 600 instructions, 40 to 80 ns**, whatever the depth
+  of the stack: it stops where the stack meets the one the thread had at
+  its last walk, and it unwinds the frames before that point with rules
+  that the thread keeps per code address (where the frame's caller is),
+  a lookup in a table and two or three loads per frame. The frames are two
+  of PInsight's own, one or two of the OpenMP runtime, and five of CUPTI,
+  the CUDA driver and the CUDA runtime. A thread makes the rule of a code
+  address at the first walk that passes it, from the address's unwind
+  information (CFI), and again after each manifest burst. With libgcc's
+  unwinder, which reads the unwind information again at every frame, a
+  frame cost about 1,200 instructions and a walk 1.25 microseconds in
+  OpenMP and 2 in CUDA (last column).
 - **It is paid per construct or call that begins, not per record.** A
   parallel region of 4 threads writes 26 records and walks once at most;
   the end record of a call has the node of its begin record. A library
@@ -180,6 +188,14 @@ How to read these:
   sites of one, which take turns.
 - **A worksharing loop and a CUDA call always walk.** PInsight is not told
   the frame that makes the call there.
+- **On real applications** (recorded, against recorded with calling
+  context, 5 runs each, interleaved; pinsight-eval
+  `tools/mode_overhead/run_cc_overhead.sh`): LULESH with 8 threads, 6.7
+  million calling contexts in about 20 s, takes from 0.8 s less to 2.0 s
+  more with calling context than without, in two series of 5 runs (the
+  median of the ten differences is 0.0 s), where libgcc's walk added 3.1
+  to 7.0 s (median 4.2 s, about 20 % of the recorded run); AMG2023 with
+  MPI and OpenMP or with MPI and CUDA shows no difference either way.
 
 With the key off (the default) an OpenMP record costs what it cost before
 2026-12-20: it has the field `calling_context` and no longer has

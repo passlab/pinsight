@@ -294,20 +294,35 @@ One unit of each kind, recorded, without and with calling context
 
 | Unit | Recorded | With calling context | Walks |
 |---|---|---|---|
-| parallel region, 1 thread | 879 ns | 902 ns | none: begun again from the same place |
-| parallel region, 4 threads (26 records) | 3,306 ns | 3,356 ns | none |
-| worksharing loop in a region | 1,526 ns | 4,247 ns | 2: the loop, its barrier |
-| `MPI_Sendrecv` | 532 ns | 561 ns | none: called again from the same place |
-| `cudaDeviceSynchronize` | 1,052 ns | 3,020 ns | 1 |
-| kernel launch, then a synchronization | 6,749 ns | 10,093 ns | 2 |
+| parallel region, 1 thread | 865 ns | 904 ns | none: begun again from the same place |
+| parallel region, 4 threads (26 records) | 3,077 ns | 3,131 ns | none |
+| worksharing loop in a region | 1,524 ns | 1,624 ns | 2: the loop, its barrier |
+| `MPI_Sendrecv` | 518 ns | 535 ns | none: called again from the same place |
+| `cudaDeviceSynchronize` | 1,013 ns | 1,092 ns | 1 |
+| kernel launch, then a synchronization | 5,886 ns | 5,953 ns | 2 |
 
-A walk costs about 1.25 microseconds in OpenMP and 2 in CUDA. These units
-do one thing in a loop, which is the best case for an MPI call and a
-region. The example above is the other case: every record there comes after
-one from another place (`exchange()`, then `relax()`), so every region,
-loop and MPI call walks, 25 walks per step. 3,000 steps of it on one rank
-with three threads took 0.60 s without PInsight, 1.41 s recorded (122
-records per step) and 1.44 s recorded with calling context: 2.6 % more.
+A walk costs about 600 instructions, 40 to 80 ns. PInsight unwinds a frame
+by a rule it keeps per code address (where the frame's caller is), made
+from the unwind information of the program and its libraries at the first
+walk that passes the address; a frame is then a lookup in a table and two
+or three loads. Frames it has no rule for (a signal handler's frame, for
+one) are left to libgcc's unwinder, which reads the unwind information
+again at every frame: about 1,200 instructions a frame, and that was the
+cost of every walk before 2026-12-21 (1.25 microseconds in OpenMP, 2 in
+CUDA). These units do one thing in a loop, which is the best case for an
+MPI call and a region. The example above is the other case: every record
+there comes after one from another place (`exchange()`, then `relax()`), so
+every region, loop and MPI call walks, 25 walks per step. 3,000 steps of
+it on one rank with three threads took 0.60 s without PInsight, 1.41 s
+recorded (122 records per step) and 1.44 s recorded with calling context
+with libgcc's walk: 2.6 % more.
+
+On real applications, with the walk of 2026-12-21: LULESH with 8 threads
+begins 6.7 million OpenMP constructs in about 20 s, and every one of them
+walks; with calling context it took from 0.8 s less to 2.0 s more than
+recorded without it (10 runs, interleaved), where libgcc's walk added 3.1
+to 7.0 s. AMG2023 with MPI and OpenMP or with MPI and CUDA shows no
+difference.
 
 A region or a call that is not recorded (the mode, rate control) costs
 nothing more, whatever the key says.
@@ -340,8 +355,23 @@ nothing more, whatever the key says.
   in place of a node, and one message at the end of the run says how many.
   A path of more than 512 frames keeps its outermost 512.
 - **x86-64.** Stopping a walk early, and taking none, rely on where a
-  return address is on the stack. On another architecture every record with
-  calling context walks its whole stack: correct, and slower.
+  return address is on the stack, and PInsight's own unwinder (see What it
+  costs) knows the x86-64 frames only. On another architecture every record
+  with calling context walks its whole stack with libgcc: correct, and
+  slower.
+- **A library unloaded and another one loaded at its addresses.** The
+  unwinder keeps how to unwind a frame by its code address. PInsight
+  defines `dlclose`: when a library is unloaded, every thread makes its
+  rules again at its next walk, and `PINSIGHT_CALLING_CONTEXT_STATS` counts
+  the unloads seen. That `dlclose` is the program's when PInsight is
+  preloaded (`LD_PRELOAD`) or linked. An unload that does not go through it
+  (PInsight loaded only through `OMP_TOOL_LIBRARIES` or by the CUDA driver,
+  the C library's own unloads of its character-set modules), and code that
+  a JIT compiler frees and fills again, are covered when the rules are made
+  again after each manifest burst; until then (with `[Manifest] interval =
+  0`, until the next burst of the program's start, `MPI_Init` or a window)
+  a path through code that was loaded at the addresses of unloaded code can
+  be wrong, although most such walks notice it and are done by libgcc.
 - **CUDA**: a program linked with the static CUDA runtime, which `nvcc`
   does by default, has the runtime function as the last frame of a path
   (`... > upload() > cudaMemcpy`); with the shared runtime the path ends at

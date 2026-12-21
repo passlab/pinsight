@@ -389,7 +389,7 @@ Cycle 3: ...
 
 ### Calling Context (provider `pinsight_cct_lttng_ust`)
 - With `calling_context = on` (for the program, a domain or one region) the OpenMP, MPI and CUDA records carry the chain of calls that led to them, as the id of a node of a call tree that is written into the trace (`cct_node` records): the same parallel region or MPI call reached on two paths is told apart
-- One stack walk where a construct or a call begins (about 1.25 µs, whatever the depth); none for an MPI call or a parallel region made again from the same place; nothing while the key is off
+- One stack walk where a construct or a call begins (about 600 instructions, 40 to 80 ns, whatever the depth: PInsight unwinds with rules it keeps per code address); none for an MPI call or a parallel region made again from the same place; nothing while the key is off
 - `python3 analysis/calling_context.py <trace>` lists the paths of every event with calls and time, as a call tree, or as folded stacks for a flame graph; on a Python thread the Python functions stand in place of the interpreter's frames; see [doc/user/calling_context.md](doc/user/calling_context.md)
 
 ### Manifest Events (provenance, provider `pinsight_manifest_lttng_ust`)

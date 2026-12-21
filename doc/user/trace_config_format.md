@@ -433,9 +433,9 @@ event switch, where the domain's switch is the master.
 - **Cost.** With the key off a record costs the writing of one more field
   (about 75 instructions; none for an OpenMP record, where the field took
   the place of `omp_team_num`). With it on, the stack is walked where a
-  construct or a call begins, which costs about as much as writing six
-  records; an MPI call and a parallel region that are made again from the
-  same place take no walk. See [overhead.md](overhead.md). A region that is
+  construct or a call begins, which costs about 600 instructions (40 to 80
+  ns, less than writing one record); an MPI call and a parallel region that
+  are made again from the same place take no walk. See [overhead.md](overhead.md). A region that is
   not traced (rate control, the mode) pays nothing.
 - **A library built without `PINSIGHT_CALLING_CONTEXT`** has no such field
   in its records; `calling_context = on` is reported with a warning.

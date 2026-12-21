@@ -28,6 +28,17 @@
 #       (the same places again and again, two places in one frame, the same
 #       callee from two callers, frames of changing size); then C1 to C4 in
 #       that way
+#   C10 the library's own unwinder (frame rules instead of libgcc): frames of
+#       each kind, a stack realigned two ways and alloca in the middle of a
+#       path, programs built with gcc -O2, gcc -O0 and clang: every path is
+#       the stack and no walk is libgcc's; records in a signal handler on a
+#       stack of its own are walked by libgcc, one walk per record; a handler
+#       that returns through a signal-return stub without CFI (musl) has the
+#       path through the signal frame that libgcc gives
+#   C11 a library unloaded and another one loaded at its addresses, with the
+#       same code and frames of another size (cc_unload.S): the paths through
+#       the second are right (PInsight's dlclose saw the unload and the rules
+#       were made again), one unload seen
 #
 # Usage: ./calling_context_test.sh [C1 C3 ...]     default: all cases
 #   env: PINSIGHT_LIB  libpinsight.so (default ../../build/libpinsight.so)
@@ -39,7 +50,7 @@ BT=$(command -v babeltrace2 || command -v babeltrace)
 nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context_test$' || { echo "the library is built without calling context"; exit 1; }
 S=cctxtest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-C1 C2 C3 C4 C5 C6 C7 C8 C9}
+CASES=${*:-C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11}
 PASS=0; FAIL=0; SKIP=0
 CCT=pinsight_cct_lttng_ust
 
@@ -161,6 +172,64 @@ C9)
   session; run "$W/cc_paths" signal; finish
   ok "a signal handler (C4): records with another path" "$(st wrong)" 0
   unset PINSIGHT_CALLING_CONTEXT_TEST_AT
+  ;;
+C10)
+  echo "== C10: the unwinder of the library: frames of each kind without libgcc =="
+  bygcc() { sed -n 's/.* \([0-9]*\) walk(s) by libgcc.*/\1/p' "$W/err" | tail -1; }
+  rules() { sed -n 's/.* \([0-9]*\) frame rule(s) made.*/\1/p' "$W/err" | tail -1; }
+  unwound() {   # unwound <program> <mode> <label>
+    session; PINSIGHT_CALLING_CONTEXT_STATS=1 run "$1" "$2"; finish
+    echo "  $3:"; all_right; ok "walks by libgcc" "$(bygcc)" 0
+  }
+  session; PINSIGHT_CALLING_CONTEXT_STATS=1 run "$W/cc_paths" frames; finish
+  if [ "$(rules)" = 0 ]; then
+    skip "the library unwinds with libgcc alone (-DPINSIGHT_CCT_UNWIND_LIBGCC)"; continue
+  fi
+  echo "  gcc -O2, frames:"
+  atleast "records" "$(st records)" 100
+  all_right; ok "walks by libgcc" "$(bygcc)" 0
+  if readelf --debug-dump=frames "$W/cc_paths" 2>/dev/null | grep -q DW_CFA_def_cfa_expression; then
+    echo "  (the program has a frame whose cfa is the word at rbp - 8)"
+  else
+    skip "the compiler made no frame whose cfa is an expression"
+  fi
+  cc -O0 -g -o "$W/cc_paths_O0" "$HERE/cc_paths.c" "$PINSIGHT_LIB" -Wl,-rpath,"$(dirname "$PINSIGHT_LIB")" -lpthread
+  unwound "$W/cc_paths_O0" basic "gcc -O0 (every frame with rbp), basic"
+  unwound "$W/cc_paths_O0" frames "gcc -O0, frames"
+  CL=${CLANG:-clang}
+  if command -v "$CL" >/dev/null &&
+     "$CL" -O2 -g -fno-optimize-sibling-calls -o "$W/cc_paths_clang" "$HERE/cc_paths.c" "$PINSIGHT_LIB" -Wl,-rpath,"$(dirname "$PINSIGHT_LIB")" -lpthread 2>/dev/null; then
+    unwound "$W/cc_paths_clang" basic "$CL -O2, basic"
+    unwound "$W/cc_paths_clang" frames "$CL -O2, frames"
+  else
+    skip "no compiler $CL (CLANG)"
+  fi
+  session; PINSIGHT_CALLING_CONTEXT_STATS=1 run "$W/cc_paths" signal; finish
+  ok "a signal handler on a stack of its own: walks by libgcc, one per record in it" "$(bygcc)" 80
+  ok "records with another path" "$(st wrong)" 0
+  session; PINSIGHT_CALLING_CONTEXT_STATS=1 run "$W/cc_paths" sigstub; finish
+  echo "  a signal handler that returns through a stub without CFI (libgcc knows it by its bytes):"
+  ok "records" "$(st records)" 160
+  all_right
+  atleast "walks by libgcc (through the stub)" "$(bygcc)" 1
+  ;;
+C11)
+  echo "== C11: a library unloaded and another one loaded at its addresses =="
+  unl() { sed -n 's/.* \([0-9]*\) unload(s) seen.*/\1/p' "$W/err" | tail -1; }
+  if ! nm -D "$PINSIGHT_LIB" | grep -qw 'T dlclose'; then
+    skip "the library unwinds with libgcc alone (no rules, no dlclose of its own)"; continue
+  fi
+  cc -shared -fPIC -DFRAME=0x18 -DSLOT=0x10 -o "$W/libunl_a.so" "$HERE/cc_unload.S" &&
+  cc -shared -fPIC -DFRAME=0x118 -DSLOT=0x18 -o "$W/libunl_b.so" "$HERE/cc_unload.S" &&
+  cc -O2 -g -fno-optimize-sibling-calls -fno-omit-frame-pointer -o "$W/cc_paths_fp" "$HERE/cc_paths.c" \
+     "$PINSIGHT_LIB" -Wl,-rpath,"$(dirname "$PINSIGHT_LIB")" -lpthread -ldl || { echo "compile failed"; exit 1; }
+  session; PINSIGHT_CALLING_CONTEXT_STATS=1 run "$W/cc_paths_fp" unload "$W/libunl_a.so" "$W/libunl_b.so"; finish
+  if ! grep -q '^SAME_ADDRESS 1' "$W/err"; then
+    skip "the second library was not loaded at the first one's address"; continue
+  fi
+  ok "records (3 through each library)" "$(st records)" 6
+  all_right
+  atleast "unloads seen by PInsight's dlclose (the program's two)" "$(unl)" 2
   ;;
 *) echo "unknown case $C";;
 esac

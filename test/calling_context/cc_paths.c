@@ -16,8 +16,17 @@
  *   cc_paths deep D             recursion D deep, records at the bottom
  *   cc_paths signal             records in a signal handler on its own
  *                               stack, and before and after it
+ *   cc_paths sigstub            records in a signal handler on the thread's
+ *                               own stack that returns through a stub
+ *                               without CFI (as musl's)
  *   cc_paths run S              the random tree again and again for S
  *                               seconds, a record line for every record
+ *   cc_paths frames             frames of each shape the unwinder knows: a
+ *                               stack realigned two ways, alloca, in the
+ *                               middle of a path (build it with -O0 and with
+ *                               clang as well)
+ *   cc_paths unload A B         calls through library A, unloads it, loads B
+ *                               (cc_unload.S) and calls through it
  *   cc_paths repeat             the same places again and again: what a record
  *                               without a walk has to get right (with
  *                               PINSIGHT_CALLING_CONTEXT_TEST_AT the library's
@@ -26,6 +35,7 @@
  */
 #define _GNU_SOURCE
 #include <alloca.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -179,6 +189,18 @@ static void on_signal(int sig) {
   rec();
   leaf_a(3);
 }
+/* A signal-return stub without CFI, as musl's and some runtimes' are:
+ * libgcc knows it by its bytes (mov $15, %rax; syscall) and unwinds through
+ * the signal frame into the interrupted code. The nop: the unwinder looks
+ * for the CFI of the byte before a return address. */
+__asm__(".text\n"
+        ".globl cc_sigstub\n"
+        "  nop\n"
+        "cc_sigstub:\n"
+        "  mov $15, %rax\n"
+        "  syscall\n");
+void cc_sigstub(void);
+
 __attribute__((noinline)) void signal_case(int d) {
   if (d > 0) {
     signal_case(d - 1);
@@ -281,6 +303,53 @@ __attribute__((noinline)) void rp_pad(int k) { /* a frame of another size */
   sink += pad[0];
 }
 
+/* ---- frames of each shape the unwinder has a rule for (case C10), in the
+ * middle of a path: a stack realigned with rbp as frame pointer, and one
+ * realigned through another register, whose cfa gcc gives as the word at
+ * rbp - 8 (an aligned local and an array of variable size) ---- */
+__attribute__((noinline)) void al_plain(int d) {
+  volatile char buf[64] __attribute__((aligned(64)));
+  buf[0] = (char)d;
+  mid(d);
+  rec();
+  sink += buf[0];
+}
+__attribute__((noinline)) void al_vla(int n) {
+  volatile char buf[64] __attribute__((aligned(64)));
+  volatile char v[n];
+  buf[0] = 1;
+  v[0] = 2;
+  al_plain(n % 3);
+  rec();
+  sink += buf[0] + v[0];
+}
+
+/* ---- a library unloaded and another one loaded at its addresses (case
+ * C11, cc_unload.S; build with -fno-omit-frame-pointer): other_ra is a
+ * return address in other_place(), which library B leaves where library A's
+ * rule looks for its return address ---- */
+static void *other_ra;
+__attribute__((noinline)) void grab_ra(void) {
+  other_ra = __builtin_return_address(0);
+}
+__attribute__((noinline)) void other_place(void) {
+  grab_ra();
+  sink++;
+}
+typedef void (*unload_fn_t)(void (*)(void), void *);
+__attribute__((noinline)) void through_lib(unload_fn_t f) {
+  f(rec, other_ra);
+  sink++;
+}
+static unload_fn_t load_unload_fn(const char *path, void **handle) {
+  *handle = dlopen(path, RTLD_NOW);
+  if (*handle == NULL) {
+    fprintf(stderr, "%s\n", dlerror());
+    return NULL;
+  }
+  return (unload_fn_t)dlsym(*handle, "cc_unload_f");
+}
+
 int main(int argc, char **argv) {
   const char *what = argc > 1 ? argv[1] : "basic";
   int n = argc > 2 ? atoi(argv[2]) : 0;
@@ -296,6 +365,30 @@ int main(int argc, char **argv) {
     tree(0, 4000);
     rstate = 42;
     tree(0, 4000); /* the same tree from another place in main */
+  } else if (!strcmp(what, "frames")) {
+    for (int i = 0; i < 20; i++) {
+      al_vla(8 + i % 5);
+      al_plain(i % 4);
+      rp_pad(i % 4 + 1);
+    }
+    twin_caller();
+    same_chain();
+  } else if (!strcmp(what, "unload") && argc > 3) {
+    other_place();
+    void *h;
+    unload_fn_t fa = load_unload_fn(argv[2], &h);
+    if (fa == NULL)
+      return 1;
+    for (int i = 0; i < 3; i++)
+      through_lib(fa);
+    dlclose(h);
+    unload_fn_t fb = load_unload_fn(argv[3], &h);
+    if (fb == NULL)
+      return 1;
+    fprintf(stderr, "SAME_ADDRESS %d\n", fa == fb);
+    for (int i = 0; i < 3; i++)
+      through_lib(fb);
+    dlclose(h);
   } else if (!strcmp(what, "repeat")) {
     for (int i = 0; i < 200; i++) {
       rp_loop(5);
@@ -336,6 +429,18 @@ int main(int argc, char **argv) {
     sa.sa_handler = on_signal;
     sa.sa_flags = SA_ONSTACK;
     sigaction(SIGUSR2, &sa, NULL);
+    for (int i = 0; i < 20; i++)
+      signal_case(5);
+  } else if (!strcmp(what, "sigstub")) {
+    /* the handler on the thread's own stack, returning through the stub */
+    struct {
+      void (*handler)(int);
+      unsigned long flags;
+      void (*restorer)(void);
+      unsigned long mask;
+    } ka = {on_signal, 0x04000000UL /* SA_RESTORER */, cc_sigstub, 0};
+    if (syscall(SYS_rt_sigaction, SIGUSR2, &ka, NULL, 8) != 0)
+      return 1;
     for (int i = 0; i < 20; i++)
       signal_case(5);
   } else if (!strcmp(what, "run")) {

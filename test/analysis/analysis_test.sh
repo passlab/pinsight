@@ -21,6 +21,11 @@
 #   A9  ... on a Python program that calls an OpenMP library: the path of a
 #       region has the Python functions in place of the interpreter's frames
 #       (every function recorded; one function recorded; none, MONITORING)
+#   A10 the same program with Python sampling on as well: no record lost,
+#       the samples agree with the function records (the recorded functions
+#       in a sample's stack are those open on its thread), the paths of the
+#       regions as in A9; and with one function recorded, the samples still
+#       have the whole stack
 #
 # Usage: ./analysis_test.sh [A1 A2 ...]     default: all cases
 #   env: PINSIGHT_LIB  libpinsight.so (default ../../build/libpinsight.so);
@@ -37,11 +42,12 @@ LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 TI=$ROOT/test/thread_identity; AN=$ROOT/analysis
 S=antest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-A1 A2 A3 A4 A5 A6 A7 A8 A9}
+CASES=${*:-A1 A2 A3 A4 A5 A6 A7 A8 A9 A10}
 PASS=0; FAIL=0; SKIP=0
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
 skip() { echo "  [SKIP] $1"; SKIP=$((SKIP+1)); }
+atleast() { if [ "$2" -ge "$3" ] 2>/dev/null; then echo "  [PASS] $1 ($2, at least $3)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected at least $3"; FAIL=$((FAIL+1)); fi; }
 session() { # $@ = event patterns to record
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
   lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=4M >/dev/null || return 1
@@ -312,6 +318,66 @@ A9)
   session '*pinsight*'; pyrun "$TI/py_omp.py" "$W/libompwork.so"; finish
   "$PYTHON" "$CC" --csv "$W/tr" > "$W/cc.csv" 2>>"$W/cc.err"
   ok "Python in MONITORING: (python) stands for the interpreter" "$(cx calls 'OpenMP parallel' '(python) > ompwork')" 8
+  ;;
+A10)
+  echo "== A10: calling context and Python sampling together =="
+  if ! have_python; then skip "no Python support next to $PINSIGHT_LIB"; continue; fi
+  build_ompwork || { ok "compile" failed ok; continue; }
+  SS="$ROOT/test/sampler/sampler_stats.py"
+  BASE='[Tracing.default]
+    calling_context = on
+[OpenMP.tracing]
+    trace_mode = TRACING
+[Python.sampling]
+    interval_us = 10000'
+  cfg "$BASE" '[Python.tracing]' '    trace_mode = TRACING'
+  session '*pinsight*'; pyrun "$HERE/cc_py_sampled.py" "$W/libompwork.so" 2; finish
+  ok "program ended" "$(grep -c '^True' "$W/out")" 1
+  ok "records lost" "$(babeltrace2 "$W/tr" --component=sink.utils.counter 2>/dev/null |
+       awk '/Discarded (event|packet) messages/ {n += $1} END {print n + 0}')" 0
+  babeltrace2 "$W/tr" > "$W/t.txt" 2>/dev/null
+  read -r N BAD ENTERING < <("$PYTHON" "$SS" "$W/t.txt" nesting)
+  # Two busy Python threads leave the sampler few chances at the GIL: from 11
+  # to about 280 samples in 2 s were seen (python_sampling_and_selective_
+  # tracing.md, "What it costs, and its limits"); what is checked is that
+  # there are some and that they agree with the records.
+  atleast "samples of threads with function records" "$N" 5
+  ok "samples whose recorded functions are not the open ones" $((BAD - ENTERING)) 0
+  ok "samples with a function whose begin is not yet reported, at most a tenth" \
+     "$([ "$ENTERING" -le $((N / 10)) ] && echo yes || echo "$ENTERING of $N")" yes
+  "$PYTHON" "$CC" --csv "$W/tr" > "$W/cc.csv" 2>"$W/cc.err"
+  NR=$(cx records 'OpenMP parallel')
+  atleast "regions with a calling context" "$NR" 100
+  ok "of their records, those on a path through py:outer > py:compute" \
+     "$("$PYTHON" - "$W/cc.csv" <<'PY'
+import csv, sys
+print(sum(int(r["records"]) for r in csv.DictReader(open(sys.argv[1]))
+          if r["event"] == "OpenMP parallel" and r["path"].endswith("py:outer > py:compute > ompwork")))
+PY
+)" "$NR"
+  # one Python function recorded: its path has that one, the samples have
+  # the whole stack
+  cfg "$BASE" '[Python.tracing]' '    trace_mode = TRACING' '[Lexgion(Python).default]' \
+      '    pysysmon_py_func = off' '    pysysmon_c_func = off' \
+      '[Lexgion(Python:compute)]' '    pysysmon_py_func = on'
+  session '*pinsight*'; pyrun "$HERE/cc_py_sampled.py" "$W/libompwork.so" 2; finish
+  "$PYTHON" "$CC" --csv "$W/tr" > "$W/cc.csv" 2>>"$W/cc.err"
+  babeltrace2 "$W/tr" > "$W/t.txt" 2>/dev/null
+  ok "only compute() recorded: every region's path is py:compute > ompwork" \
+     "$(cx calls 'OpenMP parallel' 'py:compute > ompwork')" "$(( $(cx records 'OpenMP parallel') / 2 ))"
+  atleast "samples whose stack has outer(), which has no record" "$("$PYTHON" - "$W/t.txt" <<'PY'
+import re, sys
+names, n = {}, 0
+for line in open(sys.argv[1]):
+    m = re.search(r'code_manifest: .*code_id = (0x[0-9A-Fa-f]+), qualname = "([^"]*)"', line)
+    if m:
+        names[int(m.group(1), 16)] = m.group(2)
+    elif ':stack_sample: ' in line:
+        ids = [int(x) for x in re.findall(r'\] = (\d+)', line.split('code_ids =')[1])]
+        n += any(names.get(i) == "outer" for i in ids)
+print(n)
+PY
+)" 3
   ;;
 *) echo "unknown case $c"; FAIL=$((FAIL+1));;
 esac; done
