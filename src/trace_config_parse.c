@@ -282,6 +282,28 @@ void parse_config_file(char *filename) {
   pinsight_config_resolve_calling_context();
 }
 
+/* calling_context = on written for the Python domain alone: said once per
+ * file. The Python records carry no calling context: at the rate of Python
+ * function calls a stack walk per record is not affordable, and the context
+ * of a Python function is the function records around it. The key is still
+ * taken, so that a file written for a later version is read. */
+static void warn_python_calling_context(int domain_idx, int on,
+                                        const char *where) {
+  static unsigned int warned_gen;
+  if (!on || domain_idx < 0 ||
+      strcmp(domain_info_table[domain_idx].name, "Python") != 0 ||
+      warned_gen == config_parse_gen)
+    return;
+  warned_gen = config_parse_gen;
+  fprintf(stderr,
+          "PInsight Warning: calling_context = on in %s has no effect on the "
+          "Python records, which carry no calling context: the context of a "
+          "Python function is the function records around it. The OpenMP, "
+          "MPI and CUDA records of a Python thread have theirs when the key "
+          "is on for them.\n",
+          where);
+}
+
 /* on | off | 1 | 0 -> 1, 0; -1 and a message for anything else */
 static int parse_on_off(const char *key, const char *val, const char *where) {
   if (strcasecmp(val, "on") == 0 || strcmp(val, "1") == 0)
@@ -977,6 +999,13 @@ static void parse_key_value(char *line) {
       int v = parse_on_off(key, val, "a Lexgion section");
       for (int ci = 0; v >= 0 && ci < cfg_count; ci++)
         cfgs[ci]->calling_context = v ? PINSIGHT_CC_ON : PINSIGHT_CC_OFF;
+      /* a section of the Python domain alone */
+      if (current_section_type == SECTION_LEXGION_DOMAIN_DEFAULT)
+        warn_python_calling_context(current_domain_idx, v,
+                                    "[Lexgion(Python).default]");
+      else if (current_section_type == SECTION_LEXGION_ADDRESS_NAME)
+        warn_python_calling_context(cfgs[0]->domain_index, v,
+                                    "a [Lexgion(Python:name)] section");
     } else {
       /* Event switch. Two spellings:
        *   Domain.EventName = on|off   (any lexgion section)
@@ -1250,6 +1279,8 @@ static void parse_key_value(char *line) {
           domain_trace_config[current_domain_idx].calling_context =
               (unsigned char)v;
           domain_own_keys[current_domain_idx] |= PINSIGHT_KEY_CALLING_CONTEXT;
+          warn_python_calling_context(current_domain_idx, v,
+                                      "[Python.tracing]");
         }
       }
       d = NULL; // handled; skip event lookup below

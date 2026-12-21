@@ -27,7 +27,9 @@
 #                     program's functions only: not the start of the program
 #                     before main, not the start of a worker thread in the
 #                     middle of a path that goes through an OpenMP region,
-#                     and not the frames of the OpenMP runtime
+#                     not the frames of the OpenMP runtime, and in place of
+#                     the frames of the Python interpreter the Python
+#                     functions (see below)
 #   --lines           the file and the line with every function
 #   --json, --csv     the list of paths as one table
 #
@@ -42,6 +44,18 @@
 # (doc/user/manifest.md); run this where those files are. A file that is
 # not there, or is another build than the one that ran, gives no names: its
 # frames are written as file+address and a note says why.
+#
+# Python. A record of OpenMP, MPI or CUDA on a thread that runs Python has
+# the interpreter's own functions in its native path. In their place a path
+# has the Python functions that were open on the thread when the record was
+# written, marked "py:", taken from the function records of the trace
+# (function_begin and function_end, and the C calls if they are recorded):
+#     py:<module> > py:run > py:compute > ompwork
+# These are the recorded functions: a function that the configuration turns
+# off, or whose quota is used up, has no record and is not in the path, and
+# "(python)" stands for the interpreter if no function is known. The Python
+# records themselves carry no calling context: a function's context is the
+# functions around it.
 #
 # The time of a call is from its begin record to its end record. For the
 # OpenMP records of a worker thread that end a region (implicit_task,
@@ -60,9 +74,10 @@ USAGE = ("usage: calling_context.py [--event E[,E]] [--tree] [--folded FILE] "
 PROVIDER_PREFIX = {"ompt": "OpenMP ", "pmpi": "", "cupti": ""}
 
 class Data:
-    """What a trace says about calling context. weights[(event, proc, id)] is
-    [records, calls, ns]: the records of the event with that node, the pairs
-    of a begin and an end record, and the time of the pairs."""
+    """What a trace says about calling context. weights[(event, proc, id,
+    python)] is [records, calls, ns]: the records of the event with that node
+    and those open Python functions (a tuple of (name, file:line)), the
+    pairs of a begin and an end record, and the time of the pairs."""
     def __init__(self):
         self.libs = LibraryTable()
         self.tree = CallTree()
@@ -81,15 +96,34 @@ def event_of(ev):
         name, kind = name[:-4], "e"
     return PROVIDER_PREFIX.get(ev.provider, ev.provider + ":") + name, kind
 
+def python_record(ev, stack):
+    """Keep `stack`, the open Python functions of a thread, by one record of
+    the Python domain: entries (key, name, file:line)."""
+    if ev.name == "function_begin":
+        where = f"{os.path.basename(ev.s('filename', ''))}:{ev.i('lineno', 0)}"
+        stack.append((ev.i("code_id"), "py:" + ev.s("qualname", "?"), where))
+    elif ev.name == "c_call_begin":
+        stack.append(("c", "py:" + ev.s("callee_name", "?"), ""))
+    elif ev.name in ("function_end", "c_call_end"):
+        key = ev.i("code_id") if ev.name == "function_end" else "c"
+        for k in range(len(stack) - 1, -1, -1):     # the innermost that it ends
+            if stack[k][0] == key:
+                del stack[k:]
+                break
+
 def collect(dirs, pid=None, tid=None):
     d = Data()
-    open_ = defaultdict(list)       # (proc, tid, event) -> [(t_ns, id)] of open calls
+    open_ = defaultdict(list)       # (proc, tid, event) -> [(t_ns, id, python)] of open calls
+    python = defaultdict(list)      # (proc, tid) -> the open Python functions
     t0 = t1 = None
     for ev in events(dirs):
         if t0 is None: t0 = ev.t_ns
         t1 = ev.t_ns
         d.libs.add(ev)
         d.tree.add(ev)
+        if ev.provider == "pysysmon":
+            python_record(ev, python[((ev.host, ev.i("pid")), ev.i("tid"))])
+            continue
         cc = ev.i("calling_context")
         if cc is None or ev.provider == "pinsight_cct":
             continue
@@ -103,40 +137,43 @@ def collect(dirs, pid=None, tid=None):
         d.records[event] += 1
         if cc == 1:
             d.full += 1
+        py = tuple((name, where) for _, name, where in python.get((proc, thread), ()))
         if cc >= CallTree.FIRST_ID:
             d.with_cc[event] += 1
-            d.weights[(event, proc, cc)][0] += 1
+            d.weights[(event, proc, cc, py)][0] += 1
         if kind == "b":
-            open_[(proc, thread, event)].append((ev.t_ns, cc))
+            open_[(proc, thread, event)].append((ev.t_ns, cc, py))
         elif kind == "e":
             stack = open_.get((proc, thread, event))
             if stack:
-                begin_ns, begin_cc = stack.pop()
+                begin_ns, begin_cc, begin_py = stack.pop()
                 if begin_cc >= CallTree.FIRST_ID:
-                    w = d.weights[(event, proc, begin_cc)]
+                    w = d.weights[(event, proc, begin_cc, begin_py)]
                     w[1] += 1
                     w[2] += ev.t_ns - begin_ns
     d.tree.resolve(d.libs)
     d.span = (t0 or 0, t1 or 0)
     return d
 
-def path_of(d, proc, nid, raw, lines):
-    """The path of a node as a tuple of strings, outermost first."""
-    ids = d.tree.path(nid, proc) if raw else d.tree.program_frames(nid, proc)
-    if ids is None:
+def path_of(d, proc, nid, python, raw, lines):
+    """The path of a node as a tuple of strings, outermost first; `python`
+    is the Python functions open on the thread."""
+    if raw:
+        ids = d.tree.path(nid, proc)
+        frames = None if ids is None else [d.tree.label(x, proc)[:2] for x in ids]
+    else:
+        frames = d.tree.program_path(nid, proc, python)
+    if frames is None:
         return ("(no cct_node record)",)
-    out = []
-    for x in ids:
-        fn, where, _ = d.tree.label(x, proc)
-        out.append(f"{fn} ({where})" if lines and where else fn)
+    out = [f"{fn} ({where})" if lines and where else fn for fn, where in frames]
     return tuple(out) or ("(no frame)",)
 
 def by_path(d, raw=False, lines=False):
     """{event: {path: [records, calls, ns]}}: the weights of every node,
     added up over the processes and threads that have the same path."""
     out = defaultdict(lambda: defaultdict(lambda: [0, 0, 0]))
-    for (event, proc, nid), w in d.weights.items():
-        acc = out[event][path_of(d, proc, nid, raw, lines)]
+    for (event, proc, nid, python), w in d.weights.items():
+        acc = out[event][path_of(d, proc, nid, python, raw, lines)]
         for k in range(3):
             acc[k] += w[k]
     return out

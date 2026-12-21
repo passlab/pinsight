@@ -445,6 +445,12 @@ STARTUP_FUNCTIONS = ("_start", "__libc_start_main", "__libc_start_main_impl",
                      "__libc_start_call_main", "start_thread", "clone3",
                      "__clone3", "clone")
 RUNTIME_LIBRARIES = ("libomp.", "libiomp5.", "libgomp.")
+# The files whose frames are the Python interpreter at work, and the glue
+# between it and a C function called through ctypes or cffi: what
+# CallTree.program_path() replaces by the Python functions of the thread.
+# An extension module (numpy's, an application's own) is not one of them:
+# its frames are the program's.
+PYTHON_LIBRARIES = ("python", "libpython", "_ctypes.", "libffi.", "_cffi_backend.")
 
 class CallTree:
     """The calling-context nodes of a trace. add(ev) takes the Events in any
@@ -595,6 +601,33 @@ class CallTree:
         """The functions of program_frames(); None as path() gives it."""
         p = self.program_frames(nid, proc)
         return None if p is None else [self.label(x, proc)[0] for x in p]
+
+    def program_path(self, nid, proc=None, python=()):
+        """The path of a node as the program's functions, outermost first:
+        a list of (function, file:line). As program_frames(), and on a
+        thread that runs Python the frames of the interpreter are replaced
+        by `python`, the Python functions that are open on the thread, a
+        sequence of (name, file:line), outermost first: what a native frame
+        of the interpreter shows is the interpreter, not the program. With
+        no Python function known, one entry "(python)" stands for them.
+        Where a C function called from Python calls back into Python, all of
+        `python` is at the first of the two places. None as path() gives
+        it."""
+        ids = self.program_frames(nid, proc)
+        if ids is None:
+            return None
+        proc = self._proc(proc)
+        out = []; placed = False
+        for x in ids:
+            pl = self.place.get((proc, x))
+            if pl and os.path.basename(pl[0]).startswith(PYTHON_LIBRARIES):
+                if not placed:
+                    out.extend(python if python else [("(python)", "")])
+                    placed = True
+                continue
+            fn, where, _ = self.label(x, proc)
+            out.append((fn, where))
+        return out
 
 # ---------------- threads ---------------------------------------------------
 # What PInsight knows about a thread is the record thread_info (provider

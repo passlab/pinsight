@@ -18,6 +18,9 @@
 #       there; no name is taken from a program file that is not the build
 #       that ran, or that is gone
 #   A8  ... on a trace of a run without calling_context = on
+#   A9  ... on a Python program that calls an OpenMP library: the path of a
+#       region has the Python functions in place of the interpreter's frames
+#       (every function recorded; one function recorded; none, MONITORING)
 #
 # Usage: ./analysis_test.sh [A1 A2 ...]     default: all cases
 #   env: PINSIGHT_LIB  libpinsight.so (default ../../build/libpinsight.so);
@@ -34,7 +37,7 @@ LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 TI=$ROOT/test/thread_identity; AN=$ROOT/analysis
 S=antest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-A1 A2 A3 A4 A5 A6 A7 A8}
+CASES=${*:-A1 A2 A3 A4 A5 A6 A7 A8 A9}
 PASS=0; FAIL=0; SKIP=0
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -104,6 +107,8 @@ elif q == "timed":     # rows of the event whose time is above 0
     print(sum(1 for r in rows if r["event"] == sys.argv[3] and float(r["time_s"]) > 0))
 elif q == "having":    # rows whose path has the text
     print(sum(1 for r in rows if sys.argv[3] in r["path"]))
+elif q == "calls_ending":   # calls of the event on paths that end with the text
+    print(sum(int(r["calls"]) for r in rows if r["event"] == sys.argv[3] and r["path"].endswith(sys.argv[4])))
 elif q == "events":
     print(len({r["event"] for r in rows}))
 PY
@@ -271,6 +276,42 @@ A8)
   "$PYTHON" "$CC" "$W/tr" > "$W/cc.out" 2>"$W/cc.err"
   ok "a trace without the library list: status, and the note that says what to record" \
      "$?,$(grep -c 'the trace has no library list' "$W/cc.out")" "0,1"
+  ;;
+A9)
+  echo "== A9: calling_context.py, Python calls an OpenMP library =="
+  if ! have_python; then skip "no Python support next to $PINSIGHT_LIB"; continue; fi
+  build_ompwork || { ok "compile" failed ok; continue; }
+  # py_omp.py: <module> -> run -> outer -> compute calls the library 5 times;
+  # a second thread: outer -> compute, 3 times. The library has one region.
+  ON='[Tracing.default]
+    calling_context = on
+[OpenMP.tracing]
+    trace_mode = TRACING'
+  cfg "$ON" '[Python.tracing]' '    trace_mode = TRACING'
+  session '*pinsight*'; pyrun "$TI/py_omp.py" "$W/libompwork.so"; finish
+  "$PYTHON" "$CC" --csv "$W/tr" > "$W/cc.csv" 2>"$W/cc.err"; ok "exit status" "$?" 0
+  ok "the region on the main thread: the Python functions, then the library's" \
+     "$(cx calls 'OpenMP parallel' 'py:<module> > py:run > py:outer > py:compute > ompwork')" 5
+  ok "on both threads, by the end of the path" \
+     "$(cx calls_ending 'OpenMP parallel' 'py:outer > py:compute > ompwork')" 8
+  ok "paths with a function of the interpreter" "$(( $(cx having _PyEval) + $(cx having ffi_call) ))" 0
+  "$PYTHON" "$CC" --raw --csv "$W/tr" > "$W/cc.csv" 2>>"$W/cc.err"
+  ok "--raw: the interpreter's frames, no Python function (1 = so)" \
+     "$([ "$(cx having _PyEval)" -ge 1 ] && [ "$(cx having 'py:')" = 0 ] && echo 1 || echo 0)" 1
+  ok "no message that the key has no effect: it is on for the program" \
+     "$(grep -c 'has no effect on the Python records' "$W/err")" 0
+  # one Python function recorded
+  cfg "$ON" '[Python.tracing]' '    trace_mode = TRACING' '[Lexgion(Python).default]' \
+      '    pysysmon_py_func = off' '    pysysmon_c_func = off' \
+      '[Lexgion(Python:compute)]' '    pysysmon_py_func = on'
+  session '*pinsight*'; pyrun "$TI/py_omp.py" "$W/libompwork.so"; finish
+  "$PYTHON" "$CC" --csv "$W/tr" > "$W/cc.csv" 2>>"$W/cc.err"
+  ok "only compute() recorded: the path has that one" "$(cx calls 'OpenMP parallel' 'py:compute > ompwork')" 8
+  # no Python function record
+  cfg "$ON" '[Python.tracing]' '    trace_mode = MONITORING'
+  session '*pinsight*'; pyrun "$TI/py_omp.py" "$W/libompwork.so"; finish
+  "$PYTHON" "$CC" --csv "$W/tr" > "$W/cc.csv" 2>>"$W/cc.err"
+  ok "Python in MONITORING: (python) stands for the interpreter" "$(cx calls 'OpenMP parallel' '(python) > ompwork')" 8
   ;;
 *) echo "unknown case $c"; FAIL=$((FAIL+1));;
 esac; done

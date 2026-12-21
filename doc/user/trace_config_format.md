@@ -377,7 +377,10 @@ their calling context: the chain of calls that led to the region, as the id
 of a node of a call tree that PInsight writes into the trace
 ([trace_records.md](trace_records.md), section 5). It is off unless a
 section turns it on. The OpenMP, MPI and CUDA records have it; HIP
-follows.
+follows. The Python records have none: the context of a Python function is
+the function records around it, and `calling_context = on` written for the
+Python domain alone is reported as having no effect
+([python_trace_config.md](python_trace_config.md), section 1.10).
 
 The key can be written at five levels. The value of a region is the first
 that is written, from the most specific to the least:

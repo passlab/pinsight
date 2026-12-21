@@ -283,6 +283,13 @@ apart. The device activity records (`cudaKernelActivity`,
 `cudaMemcpyActivity`), which another thread writes later, have no calling
 context; `correlationId` leads from them to the call's record.
 
+**On a thread that runs Python** the native path of an OpenMP, MPI or CUDA
+record is the interpreter's own functions. `calling_context.py` puts the
+Python functions that were open on the thread in their place, from the
+function records of the trace (`py:<module> > py:run > py:compute >
+ompwork`): see [python_trace_config.md](python_trace_config.md), section
+1.10. The Python records themselves have no `calling_context` field.
+
 **Records without a stack walk.** Where PInsight knows the frame that makes
 the call without unwinding, a call made again from the same place, with
 the same callers at the same call sites, takes its node without a walk: an

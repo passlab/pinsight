@@ -3412,6 +3412,25 @@ static void test_calling_context(void) {
                          "unknown [Sampling.default] key 'calling_context'"),
            "CC17: no such key in a sampling section");
 
+#ifdef PINSIGHT_PYTHON
+  df_check(df_stderr_has("[Python.tracing]\n    calling_context = on\n",
+                         "has no effect on the Python records") &&
+               df_stderr_has("[Lexgion(Python:work)]\n"
+                             "    calling_context = on\n",
+                             "has no effect on the Python records") &&
+               df_stderr_has("[Lexgion(Python).default]\n"
+                             "    calling_context = on\n",
+                             "has no effect on the Python records"),
+           "CC18: the key on for the Python domain alone: said to have no "
+           "effect on Python records");
+  df_check(!df_stderr_has("[Tracing.default]\n    calling_context = on\n",
+                          "has no effect on the Python records") &&
+               !df_stderr_has("[Python.tracing]\n    calling_context = off\n",
+                              "has no effect on the Python records"),
+           "CC19: not said for the whole program, and not for off");
+  cc_parse("[RESET Python.tracing]\n[RESET Tracing.default]\n"
+           "[REMOVE Lexgion(Python:work)]\n");
+#endif
   df_reset_all();
   cc_parse("[RESET Lexgion.default]\n[REMOVE Lexgion(0xCA11C001)]\n"
            "[REMOVE Lexgion(0xCA11C002)]\n[REMOVE OpenMP.thread(0-1)]\n");

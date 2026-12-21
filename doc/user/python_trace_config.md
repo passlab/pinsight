@@ -470,6 +470,57 @@ limiting; keep OpenMP at full tracing:
     tracing_rate    = 1
 ```
 
+### 1.10 Calling Context on a Python Thread
+
+The records of OpenMP, MPI and CUDA can carry their calling context
+(`calling_context = on`, [trace_config_format.md](trace_config_format.md);
+[trace_records.md](trace_records.md), section 5). On a thread that runs
+Python the native path of such a record is the interpreter at work
+(`_PyEval_EvalFrameDefault` and its helpers), which says nothing about the
+Python program. `analysis/calling_context.py` puts the Python functions in
+its place:
+
+```ini
+[Tracing.default]
+    calling_context = on
+[Python.tracing]
+    trace_mode = TRACING
+[OpenMP.tracing]
+    trace_mode = TRACING
+```
+
+```
+== OpenMP parallel: 16 records, 8 calls, 1.378 ms, 2 path(s)
+      calls    time ms  share  path
+          5      0.977  70.9%  py:<module> > py:run > py:outer > py:compute > ompwork
+          3      0.401  29.1%  py:Thread._bootstrap > ... > py:outer > py:compute > ompwork
+```
+
+What to know:
+
+- **The Python functions are the recorded ones.** They come from the
+  function records of the trace: the functions that were open on the
+  thread when the OpenMP, MPI or CUDA record was written. A function that
+  the configuration turns off, or whose quota is used up, has no record
+  and is not in the path: with only `compute` recorded the path is
+  `py:compute > ompwork`. With no function record at all (MONITORING, or a
+  trace that begins in the middle of the functions), `(python)` stands for
+  the interpreter. The whole Python stack of a thread is in the stack
+  samples, if sampling is on.
+- **The Python records carry no calling context of their own.** At the
+  rate of Python function calls a stack walk per record is not affordable,
+  and the context of a function is the function records around it.
+  `calling_context = on` written for the Python domain alone
+  (`[Python.tracing]`, a `Lexgion(Python...)` section) is reported as
+  having no effect; written for the program (`[Tracing.default]`) it
+  reaches the other domains.
+- **The frames of the interpreter are left out by their file**: the Python
+  executable or `libpython`, and the glue of `ctypes` and `cffi`. An
+  extension module is not left out: its functions are the program's.
+  `--raw` shows the native path as it is.
+- Where a C function called from Python calls back into Python, the path
+  has all Python functions at the first of the two places.
+
 ---
 
 ## Part 2 — Named Lexgion Matching
