@@ -13,19 +13,30 @@
 #       paths, 5 and 15 instances; a region's end, its implicit tasks and its
 #       join barrier carry the region's node on every thread; a loop's path
 #       ends in the outlined function, or in fill() for the orphaned one,
-#       from main on the thread that began the program and from the start of
-#       the thread on a worker; an end record has its begin record's node;
-#       the four records of a barrier have one node; the records of a thread
-#       and of its initial region have none; every node is written once and
-#       before the first record that uses it
+#       and leads to main on every thread: on a worker it is the region's
+#       path, then the worker's own frames; an end record has its begin
+#       record's node; the four records of a barrier have one node; the
+#       records of a thread and of its initial region have none; a thread
+#       writes a node once and before the first record that uses it, and two
+#       threads that write the same node write the same
 #   O2  no key: every record has 0, no cct_node record
 #   O3  off for the domain, on for one region (by its address), and the
 #       reverse; on for the program ([Tracing.default])
 #   O4  a session that does not record cct_node: every record has 0
 #   O5  a reload turns it on while the program runs
 #   O6  a region nested in itself through the runtime, 6 deep, 20 times: the
-#       path of the region at depth k has k frames of the function
+#       path of the region at depth k has k frames of the function, and so
+#       has the path of the loop in it, on the thread that began the region
+#       and on its worker
 #   O7  the same program at 40 levels: every record has its path
+#   O8  a trace read from a later manifest burst on, of a program whose
+#       outer region was begun long before by a thread that writes nothing
+#       since: every record has its path, to main (a worker writes the nodes
+#       of the region's path itself)
+#   O9  the thread that began the regions has exited, a manifest burst has
+#       passed, and its workers work for another thread: every record has
+#       its path (a worker keeps nothing of the thread that is gone); run
+#       with freed memory overwritten (MALLOC_PERTURB_)
 #
 # Usage: ./openmp_calling_context_test.sh [O1 O3 ...]     default: all cases
 #   env: PINSIGHT_LIB  libpinsight.so (default ../../build/libpinsight.so)
@@ -39,7 +50,7 @@ nm -D "$PINSIGHT_LIB" | grep -q ' T ompt_start_tool$' || { echo "the library is 
 nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context$' || { echo "the library is built without calling context"; exit 1; }
 S=occtest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-O1 O2 O3 O4 O5 O6 O7}
+CASES=${*:-O1 O2 O3 O4 O5 O6 O7 O8 O9}
 PASS=0; FAIL=0
 $CLANG -fopenmp -g -O1 -fno-optimize-sibling-calls -o "$W/occ_prog" "$HERE/occ_prog.c" || { echo "compile failed"; exit 1; }
 
@@ -47,7 +58,8 @@ ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else 
 atleast() { if [ "$2" -ge "$3" ]; then echo "  [PASS] $1 ($2, at least $3)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected at least $3"; FAIL=$((FAIL+1)); fi; }
 cfg() { printf '%s\n' "$@" > "$W/cfg"; }
 # run [-nocct] <program arguments>: one traced run; the records with their
-# paths go to $W/p.txt
+# paths go to $W/p.txt, read from manifest burst $AFTER on if that is set
+AFTER=""
 run() {
   local cct=1; [ "$1" = "-nocct" ] && { cct=0; shift; }
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
@@ -55,13 +67,14 @@ run() {
   lttng enable-event -u -c ch 'ompt_pinsight_lttng_ust:*' >/dev/null
   lttng enable-event -u -c ch 'pinsight_manifest_lttng_ust:*' >/dev/null
   [ $cct = 1 ] && lttng enable-event -u -c ch 'pinsight_cct_lttng_ust:*' >/dev/null
+  lttng add-context -u -c ch -t vtid >/dev/null   # which thread wrote a cct_node record
   lttng start >/dev/null
   # setarch -R: the same addresses in every run, so that a region's address
   # of one run can go into the configuration of the next
   PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" timeout -k 2 120 \
     setarch -R "$W/occ_prog" "$@" >"$W/out" 2>"$W/err"; RC=$?
   lttng destroy $S >/dev/null 2>&1
-  python3 "$HERE/occ_paths.py" "$W/tr" > "$W/p.txt" 2>"$W/p.err"
+  python3 "$HERE/occ_paths.py" ${AFTER:+--after-burst $AFTER} "$W/tr" > "$W/p.txt" 2>"$W/p.err"
 }
 st() { python3 "$HERE/occ_check.py" "$W/p.txt" "$@"; }
 ON='[OpenMP.tracing]
@@ -90,16 +103,20 @@ O1)
      "$(st work_master 'relax>relax.omp_outlined')" 20
   ok "the orphaned loop on the first thread: ... setup, its outlined function, fill" \
      "$(st work_master 'setup>setup.omp_outlined>fill')" 1
-  ok "loops in relax() on the workers" "$(st work_worker 'relax.omp_outlined')" 40
-  ok "the orphaned loop on the workers" "$(st work_worker 'setup.omp_outlined>fill')" 2
-  ok "worker paths that have main" "$(st worker_from_main)" 0
-  ok "paths of the first thread that do not start at main" "$(st master_not_from_main)" 0
+  ok "loops on the workers, the region through solve()" \
+     "$(st work_worker 'main>basic>solve>relax>relax.omp_outlined')" 30
+  ok "loops on the workers, the region through precondition()" \
+     "$(st work_worker 'main>basic>precondition>relax>relax.omp_outlined')" 10
+  ok "the orphaned loop on the workers" "$(st work_worker 'main>basic>setup>setup.omp_outlined>fill')" 2
+  ok "worker paths with the start of the worker's thread after the region's path" "$(st worker_start)" 42
+  ok "paths that do not lead to main" "$(st not_from main)" 0
   ok "end records with another node than their begin record" "$(st end_other)" 0
   ok "records of barriers" "$(st barrier_records)" 24
   ok "of them without a node, or with another than the barrier's first" "$(st barrier_other)" 0
   ok "records of threads and their initial regions with a node" "$(st thread_nonzero)" 0
   ok "records whose node has no path" "$(st bad)" 0
-  ok "cct_node records: one per node" "$(st node_records)" "$(st nodes)"
+  ok "nodes with two cct_node records that differ" "$(st node_conflicts)" 0
+  ok "cct_node records of one node by one thread, at most" "$(st node_writes)" 1
   ;;
 O2)
   echo "== O2: no key =="
@@ -153,9 +170,13 @@ O6)
   cfg "$ON"; run recur 5 20
   ok "program ended" "$RC" 0
   ok "regions by the number of frames of descend() in their path" "$(st recur descend)" "1:20 2:20 3:20 4:20 5:20 6:20"
+  ok "the loops in them, on both threads" "$(st recur_work descend)" "1:40 2:40 3:40 4:40 5:40 6:40"
+  ok "the loops on the workers" "$(st recur_work_worker descend)" "1:20 2:20 3:20 4:20 5:20 6:20"
+  ok "paths that do not lead to main" "$(st not_from main)" 0
   ok "records of a region's end, tasks and join barrier with another node" "$(st region_other)" 0
   ok "records whose node has no path" "$(st bad)" 0
-  ok "cct_node records: one per node" "$(st node_records)" "$(st nodes)"
+  ok "nodes with two cct_node records that differ" "$(st node_conflicts)" 0
+  ok "cct_node records of one node by one thread, at most" "$(st node_writes)" 1
   ;;
 O7)
   echo "== O7: 40 levels =="
@@ -163,7 +184,39 @@ O7)
   ok "program ended" "$RC" 0
   ok "regions with a node" "$(st begin_with)" 80
   ok "the deepest has 40 frames of descend()" "$(st recur descend | tr ' ' '\n' | tail -1)" "40:2"
+  ok "the loop in it on its worker too" "$(st recur_work_worker descend | tr ' ' '\n' | tail -1)" "40:2"
   ok "records whose node has no path" "$(st bad)" 0
+  ;;
+O8)
+  echo "== O8: a trace read from its third manifest burst on =="
+  # outer() is begun at the start; its thread 1 runs inner() 170 times in
+  # 3.4 s; the bursts come every second
+  cfg "$ON" "[Manifest]" "    interval = 1"
+  AFTER=2; run nested 170; AFTER=""
+  ok "program ended" "$RC" 0
+  atleast "records after the burst" "$(st records)" 400
+  atleast "regions of inner() after it, begun by a worker of outer()" \
+     "$(st begin 'main>outer>outer.omp_outlined>inner')" 20
+  ok "regions with another path" "$(( $(st begin_with) - $(st begin 'main>outer>outer.omp_outlined>inner') ))" 0
+  atleast "the loops of inner() on its two threads" \
+     "$(st work_worker 'main>outer>outer.omp_outlined>inner>inner.omp_outlined')" 20
+  ok "paths that do not lead to main" "$(st not_from main)" 0
+  ok "records whose node has no path" "$(st bad)" 0
+  ok "the end of outer() has its node" "$(grep -c '^parallel_end .* [0-9]* _start>.*>main>outer$' "$W/p.txt")" 1
+  ok "nodes with two cct_node records that differ" "$(st node_conflicts)" 0
+  ;;
+O9)
+  echo "== O9: the thread that began the regions has exited =="
+  cfg "$ON" "[Manifest]" "    interval = 1"
+  MALLOC_PERTURB_=165 run exiting 3
+  ok "program ended" "$RC" 0
+  ok "regions with a node: 13 of the thread, 13 of the main thread" "$(st begin_with)" 26
+  ok "regions of the thread that exited" "$(st begin 'thread_fn>basic>solve>relax')" 9
+  ok "regions of the main thread, after it" "$(st begin 'main>basic>solve>relax')" 9
+  ok "loops of its regions, on the thread itself and its two workers" "$(st work_worker 'thread_fn>basic>solve>relax>relax.omp_outlined')" 27
+  ok "loops on workers for the main thread" "$(st work_worker 'main>basic>solve>relax>relax.omp_outlined')" 18
+  ok "records whose node has no path" "$(st bad)" 0
+  ok "nodes with two cct_node records that differ" "$(st node_conflicts)" 0
   ;;
 *) echo "unknown case $C";;
 esac

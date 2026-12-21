@@ -58,6 +58,20 @@
  * the process and are never used again, also not after the thread has
  * exited and its tree is freed.
  *
+ * A thread whose stack does not start in the program. A thread that a
+ * runtime started to work for a region of another thread (a worker of an
+ * OpenMP team) has a stack that begins at the start of the thread, where the
+ * region's own path is on the stack of the thread that began it. Such a
+ * thread's paths are rooted at the region's node
+ * (pinsight_calling_context_root): its outermost frame hangs under its own
+ * copy of the region's path, node by node with the same ids, so that a path
+ * leads to the start of the program and the thread writes the cct_node
+ * records of all of it itself. It is a copy and not a pointer into the other
+ * thread's tree because that tree is freed when its thread exits, and it is
+ * made while the region is open, when the other thread is alive and inside
+ * the region. Of the other thread's nodes only id, ip and parent are read,
+ * which are set when a node is made and never change.
+ *
  * The node records. A node's mark is the epoch in which its cct_node record
  * was last written. A node with the mark of now has all its ancestors
  * marked, so the test of the usual case is one comparison. The epoch moves
@@ -92,11 +106,12 @@
 #error "PINSIGHT_CCT_MAX_FRAMES must be a power of two"
 #endif
 
-typedef struct cct_node {
+/* the type that calling_context.h names pinsight_cct_node_t */
+typedef struct pinsight_cct_node {
   uint64_t ip;
-  struct cct_node *parent;
-  struct cct_node *child;   /* first child */
-  struct cct_node *sibling; /* next child of the parent */
+  struct pinsight_cct_node *parent;  /* NULL: a thread's root */
+  struct pinsight_cct_node *child;   /* first child */
+  struct pinsight_cct_node *sibling; /* next child of the parent */
   uint32_t id;
   uint32_t mark; /* epoch of the last cct_node record written; 0 = never */
 } cct_node_t;
@@ -119,7 +134,14 @@ typedef struct pinsight_cct {
   unsigned long num_nodes;
   cct_chunk_t *chunks;
   int chunk_used;
-  cct_node_t root; /* id 0: the parent of a thread's outermost frame */
+  cct_node_t root; /* id 0: the start of a thread */
+  /* The node the thread's outermost frame hangs under: &root, or the
+   * thread's copy of a node of another thread, base_src, whose id is
+   * base_src_id (the id is compared too: the address of a node that was
+   * freed can be given to another one, an id is never used again). */
+  cct_node_t *base;
+  const cct_node_t *base_src;
+  uint32_t base_src_id;
   /* counters */
   unsigned long records, full_walks, steps, full_records;
   cct_frame_t frame[PINSIGHT_CCT_MAX_FRAMES]; /* outermost first */
@@ -280,7 +302,11 @@ static _Unwind_Reason_Code walk_cb(struct _Unwind_Context *uc, void *p) {
 
 /* ---- the tree ---- */
 
-static cct_node_t *node_child(pinsight_cct_t *s, cct_node_t *p, uint64_t ip) {
+/* The child of p with return address ip; made if there is none, with a new
+ * id, or with `id` if that is not 0 (the copy of another thread's node).
+ * NULL: the thread's tree is full. */
+static cct_node_t *node_child_id(pinsight_cct_t *s, cct_node_t *p, uint64_t ip,
+                                 uint32_t id) {
   cct_node_t *prev = NULL, *c;
   for (c = p->child; c; prev = c, c = c->sibling) {
     if (c->ip == ip) {
@@ -302,10 +328,13 @@ static cct_node_t *node_child(pinsight_cct_t *s, cct_node_t *p, uint64_t ip) {
     s->chunks = ch;
     s->chunk_used = 0;
   }
-  if (s->id_next == s->id_end) {
-    s->id_next =
-        __atomic_fetch_add(&id_next_global, CCT_ID_BLOCK, __ATOMIC_RELAXED);
-    s->id_end = s->id_next + CCT_ID_BLOCK;
+  if (id == 0) {
+    if (s->id_next == s->id_end) {
+      s->id_next =
+          __atomic_fetch_add(&id_next_global, CCT_ID_BLOCK, __ATOMIC_RELAXED);
+      s->id_end = s->id_next + CCT_ID_BLOCK;
+    }
+    id = s->id_next++;
   }
   c = &s->chunks->nodes[s->chunk_used++];
   c->ip = ip;
@@ -313,10 +342,15 @@ static cct_node_t *node_child(pinsight_cct_t *s, cct_node_t *p, uint64_t ip) {
   c->child = NULL;
   c->sibling = p->child;
   p->child = c;
-  c->id = s->id_next++;
+  c->id = id;
   c->mark = 0;
   s->num_nodes++;
   return c;
+}
+
+static inline cct_node_t *node_child(pinsight_cct_t *s, cct_node_t *p,
+                                     uint64_t ip) {
+  return node_child_id(s, p, ip, 0);
 }
 
 /* ---- the epoch of the node records ---- */
@@ -344,8 +378,30 @@ static inline unsigned int session_gen_now(void) {
 
 /* ---- a record's calling context ---- */
 
-uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
-                                  uintptr_t skip_end) {
+static pinsight_cct_t *cct_state_new(pinsight_thread_t *t) {
+  pinsight_cct_t *s = calloc(1, sizeof(*s));
+  if (s) {
+    s->base = &s->root;
+    t->calling_context = s;
+  }
+  return s;
+}
+
+/* The cct_node records of n and of its ancestors that this epoch has not
+ * seen written. */
+static inline void node_records(const pinsight_cct_t *s, cct_node_t *n,
+                                uint32_t epoch) {
+  for (; n != &s->root && n->mark != epoch; n = n->parent) {
+    lttng_ust_tracepoint(pinsight_cct_lttng_ust, cct_node, n->id, n->parent->id,
+                         (unsigned long)n->ip);
+    n->mark = epoch;
+  }
+}
+
+static uint32_t cct_take(pinsight_thread_t *t, uintptr_t skip_start,
+                         uintptr_t skip_end, const cct_node_t **node) {
+  if (node)
+    *node = NULL;
   if (!lttng_ust_tracepoint_enabled(pinsight_cct_lttng_ust, cct_node)) {
     if (__atomic_load_n(&was_enabled, __ATOMIC_RELAXED))
       __atomic_store_n(&was_enabled, 0, __ATOMIC_RELAXED);
@@ -353,10 +409,9 @@ uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
   }
   pinsight_cct_t *s = t->calling_context;
   if (__builtin_expect(s == NULL, 0)) {
-    s = calloc(1, sizeof(*s));
+    s = cct_state_new(t);
     if (!s)
       return PINSIGHT_CCT_NONE;
-    t->calling_context = s;
   }
   unsigned int burst = pinsight_manifest_burst_count();
   uint32_t epoch = burst + session_gen_now() + 1;
@@ -392,7 +447,7 @@ uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
   int kept = a.i + 1;
   int room = PINSIGHT_CCT_MAX_FRAMES - kept;
   int take = a.n_new < (unsigned)room ? (int)a.n_new : room;
-  cct_node_t *n = kept ? s->node[kept - 1] : &s->root;
+  cct_node_t *n = kept ? s->node[kept - 1] : s->base;
   int k;
   for (k = 0; k < take; k++) {
     const cct_frame_t *f =
@@ -414,15 +469,95 @@ uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
   if (n == &s->root)
     return PINSIGHT_CCT_NONE;
 
-  /* The node records: this node and its ancestors that this epoch has not
-   * seen written. */
-  uint32_t id = n->id;
-  for (; n != &s->root && n->mark != epoch; n = n->parent) {
-    lttng_ust_tracepoint(pinsight_cct_lttng_ust, cct_node, n->id, n->parent->id,
-                         (unsigned long)n->ip);
-    n->mark = epoch;
+  node_records(s, n, epoch);
+  if (node)
+    *node = n;
+  return n->id;
+}
+
+uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
+                                  uintptr_t skip_end) {
+  return cct_take(t, skip_start, skip_end, NULL);
+}
+
+uint32_t pinsight_calling_context_node(pinsight_thread_t *t,
+                                       uintptr_t skip_start, uintptr_t skip_end,
+                                       const pinsight_cct_node_t **node) {
+  return cct_take(t, skip_start, skip_end, node);
+}
+
+void pinsight_calling_context_define(pinsight_thread_t *t,
+                                     const pinsight_cct_node_t *node) {
+  const pinsight_cct_t *s = t->calling_context;
+  if (node == NULL || s == NULL ||
+      !lttng_ust_tracepoint_enabled(pinsight_cct_lttng_ust, cct_node))
+    return;
+  /* the node is one of the thread's own: nobody else writes its mark */
+  node_records(s, (cct_node_t *)(uintptr_t)node,
+               pinsight_manifest_burst_count() + session_gen_now() + 1);
+}
+
+/* ---- a thread whose paths start at a node of another thread ---- */
+
+/* The thread's outermost frame hangs under `base` from now on. What the
+ * thread remembers of its stack stays, with the nodes these frames have
+ * under the new base: no walk. */
+static void cct_rebase(pinsight_cct_t *s, cct_node_t *base,
+                       const cct_node_t *src, uint32_t src_id) {
+  s->base = base;
+  s->base_src = src;
+  s->base_src_id = src_id;
+  cct_node_t *n = base;
+  int k;
+  for (k = 0; k < s->depth; k++) {
+    n = node_child(s, n, s->frame[k].ip);
+    if (!n)
+      break; /* the tree is full: the next walk takes the rest as new, and
+              * says so */
+    s->node[k] = n;
   }
-  return id;
+  s->depth = k;
+}
+
+#define CCT_ROOT_CHAIN_MAX 1024
+
+const pinsight_cct_node_t *
+pinsight_calling_context_root(pinsight_thread_t *t,
+                              const pinsight_cct_node_t *parent) {
+  pinsight_cct_t *s = t->calling_context;
+  if (parent == NULL) {
+    if (s != NULL && s->base != &s->root)
+      cct_rebase(s, &s->root, NULL, 0);
+    return NULL;
+  }
+  if (s == NULL && (s = cct_state_new(t)) == NULL)
+    return NULL;
+  if (s->base_src == parent && s->base_src_id == parent->id)
+    return s->base; /* the same region path as last time */
+  /* The path of `parent`, innermost first: the nodes of the other thread up
+   * to its root. Only id, ip and parent are read. */
+  const cct_node_t *chain[CCT_ROOT_CHAIN_MAX];
+  int d = 0;
+  for (const cct_node_t *p = parent; p->parent != NULL; p = p->parent) {
+    if (d == CCT_ROOT_CHAIN_MAX) {
+      d = -1;
+      break;
+    }
+    chain[d++] = p;
+  }
+  /* The thread's own copy of it, outermost first, with the same ids. */
+  cct_node_t *b = (d < 0) ? NULL : &s->root;
+  for (int k = d - 1; b != NULL && k >= 0; k--)
+    b = node_child_id(s, b, chain[k]->ip, chain[k]->id);
+  if (b == NULL || b == &s->root) {
+    /* a path longer than is copied, or the tree is full: the thread's paths
+     * start at the start of the thread */
+    if (s->base != &s->root)
+      cct_rebase(s, &s->root, NULL, 0);
+    return NULL;
+  }
+  cct_rebase(s, b, parent, parent->id);
+  return b;
 }
 
 /* ---- a thread's end, the library's end ---- */

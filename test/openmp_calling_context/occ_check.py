@@ -24,11 +24,11 @@ def own(path):
             if f not in STARTUP and not f.startswith("__kmp") and "libomp" not in f]
 
 def main(argv):
-    recs = []; nodes = (0, 0)
+    recs = []; nodes = (0, 0, 0, 0)
     for line in open(argv[0]):
         p = line.split()
         if p[0] == "NODES":
-            nodes = (int(p[1]), int(p[2])); continue
+            nodes = tuple(int(x) for x in p[1:5]); continue
         recs.append(dict(ev=p[0], tid=int(p[1]), pid=int(p[2]), num=int(p[3]),
                          codeptr=p[4], rid=int(p[5]), cc=int(p[6]), path=p[7]))
     what = argv[1]; arg = argv[2] if len(argv) > 2 else None
@@ -40,6 +40,8 @@ def main(argv):
         print(sum(r["path"] in ("?", "?early", "FULL", "nofield") for r in recs))
     elif what == "node_records": print(nodes[0])
     elif what == "nodes": print(nodes[1])
+    elif what == "node_conflicts": print(nodes[2])   # ids with two records that differ
+    elif what == "node_writes": print(nodes[3])      # most records of a node by one thread
     elif what == "begin":  # parallel_begin records whose path is `arg`
         print(sum(r["ev"] == "parallel_begin" and r["cc"] >= 16 and
                   ">".join(own(r["path"])) == arg for r in recs))
@@ -80,14 +82,16 @@ def main(argv):
             if what == "work_worker" and master: continue
             if (">" + ">".join(own(r["path"]))).endswith(">" + arg): n += 1
         print(n)
-    elif what == "worker_from_main":
-        # work_begin records of worker threads whose path has main: a worker's
-        # path starts at the start of its thread
+    elif what == "not_from":
+        # records with a node whose path does not begin, after the start of
+        # its thread, with the function `arg`: a worker's path leads to the
+        # start of the program too
+        print(sum(own(r["path"])[:1] != [arg] for r in has))
+    elif what == "worker_start":
+        # work_begin records of worker threads whose path has the start of
+        # the worker's thread after the region's path
         print(sum(r["ev"] == "work_begin" and r["tid"] != r["pid"] and
-                  "main" in r["path"].split(">") for r in has))
-    elif what == "master_not_from_main":
-        print(sum(r["ev"] in ("work_begin", "parallel_begin") and r["tid"] == r["pid"]
-                  and own(r["path"])[:1] != ["main"] for r in has))
+                  "start_thread" in r["path"].split(">") for r in has))
     elif what == "end_other":
         # work_end and masked_end records whose node is not that of the
         # construct's begin record on the same thread
@@ -108,12 +112,14 @@ def main(argv):
         print(bad)
     elif what == "barrier_records":
         print(sum(r["ev"] in BARRIER for r in recs))
-    elif what == "recur":
-        # parallel_begin records by the number of frames of `arg` in their
+    elif what in ("recur", "recur_work", "recur_work_worker"):
+        # parallel_begin records (recur), work_begin records (recur_work), or
+        # those of worker threads, by the number of frames of `arg` in their
         # path: "1:n 2:n ..."
+        ev = "parallel_begin" if what == "recur" else "work_begin"
         n = defaultdict(int)
         for r in has:
-            if r["ev"] == "parallel_begin":
+            if r["ev"] == ev and not (what == "recur_work_worker" and r["tid"] == r["pid"]):
                 n[r["path"].split(">").count(arg)] += 1
         print(" ".join(f"{k}:{n[k]}" for k in sorted(n)))
     else:

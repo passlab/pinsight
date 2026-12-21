@@ -138,13 +138,18 @@ typedef struct lexgion_record_t {
                                  * of the instance after its begin record.
                                  * Written and read only by a domain that uses
                                  * it (OpenMP): a push does not clear it. */
+  const void *calling_context_node; /* the node itself (a pinsight_cct_node_t
+                                     * of the thread that took it), NULL if
+                                     * calling_context is not a node's id; as
+                                     * calling_context, only for a domain
+                                     * that uses it */
 } lexgion_record_t;
 
 extern domain_trace_config_t domain_trace_config[];
 
 /* The max depth of nested lexgion instances per thread. OpenMP/MPI/CUDA
  * nesting stays in the low tens; Python needs the interpreter call depth, so
- * the default covers ordinary Python code (a record is 24 bytes: 6 KB per
+ * the default covers ordinary Python code (a record is 32 bytes: 8 KB per
  * thread). A domain that can go deeper must count the frames it could not
  * push (see the Python domain) so its region ends never pop a wrong record.
  * Overridable: cc -DMAX_LEXGION_STACK_DEPTH=<n>. */

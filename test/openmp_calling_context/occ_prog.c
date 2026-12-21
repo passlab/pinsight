@@ -11,11 +11,22 @@
  *                               <file> becomes the configuration (written to
  *                               $PINSIGHT_CONFIG_FILE, then SIGUSR1)
  *   occ_prog recur <depth> [times]  descend(depth): a parallel region of two
- *                               threads whose thread 0 calls descend(depth -
- *                               1): regions nested in themselves through the
- *                               runtime
- * Every region has 3 threads (recur: 2). */
+ *                               threads with a loop, whose thread 0 calls
+ *                               descend(depth - 1): regions nested in
+ *                               themselves through the runtime
+ *   occ_prog nested <iterations>    outer(): a region of two threads. Its
+ *                               thread 1 runs inner(), a `parallel for` of
+ *                               two threads, `iterations` times, 20 ms
+ *                               apart; its thread 0 does nothing and waits.
+ *                               So for most of the run the thread that began
+ *                               outer() writes no record
+ *   occ_prog exiting [steps]    a thread runs `basic` and exits; 1.3 s
+ *                               later the main thread runs `basic`, with
+ *                               worker threads that worked for the thread
+ *                               that is gone
+ * Every region has 3 threads (recur, nested: 2). */
 #include <omp.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,9 +81,34 @@ NOINLINE static void descend(int depth) {
   {
     if (omp_get_thread_num() == 0 && depth > 0)
       descend(depth - 1);
+#pragma omp for
+    for (int i = 0; i < 2; i++) {
 #pragma omp atomic
-    sink++;
+      sink++;
+    }
   }
+}
+
+NOINLINE static void inner(void) {
+#pragma omp parallel for num_threads(2)
+  for (int i = 1; i < N - 1; i++)
+    b[i] = 0.5 * (a[i - 1] + a[i + 1]);
+}
+
+NOINLINE static void outer(int iterations) {
+#pragma omp parallel num_threads(2)
+  {
+    if (omp_get_thread_num() == 1)
+      for (int k = 0; k < iterations; k++) {
+        inner();
+        usleep(20000);
+      }
+  }
+}
+
+static void *thread_fn(void *arg) {
+  basic(*(int *)arg);
+  return NULL;
 }
 
 static void new_config(const char *from) {
@@ -103,9 +139,20 @@ int main(int argc, char **argv) {
     omp_set_max_active_levels(64);
     for (int k = 0; k < times; k++)
       descend(atoi(argv[2]));
+  } else if (strcmp(mode, "nested") == 0 && argc > 2) {
+    omp_set_max_active_levels(2);
+    outer(atoi(argv[2]));
+  } else if (strcmp(mode, "exiting") == 0) {
+    int steps = argc > 2 ? atoi(argv[2]) : 3;
+    pthread_t th;
+    pthread_create(&th, NULL, thread_fn, &steps);
+    pthread_join(th, NULL);
+    usleep(1300000); /* a manifest burst, with [Manifest] interval = 1 */
+    basic(steps);
   } else {
     fprintf(stderr, "usage: occ_prog basic [steps] | reload <file> [steps] | "
-                    "recur <depth> [times]\n");
+                    "recur <depth> [times] | nested <iterations> | "
+                    "exiting [steps]\n");
     return 2;
   }
   printf("%g %ld\n", b[N / 2], sink);

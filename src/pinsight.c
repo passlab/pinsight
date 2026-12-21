@@ -285,6 +285,7 @@ lexgion_record_t *lexgion_begin_detached(pinsight_thread_t *t,
   record->record_id = lgp->counter;
   record->trace_bit = 0;
   record->calling_context = 0;
+  record->calling_context_node = NULL;
   return record;
 }
 

@@ -71,6 +71,57 @@ void pinsight_calling_context_init(void);
 uint32_t pinsight_calling_context(pinsight_thread_t *t, uintptr_t skip_start,
                                   uintptr_t skip_end);
 
+/** A node of a thread's tree; only its address is used outside. */
+typedef struct pinsight_cct_node pinsight_cct_node_t;
+
+/**
+ * pinsight_calling_context(), and the node itself in *node: NULL where the
+ * id is not a node's (PINSIGHT_CCT_NONE, PINSIGHT_CCT_FULL). For a caller
+ * that hands the node to pinsight_calling_context_root() of another thread
+ * or to pinsight_calling_context_define().
+ */
+uint32_t pinsight_calling_context_node(pinsight_thread_t *t,
+                                       uintptr_t skip_start, uintptr_t skip_end,
+                                       const pinsight_cct_node_t **node);
+
+/**
+ * The paths of the calling thread start at `parent` from now on: its
+ * outermost frame is a child of `parent`, not of the start of the thread.
+ * For a thread that a runtime started to work for a region of another
+ * thread (a worker of an OpenMP team), whose own stack begins at the start
+ * of the thread: `parent` is the node of the region, taken by the thread
+ * that began it.
+ *
+ * The calling thread gets its own copy of the path of `parent`, with the
+ * same ids, and writes the cct_node records of these nodes as it writes its
+ * own. Nothing of the other thread is kept, so that thread can exit.
+ *
+ * `parent` is read here and only here. Call it while the other thread
+ * cannot exit and cannot give the node's place to another use: while the
+ * region is open, when the worker begins its part of it.
+ *
+ * With `parent` NULL the thread's paths start at the start of the thread
+ * again.
+ *
+ * @return the calling thread's own node that stands for `parent`; NULL if
+ *         `parent` is NULL, its path is longer than is copied (1,024
+ *         nodes), or the thread's tree is full
+ */
+const pinsight_cct_node_t *
+pinsight_calling_context_root(pinsight_thread_t *t,
+                              const pinsight_cct_node_t *parent);
+
+/**
+ * Write the cct_node records of `node` and its ancestors that have not been
+ * written since the last manifest burst. `node` is one of the calling
+ * thread's own (from pinsight_calling_context_node() or
+ * pinsight_calling_context_root() on this thread); NULL does nothing. For a
+ * record that carries a node's id without a walk long after the walk that
+ * gave it (the end of a region that was begun before the burst).
+ */
+void pinsight_calling_context_define(pinsight_thread_t *t,
+                                     const pinsight_cct_node_t *node);
+
 /**
  * The address range [*start, *end) of the shared library that holds `addr`,
  * for the skip range above: a domain gives an address it knows to be in its

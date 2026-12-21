@@ -159,7 +159,7 @@ still had `omp_team_num`, about 8 ns per record more in both columns). What `cal
 | Unit | TRACING, session: ns | with calling context: ns | added | TRACING, session: instructions | with calling context | Stack walks per unit |
 |---|---|---|---|---|---|---|
 | `openmp.parallel.1` | 899 | 2,153 | 1,254 | 8,780 | 21,258 | 1 (the region's begin) |
-| `openmp.parallel.4` | 3,237 | 4,461 | 1,224 | | | 1 (the workers take the region's node) |
+| `openmp.parallel.4` | 3,237 | 4,461 | 1,224 | | | 1 (the workers take the region's node and hang their own paths under it, without a walk) |
 | `openmp.for.1` | 1,534 | 3,974 | 2,440 | 15,647 | 40,982 | 2 (the loop's begin, its barrier) |
 
 A walk costs about 1.25 microseconds, as much as six records, whatever the

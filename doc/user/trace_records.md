@@ -157,14 +157,16 @@ pinsight_cct_lttng_ust:cct_node: { pid = 328047, id = 22, parent = 21, ip = 0x56
 
 | Field | Meaning |
 |---|---|
-| `id` | the node's number. Never used for two nodes of a process, also not by two threads |
+| `id` | the node's number. One number is one path of the process: it is never used for another, also not by another thread. Two threads can write the record of the same node (see the worker threads of OpenMP below); the records are the same |
 | `parent` | the node of the calling frame; 0: the start of a thread |
 | `ip` | a return address: where the node's function goes on when the frame it called returns. The byte before it belongs to the call |
 
 Following `parent` from a record's node to 0 gives the path, innermost frame
 first. A `cct_node` record is written before the first record that uses the
 node, and again at the node's first use after each manifest burst, so that
-a part of a trace that begins at a burst has the nodes its records use.
+a part of a trace that begins at a burst has the nodes its records use. The
+end of a parallel region and of an implicit task write their node again if
+a burst came since the region began.
 
 | `calling_context` | Meaning |
 |---|---|
@@ -204,17 +206,33 @@ the same node.
 |---|---|
 | `parallel_begin` | where the program is when it begins the region: `main > ... > the function with the construct`. The frames of the OpenMP runtime at the innermost end are left out |
 | `parallel_end`; `implicit_task_begin`, `implicit_task_end` and the four `parallel_join_sync_*` records on every thread of the team | the region's node, the one of its `parallel_begin` |
-| `work_begin`, `masked_begin` | the path to the construct on the thread that runs it: through the region's outlined function and whatever it called (an orphaned construct in a called function has that function in its path) |
+| `work_begin`, `masked_begin` | the path to the construct on the thread that runs it: the region's path, then through the region's outlined function and whatever it called (an orphaned construct in a called function has that function in its path) |
 | `work_end`, `masked_end` | the node of the construct's begin record |
 | the four records of a barrier that is not the join barrier | one node, taken at the barrier's first record |
 | `thread_begin`, `thread_end`, the records of a thread's initial region | 0 |
 
-On the thread that began the region the path of a construct inside it
-starts at `main` and goes through the runtime's call of the outlined
-function. On a worker thread it starts at the start of the thread: the part
-above the region is not on the worker's stack. It is the region's node,
-which the worker's `implicit_task_begin` record has, and which
-`parallel_codeptr` and `parallel_record_id` of every record lead to.
+The path of a construct inside a region leads to the start of the program
+on every thread. On the thread that began the region it is that thread's
+stack: `main`, the function with the region, the runtime's call of the
+outlined function, the construct. A worker thread's stack starts at the
+start of the thread, so the worker hangs its own frames under the region's
+node when it begins its part of the region:
+
+```
+main > basic > solve > relax                      the region's path
+  > clone3 > start_thread > (runtime frames)      the start of the worker thread
+  > relax.omp_outlined                            the worker inside the region
+```
+
+The frames of the worker thread's start in the middle are the worker's real
+stack; a reader that wants the program's functions only leaves them out,
+with the runtime's frames. The worker writes `cct_node` records of the
+region's path itself (with the same ids as the thread that began the
+region, so a node can have records from several threads, all the same). A
+part of a trace that begins at a manifest burst therefore has the whole
+path of a worker's record even if the thread that began the region writes
+nothing in that part. A region nested in a worker's part of another region
+works the same way, level by level.
 
 A later record carries 0 if the construct's first record was not written,
 for example when the session began in between.

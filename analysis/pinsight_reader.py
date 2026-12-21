@@ -331,6 +331,12 @@ def file_build_id(path):
 # between it and its parent are missing). An id is never used for two nodes,
 # so a cct_node record anywhere in a trace holds for every record of that id;
 # it is written again after each manifest burst.
+#   A thread that works for a region another thread began (a worker of an
+# OpenMP team) hangs its own frames under the region's node: its path is the
+# region's path, then the frames from the start of the worker thread, then
+# the frames inside the region. It writes cct_node records of the region's
+# path itself, so a node can have records from several threads; they are the
+# same.
 #   The file and the address in the file of an ip come from the library list
 # (LibraryTable), the function and the line from the file (AddressNames).
 
@@ -442,6 +448,8 @@ class CallTree:
     def __init__(self):
         self.node = {}
         self.records = 0        # cct_node records read
+        self.conflicts = set()  # ids with two records that differ
+        self.writes = defaultdict(int)  # (id, tid) -> records of the id by the thread
         self.place = {}         # id -> (path of the file, address in it) or None
         self.names = AddressNames()
 
@@ -449,8 +457,13 @@ class CallTree:
         if ev.provider != "pinsight_cct" or ev.name != "cct_node":
             return
         self.records += 1
-        self.node.setdefault(ev.i("id"), (ev.i("parent"), ev.i("ip"), ev.t_ns,
-                                          ev.host, ev.i("pid"), ev.i("vtid")))
+        nid, parent, ip, tid = ev.i("id"), ev.i("parent"), ev.i("ip"), ev.i("vtid")
+        self.writes[(nid, tid)] += 1
+        have = self.node.get(nid)
+        if have is None:
+            self.node[nid] = (parent, ip, ev.t_ns, ev.host, ev.i("pid"), tid)
+        elif (have[0], have[1]) != (parent, ip):
+            self.conflicts.add(nid)
 
     def path(self, nid):
         """The node ids of the path of node `nid`, outermost first. [] for an

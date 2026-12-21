@@ -552,10 +552,7 @@ static void pinsight_openmp_register(int level);
  *                      load (a node's id holds in every thread's records).
  *   work_begin, masked_begin   the walk, on each thread: the path to the
  *                      construct, through the region's outlined function and
- *                      what it called. On a worker the path starts at the
- *                      start of the thread, not at main: the part above the
- *                      region is the region's node (parallel_record_id of
- *                      the record leads to it).
+ *                      what it called.
  *   work_end, masked_end       the node of the construct's begin record.
  *   a barrier that is not the join barrier (four records): the walk at the
  *                      first of them that is written, the same node for the
@@ -564,6 +561,16 @@ static void pinsight_openmp_register(int level);
  *                      0, there is no construct of the program.
  * A later record carries 0 if the first one was not written (a session that
  * began in between).
+ *
+ * A worker's stack starts at the start of its thread: the path to the region
+ * is on the stack of the thread that began it. So when a worker begins its
+ * implicit task, its paths are rooted at the region's node
+ * (pinsight_calling_context_root): the path of a construct on a worker is the
+ * region's path, then the worker's frames from the start of its thread
+ * (which a reader leaves out) through the outlined function to the
+ * construct. The region's node is read from the region's record there and
+ * nowhere else: the record is the beginning thread's, valid while the region
+ * is open, and a worker's last callbacks of a region come after it.
  *
  * The innermost frames of a walk are the runtime's (the call of the callback
  * comes out of libomp); they are left out, so a path ends at the program's
@@ -578,6 +585,34 @@ static inline unsigned int openmp_calling_context(pinsight_thread_t *t,
     return 0;
   return pinsight_calling_context(t, openmp_runtime_start, openmp_runtime_end);
 }
+/* the same, and the node itself in *node (NULL if there is none) */
+static inline unsigned int openmp_calling_context_node(pinsight_thread_t *t,
+                                                       const lexgion_t *lgp,
+                                                       const void **node) {
+  const lexgion_trace_config_t *tc = lgp->trace_config;
+  if (tc == NULL || !((tc->calling_context_on >> OpenMP_domain_index) & 1))
+    return 0;
+  return pinsight_calling_context_node(t, openmp_runtime_start,
+                                       openmp_runtime_end,
+                                       (const pinsight_cct_node_t **)node);
+}
+/* A worker begins its implicit task in a region whose node is `region`
+ * (NULL: the region has none): the worker's paths start there. Returns the
+ * worker's own node that stands for the region's. A thread that has never
+ * taken a calling context and gets none here does nothing. */
+static inline const void *openmp_calling_context_root(pinsight_thread_t *t,
+                                                      const void *region) {
+  if (region == NULL && t->calling_context == NULL)
+    return NULL;
+  return pinsight_calling_context_root(t, (const pinsight_cct_node_t *)region);
+}
+/* before a record that carries the id of `node` long after the walk that
+ * gave it: its cct_node record again, if a manifest burst came in between */
+#define OPENMP_CC_DEFINE(t, node)                                              \
+  do {                                                                         \
+    if ((node) != NULL)                                                        \
+      pinsight_calling_context_define(t, (const pinsight_cct_node_t *)(node)); \
+  } while (0)
 /* of a record that begins a construct: nothing is done unless a session
  * records the event */
 #define OPENMP_CC(event, t, lgp)                                               \
@@ -591,9 +626,15 @@ static inline unsigned int openmp_calling_context(pinsight_thread_t *t,
               ? (s)->cur.sync_cc                                               \
               : ((s)->cur.sync_cc = openmp_calling_context(t, lgp)))           \
        : 0u)
+#define OPENMP_CC_NODE(event, t, lgp, node)                                    \
+  (lttng_ust_tracepoint_enabled(ompt_pinsight_lttng_ust, event)                \
+       ? openmp_calling_context_node(t, lgp, node)                             \
+       : 0u)
 #else
 #define OPENMP_CC(event, t, lgp) 0u
+#define OPENMP_CC_NODE(event, t, lgp, node) 0u
 #define OPENMP_SYNC_CC(event, t, s, lgp) 0u
+#define OPENMP_CC_DEFINE(t, node) ((void)0)
 #endif
 
 #define INITIAL_PARALLEL_CODEPTR 0x000000000000
@@ -972,7 +1013,8 @@ static __attribute__((noinline)) void pinsight_openmp_parallel_begin(
   }
   s->cur.nested = nested;
   lexgion_t *lgp = record->lgp;
-  record->calling_context = 0; /* a push does not clear it */
+  record->calling_context = 0; /* a push does not clear these two */
+  record->calling_context_node = NULL;
   parallel_data->ptr = record;
 
   if (bits) { /* TRACING; MONITORING only counts the region */
@@ -1003,7 +1045,8 @@ static __attribute__((noinline)) void pinsight_openmp_parallel_begin(
       /* the region's node: for this record, and through the record of the
        * region for the region's end, its implicit tasks and its join
        * barrier */
-      record->calling_context = OPENMP_CC(parallel_begin, t, lgp);
+      record->calling_context =
+          OPENMP_CC_NODE(parallel_begin, t, lgp, &record->calling_context_node);
       lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_begin, t, s,
                            record->calling_context, requested_team_size, flag,
                            enter_frame_ptr);
@@ -1083,7 +1126,7 @@ pinsight_openmp_parallel_end(lexgion_record_t *prec, int flag,
   if (lgp != NULL)
     lgp->end_codeptr_ra = codeptr_ra;
   if (traced) {
-
+    OPENMP_CC_DEFINE(t, prec->calling_context_node);
     lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_end, t, s,
                          prec->calling_context, flag);
     /* Only an instance that was counted at its begin (see
@@ -1145,7 +1188,8 @@ static __attribute__((noinline)) void pinsight_openmp_implicit_task_begin(
    * since that was opened). Any other thread is a worker of the region: it
    * was taken from the runtime's pool and has nothing open, so the level
    * of this region is its only one. */
-  if (!openmp_level_is(&s->cur, parallel_record, NULL))
+  int worker = !openmp_level_is(&s->cur, parallel_record, NULL);
+  if (worker)
     openmp_level_enter(s, parallel_record, 0);
   /* The thread's number in the team. Not the callback's argument for the
    * initial task of the thread's initial region: libomp passes 1 there, and
@@ -1183,6 +1227,15 @@ static __attribute__((noinline)) void pinsight_openmp_implicit_task_begin(
   /* and the region's node: the task's records and the join barrier's carry
    * it (the initial region's is 0) */
   task_record->calling_context = parallel_record->calling_context;
+  task_record->calling_context_node = parallel_record->calling_context_node;
+#ifdef PINSIGHT_CALLING_CONTEXT
+  /* A worker's paths start at the region's node from here on (see "THE
+   * CALLING CONTEXT OF AN OPENMP RECORD"). The thread that began the region
+   * has the region's path on its own stack. */
+  if (worker && !initial)
+    task_record->calling_context_node =
+        openmp_calling_context_root(t, parallel_record->calling_context_node);
+#endif
   if (lgp != NULL && (task_record->trace_bit & OPENMP_BIT_TRACED) &&
       lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                   ompt_callback_implicit_task)) {
@@ -1216,6 +1269,7 @@ pinsight_openmp_implicit_task_end(lexgion_record_t *task_record,
   if (parallel_lgp != NULL && traced &&
       lexgion_check_event_enabled(parallel_lgp, OpenMP_domain_index,
                                   ompt_callback_implicit_task)) {
+    OPENMP_CC_DEFINE(t, task_record->calling_context_node);
     lttng_ust_tracepoint(ompt_pinsight_lttng_ust, implicit_task_end, t, s,
                          task_record->calling_context, team_size);
     /* No lexgion_post_trace_update here: implicit_task is associated
