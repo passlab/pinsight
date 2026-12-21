@@ -193,6 +193,31 @@ tree.functions(22)                 # ['_start', ..., 'main', 'step', 'assemble',
 tree.label(22)                     # ('kernel', 'cct_demo.c:61', ['record'])
 ```
 
+**The tool.** `analysis/calling_context.py <trace>` does this for a whole
+trace: it lists every event that carries a calling context with the paths
+its records came from, the calls per path and their time (from a begin
+record to its end record), added up over threads and processes:
+
+```
+== MPI_Sendrecv: 248 records, 124 calls, 0.161 ms, 4 path(s)
+      calls    time ms  share  path
+         60      0.067  42.0%  main > solve > exchange > halo
+         40      0.039  24.3%  main > burst > halo
+         20      0.033  20.3%  main > precondition > exchange > halo
+          4      0.022  13.4%  main > threaded > threaded.omp_outlined > halo
+```
+
+`--tree` prints the call tree of one event, `--folded FILE` its paths as
+folded stacks for a flame graph tool, `--node 22` the path of one node
+frame by frame with file and line (add `--pid` in a trace of several
+processes: node ids start again in each). A path has the program's
+functions only; `--raw` gives every frame. Run it on the machine that has
+the program and its libraries: the names come from those files. A file
+that is not there, or is another build than the one that ran (its build-id
+is in the trace), gives no names: its frames are written as file and
+address, and a note says why. A trace without the library list (a session
+without `pinsight_manifest_lttng_ust`) has addresses only.
+
 `label()` gives the function, the place and the functions that were inlined
 at it. A frame of a library without debugging information is named only if
 it is in an exported function; otherwise it is written as file and address

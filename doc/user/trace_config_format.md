@@ -412,6 +412,8 @@ event switch, where the domain's switch is the master.
 - **The session must record the provider `pinsight_cct_lttng_ust`**
   (`scripts/trace.sh` enables it). Without it the records carry 0 and no
   stack is walked.
+- **Reading it.** `python3 analysis/calling_context.py <trace>` lists, for
+  every event, the paths its records came from with calls and time.
 - **The order in the file does not matter.** The value of every region is
   worked out when the whole file has been read.
 - **Reload.** A reload takes effect at the next region that begins. In

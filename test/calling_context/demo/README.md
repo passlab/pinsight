@@ -33,7 +33,9 @@ picture (`cct_demo.svg`).
 With `PINSIGHT_CALLING_CONTEXT_STATS=1` the library prints its counters at
 the end of the run, among them the number of frames it walked per record.
 
-No domain of PInsight asks for the calling context yet, so the program asks
-through the library's test entry and writes a record of its own. Once the
-records of OpenMP, MPI and CUDA carry the node number, the same tree comes
-from them.
+The program asks for the calling context through the library's test entry
+and writes a record of its own, so that the demonstration needs no OpenMP,
+MPI or CUDA. The records of those domains carry the same node number when
+the configuration has `calling_context = on`, and
+`analysis/calling_context.py` prints their paths, their call tree and their
+folded stacks from any such trace (`doc/user/trace_records.md`, section 5).

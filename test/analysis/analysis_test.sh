@@ -9,6 +9,15 @@
 #   A3  ... on MPI + OpenMP, two ranks: threads numbered per process
 #   A4  ... on a trace without the thread provider
 #   A5  analysis/phase_detect.py reads a trace of two processes
+#   A6  analysis/calling_context.py on MPI + OpenMP, two ranks: the paths of
+#       each event with calls and time, added up over the two processes
+#       (whose node ids are the same numbers for different nodes); a path
+#       has the program's functions only, --raw has every frame
+#   A7  ... its other outputs: the call tree, folded stacks, one node frame
+#       by frame, JSON; the messages for an event and a node that are not
+#       there; no name is taken from a program file that is not the build
+#       that ran, or that is gone
+#   A8  ... on a trace of a run without calling_context = on
 #
 # Usage: ./analysis_test.sh [A1 A2 ...]     default: all cases
 #   env: PINSIGHT_LIB  libpinsight.so (default ../../build/libpinsight.so);
@@ -25,7 +34,7 @@ LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 TI=$ROOT/test/thread_identity; AN=$ROOT/analysis
 S=antest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
-CASES=${*:-A1 A2 A3 A4 A5}
+CASES=${*:-A1 A2 A3 A4 A5 A6 A7 A8}
 PASS=0; FAIL=0; SKIP=0
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -66,6 +75,37 @@ elif q == "silent_app":      # application threads without a record of their own
     print(sum(1 for r in rows if r["role"] == "application" and r["records"] == 0))
 elif q == "domains_of":      # the domains text of the threads with this label
     print(";".join(sorted(r["domains"] for r in rows if r["label"] == sys.argv[3])))
+PY
+}
+
+# calling_context.py: a traced run of test/domain_calling_context/dcc_mpi.c
+# on two ranks (cc_run on|off), and a number from its CSV output
+DCC=$ROOT/test/domain_calling_context
+CC="$AN/calling_context.py"
+cc_run() {
+  [ -e "$W/dcc_mpi" ] || $MPICC -fopenmp -g -O1 -fno-optimize-sibling-calls -o "$W/dcc_mpi" "$DCC/dcc_mpi.c" 2>"$W/err" || return 1
+  cfg '[MPI.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
+  [ "$1" = on ] && cfg '[Tracing.default]' '    calling_context = on' '[MPI.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
+  session '*pinsight*'
+  $MPIRUN -np 2 env PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" "$W/dcc_mpi" 5 >"$W/out" 2>"$W/err"
+  finish
+}
+cx() { "$PYTHON" - "$W/cc.csv" "$@" <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1])))
+q = sys.argv[2]
+if q == "calls":       # calls <event> <path>
+    print(sum(int(r["calls"]) for r in rows if r["event"] == sys.argv[3] and r["path"] == sys.argv[4]))
+elif q == "records":   # records <event>
+    print(sum(int(r["records"]) for r in rows if r["event"] == sys.argv[3]))
+elif q == "paths":     # paths <event>
+    print(sum(1 for r in rows if r["event"] == sys.argv[3]))
+elif q == "timed":     # rows of the event whose time is above 0
+    print(sum(1 for r in rows if r["event"] == sys.argv[3] and float(r["time_s"]) > 0))
+elif q == "having":    # rows whose path has the text
+    print(sum(1 for r in rows if sys.argv[3] in r["path"]))
+elif q == "events":
+    print(len({r["event"] for r in rows}))
 PY
 }
 
@@ -149,6 +189,88 @@ A5)
   "$PYTHON" "$AN/phase_detect.py" "$W/tr" > "$W/pd" 2>"$W/pd.err"; RC=$?
   ok "exit status" "$RC" 0
   ok "it printed a result (1 = yes)" "$([ -s "$W/pd" ] && echo 1 || echo 0)" 1
+  ;;
+A6)
+  echo "== A6: calling_context.py, MPI + OpenMP, two ranks =="
+  if ! have_mpi; then skip "no MPI, or $PINSIGHT_LIB built without MPI"; continue; fi
+  cc_run on || { ok "compile" failed ok; continue; }
+  "$PYTHON" "$CC" --csv "$W/tr" > "$W/cc.csv" 2>"$W/cc.err"; ok "exit status" "$?" 0
+  ok "MPI_Sendrecv: paths" "$(cx paths MPI_Sendrecv)" "$(grep -q '^threads 1' "$W/out" && echo 4 || echo 3)"
+  ok "its calls through solve(), both ranks" "$(cx calls MPI_Sendrecv 'main > solve > exchange > halo')" 60
+  ok "through precondition()" "$(cx calls MPI_Sendrecv 'main > precondition > exchange > halo')" 20
+  ok "through burst()" "$(cx calls MPI_Sendrecv 'main > burst > halo')" 40
+  ok "its paths with a time" "$(cx timed MPI_Sendrecv)" "$(cx paths MPI_Sendrecv)"
+  ok "MPI_Allreduce" "$(cx calls MPI_Allreduce 'main > solve > norm')" 30
+  if grep -q '^threads 1' "$W/out"; then
+    ok "MPI_Sendrecv in the OpenMP region, 2 threads of 2 ranks" \
+       "$(cx calls MPI_Sendrecv 'main > threaded > threaded.omp_outlined > halo')" 4
+    ok "the region itself" "$(cx calls 'OpenMP parallel' 'main > threaded')" 2
+  else
+    skip "the MPI library does not allow MPI calls on other threads"
+  fi
+  ok "paths with the start of a thread or the OpenMP runtime in them" \
+     "$(( $(cx having start_thread) + $(cx having libomp) + $(cx having __libc_start) + $(cx having __kmp) ))" 0
+  "$PYTHON" "$CC" --raw --csv "$W/tr" > "$W/cc.csv" 2>>"$W/cc.err"
+  ok "--raw: the paths of the main thread start at _start (1 = there are such)" \
+     "$([ "$(cx having '_start > __libc_start_main')" -ge 4 ] && echo 1 || echo 0)" 1
+  ok "text output: one block per event (1 = yes)" \
+     "$([ "$("$PYTHON" "$CC" "$W/tr" 2>/dev/null | grep -c '^== ')" -ge 4 ] && echo 1 || echo 0)" 1
+  ok "--thread: only that thread's records" \
+     "$("$PYTHON" "$CC" --csv --event MPI_Allreduce --thread 1 "$W/tr" 2>/dev/null | grep -c 'MPI_Allreduce')" 0
+  ;;
+A7)
+  echo "== A7: calling_context.py, the tree, folded stacks, one node =="
+  if ! have_mpi; then skip "no MPI, or $PINSIGHT_LIB built without MPI"; continue; fi
+  cc_run on || { ok "compile" failed ok; continue; }
+  "$PYTHON" "$CC" --tree --event MPI_Sendrecv "$W/tr" > "$W/tree" 2>"$W/cc.err"; ok "--tree: exit status" "$?" 0
+  ok "the root is main with all of it" "$(grep -c '100.0% .* main$' "$W/tree")" 1
+  ok "halo is under exchange under solve (1 = yes)" \
+     "$(awk '/ solve$/ {s=1} s && / exchange$/ {e=1} e && / halo$/ {print 1; exit}' "$W/tree")" 1
+  "$PYTHON" "$CC" --folded "$W/folded" --by count --event MPI_Sendrecv "$W/tr" >/dev/null 2>>"$W/cc.err"
+  "$PYTHON" "$CC" --csv --event MPI_Sendrecv "$W/tr" > "$W/cc.csv" 2>>"$W/cc.err"
+  ok "--folded --by count: one line per path" "$(grep -c . "$W/folded")" "$(cx paths MPI_Sendrecv)"
+  ok "the counts add up to the records" "$(awk '{n += $NF} END {print n}' "$W/folded")" "$(cx records MPI_Sendrecv)"
+  ok "a line is functions joined by ';'" "$(grep -c '^main;solve;exchange;halo [0-9]*$' "$W/folded")" 1
+  # a node that both ranks have: the first MPI_Allreduce_begin of each
+  LINE=$(babeltrace2 "$W/tr" 2>/dev/null | grep -m1 'MPI_Allreduce_begin')
+  NODE=$(echo "$LINE" | sed -E 's/.*calling_context = ([0-9]+).*/\1/'); P=$(echo "$LINE" | sed -E 's/.* pid = ([0-9]+),.*/\1/')
+  "$PYTHON" "$CC" --node "$NODE" --pid "$P" "$W/tr" > "$W/node" 2>>"$W/cc.err"; ok "--node --pid: exit status" "$?" 0
+  ok "its innermost frame is norm(), with the line" "$(sed -n 3p "$W/node" | grep -c ' norm  dcc_mpi.c:[0-9]')" 1
+  ok "its outermost is _start" "$(tail -1 "$W/node" | grep -c ' _start ')" 1
+  "$PYTHON" "$CC" --node "$NODE" "$W/tr" > "$W/node" 2>>"$W/cc.err"
+  ok "--node without --pid, the id is in both ranks: status and message" "$?,$(grep -c 'give one with --pid' "$W/node")" "1,1"
+  "$PYTHON" "$CC" --node 999999 "$W/tr" > "$W/node" 2>>"$W/cc.err"
+  ok "--node of an id that is not there: status" "$?" 1
+  "$PYTHON" "$CC" --event NoSuchEvent "$W/tr" > /dev/null 2>"$W/node"
+  ok "--event that no record has: status and message" "$?,$(grep -c "no record of an event 'NoSuchEvent'" "$W/node")" "1,1"
+  # the program built again in another way: its names are not the run's
+  cp "$W/dcc_mpi" "$W/dcc_mpi.ran"
+  $MPICC -fopenmp -g -O2 -o "$W/dcc_mpi" "$DCC/dcc_mpi.c" 2>>"$W/err"
+  "$PYTHON" "$CC" --event MPI_Allreduce "$W/tr" > "$W/cc.out" 2>>"$W/cc.err"
+  ok "another build of the program: said so, and no function of it named" \
+     "$(grep -c 'another build than the one that ran' "$W/cc.out"),$(grep -c 'solve > norm' "$W/cc.out")" "1,0"
+  ok "its frames are file+address" "$(grep -c 'dcc_mpi+0x[0-9a-f]* > dcc_mpi+0x' "$W/cc.out")" 1
+  rm -f "$W/dcc_mpi"
+  "$PYTHON" "$CC" --event MPI_Allreduce "$W/tr" > "$W/cc.out" 2>>"$W/cc.err"
+  ok "the program file is gone: said so" "$(grep -c 'dcc_mpi: not on this machine' "$W/cc.out")" 1
+  mv "$W/dcc_mpi.ran" "$W/dcc_mpi"
+  ok "--json is JSON with the table (1 = yes)" \
+     "$("$PYTHON" "$CC" --json "$W/tr" 2>/dev/null | "$PYTHON" -c 'import json,sys; t=json.load(sys.stdin); print(int(t["tables"][0]["name"]=="paths" and len(t["tables"][0]["rows"])>5))')" 1
+  ;;
+A8)
+  echo "== A8: calling_context.py on a run without calling_context = on =="
+  if ! have_mpi; then skip "no MPI, or $PINSIGHT_LIB built without MPI"; continue; fi
+  cc_run off || { ok "compile" failed ok; continue; }
+  "$PYTHON" "$CC" "$W/tr" > "$W/cc.out" 2>"$W/cc.err"
+  ok "status and message" "$?,$(grep -c 'did not have calling_context = on' "$W/cc.out")" "1,1"
+  # a session without the manifest provider: no library list, no names
+  cfg '[Tracing.default]' '    calling_context = on' '[MPI.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
+  session 'pmpi_pinsight_lttng_ust:*' 'pinsight_cct_lttng_ust:*'
+  $MPIRUN -np 1 env PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" "$W/dcc_mpi" 5 >"$W/out" 2>"$W/err"
+  finish
+  "$PYTHON" "$CC" "$W/tr" > "$W/cc.out" 2>"$W/cc.err"
+  ok "a trace without the library list: status, and the note that says what to record" \
+     "$?,$(grep -c 'the trace has no library list' "$W/cc.out")" "0,1"
   ;;
 *) echo "unknown case $c"; FAIL=$((FAIL+1));;
 esac; done

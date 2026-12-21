@@ -438,40 +438,70 @@ class AddressNames:
     def of(self, path, offset):
         return self.got.get((path, offset), ("??", "", []))
 
+# The functions between the system's start of a thread and the program's own
+# first function, and the libraries of the OpenMP runtime: what
+# CallTree.program_functions() leaves out of a path.
+STARTUP_FUNCTIONS = ("_start", "__libc_start_main", "__libc_start_main_impl",
+                     "__libc_start_call_main", "start_thread", "clone3",
+                     "__clone3", "clone")
+RUNTIME_LIBRARIES = ("libomp.", "libiomp5.", "libgomp.")
+
 class CallTree:
     """The calling-context nodes of a trace. add(ev) takes the Events in any
-    order (other records than cct_node are ignored). node[id] is (parent, ip,
-    t_ns, host, pid, tid): the first record of the id; tid is the thread that
-    wrote it, if the session has the vtid context, else None."""
+    order (other records than cct_node are ignored).
+      A node belongs to a process: ids start again in every process, so a
+    node is known by (host, pid) and id. The methods take the process as
+    `proc`, a pair (host, pid); with proc None they take the trace's first
+    process, which is the only one in a trace of one process.
+      nodes(proc)[id] is (parent, ip, t_ns, tid): the first record of the
+    id; tid is the thread that wrote it, if the session has the vtid context,
+    else None."""
     FIRST_ID = 16
 
     def __init__(self):
-        self.node = {}
+        self.node = {}          # (proc, id) -> (parent, ip, t_ns, tid)
+        self.procs = []         # the processes, in the order of their first node
         self.records = 0        # cct_node records read
-        self.conflicts = set()  # ids with two records that differ
-        self.writes = defaultdict(int)  # (id, tid) -> records of the id by the thread
-        self.place = {}         # id -> (path of the file, address in it) or None
+        self.conflicts = set()  # (proc, id) with two records that differ
+        self.writes = defaultdict(int)  # (proc, id, tid) -> records of the id by the thread
+        self.place = {}         # (proc, id) -> (path of the file, address in it) or None
         self.names = AddressNames()
+        # why nodes have no name: {"no library list": n, "<file>: not on this
+        # machine": n, "<file>: another build than the one that ran": n}
+        self.unnamed = defaultdict(int)
+        self._file_ok = {}      # (path, build-id of the trace) -> names can be taken
+
+    def _proc(self, proc):
+        return proc if proc is not None else (self.procs[0] if self.procs else None)
 
     def add(self, ev):
         if ev.provider != "pinsight_cct" or ev.name != "cct_node":
             return
         self.records += 1
+        proc = (ev.host, ev.i("pid"))
         nid, parent, ip, tid = ev.i("id"), ev.i("parent"), ev.i("ip"), ev.i("vtid")
-        self.writes[(nid, tid)] += 1
-        have = self.node.get(nid)
+        self.writes[(proc, nid, tid)] += 1
+        have = self.node.get((proc, nid))
         if have is None:
-            self.node[nid] = (parent, ip, ev.t_ns, ev.host, ev.i("pid"), tid)
+            if proc not in self.procs:
+                self.procs.append(proc)
+            self.node[(proc, nid)] = (parent, ip, ev.t_ns, tid)
         elif (have[0], have[1]) != (parent, ip):
-            self.conflicts.add(nid)
+            self.conflicts.add((proc, nid))
 
-    def path(self, nid):
+    def nodes(self, proc=None):
+        """{id: (parent, ip, t_ns, tid)} of one process."""
+        proc = self._proc(proc)
+        return {k[1]: v for k, v in self.node.items() if k[0] == proc}
+
+    def path(self, nid, proc=None):
         """The node ids of the path of node `nid`, outermost first. [] for an
         id that is not a node (0, 1), None if a node of the path has no
         cct_node record in the trace."""
+        proc = self._proc(proc)
         p = []
         while nid is not None and nid >= self.FIRST_ID:
-            n = self.node.get(nid)
+            n = self.node.get((proc, nid))
             if n is None:
                 return None
             p.append(nid)
@@ -480,35 +510,91 @@ class CallTree:
 
     def resolve(self, libs):
         """Find the file and the address in it of every node's ip in the
-        LibraryTable `libs`, and the names. Call it when the trace is read."""
-        for nid, (parent, ip, t_ns, host, pid, tid) in self.node.items():
-            if nid in self.place:
+        LibraryTable `libs`, and the names. Call it when the trace is read.
+        Names are taken from a file only if it is on this machine and is
+        the build that ran (the build-id of the trace's library list); the
+        nodes of other files are written as file+address, and `unnamed`
+        says how many there are of each kind."""
+        for key, (parent, ip, t_ns, tid) in self.node.items():
+            if key in self.place or not ip:
                 continue
-            hit = libs.find(host, pid, ip, t_ns) if ip else None
-            self.place[nid] = (hit[0]["path"], hit[1]) if hit else None
-            if hit:
-                self.names.ask(*self.place[nid])
+            (host, pid), nid = key
+            hit = libs.find(host, pid, ip, t_ns)
+            if hit is None:
+                self.place[key] = None
+                self.unnamed["no library list in the trace" if not libs.bursts.get((host, pid))
+                             else "in no listed library"] += 1
+                continue
+            lib, off = hit
+            path, want = lib["path"], lib["build_id"]
+            self.place[key] = (path, off)
+            ok = self._file_ok.get((path, want))
+            if ok is None:
+                if not os.path.isfile(path):
+                    ok = f"{path}: not on this machine"
+                else:
+                    have = file_build_id(path) if want else ""
+                    ok = True if (not want or not have or have == want) else \
+                        f"{path}: another build than the one that ran"
+                self._file_ok[(path, want)] = ok
+            if ok is True:
+                self.names.ask(path, off)
+            else:
+                self.unnamed[ok] += 1
         self.names.run()
 
-    def label(self, nid):
+    def where(self, nid, proc=None):
+        """(path of the file, address in the file) of a node's ip, or None
+        if no listed file has it."""
+        return self.place.get((self._proc(proc), nid))
+
+    def label(self, nid, proc=None):
         """(function, file:line, inlined functions) of a node; the function is
         the ip in hex if no listed file has it, "(cut)" for the marker of a
         path that was cut."""
-        n = self.node.get(nid)
+        proc = self._proc(proc)
+        n = self.node.get((proc, nid))
         if n is None:
             return ("??", "", [])
         if n[1] == 0:
             return ("(cut)", "", [])
-        pl = self.place.get(nid)
+        pl = self.place.get((proc, nid))
         if pl is None:
             return (f"{n[1]:#x}", "", [])
+        if pl not in self.names.got:    # a file whose names are not taken
+            return (f"{os.path.basename(pl[0])}+{pl[1]:#x}", os.path.basename(pl[0]), [])
         return self.names.of(*pl)
 
-    def functions(self, nid):
+    def functions(self, nid, proc=None):
         """The functions of the path of node `nid`, outermost first; None as
-        path() gives it."""
-        p = self.path(nid)
-        return None if p is None else [self.label(x)[0] for x in p]
+        path() gives it. Every frame is there."""
+        p = self.path(nid, proc)
+        return None if p is None else [self.label(x, proc)[0] for x in p]
+
+    def program_frames(self, nid, proc=None):
+        """The nodes of the path that are the program's, outermost first:
+        without the start of a thread (the program's start before main, the
+        start of a worker thread in the middle of a path that goes through
+        an OpenMP region) and without the frames of the OpenMP runtime. None
+        as path() gives it."""
+        p = self.path(nid, proc)
+        if p is None:
+            return None
+        proc = self._proc(proc)
+        keep = []
+        for x in p:
+            pl = self.place.get((proc, x))
+            if pl and os.path.basename(pl[0]).startswith(RUNTIME_LIBRARIES):
+                continue
+            if self.label(x, proc)[0] in STARTUP_FUNCTIONS:
+                continue
+            keep.append(x)
+        return keep
+
+    def program_functions(self, nid, proc=None):
+        """The functions of program_frames(); None as path() gives it."""
+        p = self.program_frames(nid, proc)
+        return None if p is None else [self.label(x, proc)[0] for x in p]
 
 # ---------------- threads ---------------------------------------------------
 # What PInsight knows about a thread is the record thread_info (provider

@@ -50,13 +50,13 @@ def main(argv):
     if not work:
         print("no record of cct_demo in this trace"); return 1
     tree.resolve(libs)          # the file, the function and the line of each node
-    node, place, node_records = tree.node, tree.place, tree.records
-    label, path_of = tree.label, tree.path
+    node, node_records = tree.nodes(), tree.records   # one process
+    label, path_of, place = tree.label, tree.path, tree.where
 
     # ---- 1. what the trace has ----
     tids = sorted({w[1] for w in work})
     per_thread = defaultdict(int)
-    for nid in node: per_thread[node[nid][5]] += 1
+    for nid in node: per_thread[node[nid][3]] += 1
     depth = [len(path_of(w[4]) or []) for w in work]
     print("1. What the trace has")
     print(f"   work records      {len(work):6d}   each carries one node number (4 bytes)")
@@ -77,7 +77,7 @@ def main(argv):
     for nid in reversed(path_of(pick[4])):
         parent, ip = node[nid][0], node[nid][1]
         fn, where, inl = label(nid)
-        pl = place[nid]
+        pl = place(nid)
         at = f"{os.path.basename(pl[0])} + {pl[1]:#x}" if pl else "?"
         extra = f"  (with {', '.join(inl)} inlined)" if inl else ""
         print(f"   cct_node id = {nid:<4d} parent = {parent:<4d} ip = {ip:#x}  ->  {at:<22s} {fn}  {where}{extra}")
