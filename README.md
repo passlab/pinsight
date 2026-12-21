@@ -387,6 +387,11 @@ Cycle 3: ...
 - `thread_info` — one thread's role (application, or one of PInsight's own), whether it is the main thread, and the domains that have used it with their own number of the thread (`Python:1,OpenMP:0,CUDA`); written when the thread starts, when a domain first uses it, when it ends, and for every live thread in each manifest burst
 - `python3 analysis/thread_table.py <trace>` lists the threads of a trace; see [doc/user/trace_records.md](doc/user/trace_records.md)
 
+### Calling Context (provider `pinsight_cct_lttng_ust`)
+- With `calling_context = on` (for the program, a domain or one region) the OpenMP, MPI and CUDA records carry the chain of calls that led to them, as the id of a node of a call tree that is written into the trace (`cct_node` records): the same parallel region or MPI call reached on two paths is told apart
+- One stack walk where a construct or a call begins (about 1.25 µs, whatever the depth); none for an MPI call or a parallel region made again from the same place; nothing while the key is off
+- `python3 analysis/calling_context.py <trace>` lists the paths of every event with calls and time, as a call tree, or as folded stacks for a flame graph; on a Python thread the Python functions stand in place of the interpreter's frames; see [doc/user/calling_context.md](doc/user/calling_context.md)
+
 ### Manifest Events (provenance, provider `pinsight_manifest_lttng_ust`)
 - `manifest_process` — per-process provenance burst: sequence number, reason (`init`, `mpi_init`, periodic, window/config transitions), MPI rank, executable path, window generation
 - `manifest_kv` — generic `(key, value)` facts (run id, binding as seen, binary build-id, effective-config hash, launcher/GPU/host facts); new facts need no schema change
@@ -423,6 +428,7 @@ guide; see [`doc/README.md`](doc/README.md) for the index.
 |----------|-------------|
 | [`doc/user/trace_config_format.md`](doc/user/trace_config_format.md) | Config file format specification |
 | [`doc/user/python_sampling_and_selective_tracing.md`](doc/user/python_sampling_and_selective_tracing.md) | Python at low cost: stack sampling, tracing only the functions you name, and both together |
+| [`doc/user/calling_context.md`](doc/user/calling_context.md) | Calling context: the chain of calls that led to a record; how to turn it on, read it and what it costs |
 | [`doc/user/manifest.md`](doc/user/manifest.md) | Trace manifest: self-describing traces + run sidecar (`pinsight-manifest.sh`) |
 | [`doc/user/trace_records.md`](doc/user/trace_records.md) | Fields of every record, thread identity (`tid`), the thread record and the thread table |
 | [`doc/user/scheduler_launching.md`](doc/user/scheduler_launching.md) | Running under Flux/Slurm: per-node sessions, multi-node recipes, GPU binding |

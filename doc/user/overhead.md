@@ -98,21 +98,12 @@ of the file is the history of the cost.
 
 ## The numbers of the current code
 
-Machine: Intel Xeon W-2133 (3.6 GHz, governor `performance`), TITAN RTX,
-LTTng 2.13.11, Open MPI 4.1.6, CPython 3.14, clang 21; build
-`RelWithDebInfo` with OpenMP, MPI, CUDA and Python; commit `f82a6ba`,
-2026-12-13. The OpenMP rows are of 2026-12-16, after the change that made a
-mode switch take effect at the begin of a region tree; the machine was in use
-then, and their times are about 12 % above those of the first run (the
-instruction counts are not affected). The Python rows are of 2026-12-18,
-after the change that switches a function off in the interpreter when it is
-no longer recorded; the machine was busy then (load 7), so their times are
-not comparable with the other rows and the instruction counts are the
-numbers to read. The MONITORING number of `python.call` was measured once
-more that day, after the change that switches the end of a function off in
-MONITORING. The Python rows were measured again on 2026-12-19 (load 5),
-after the change that takes the callee's name of a C-call record from the
-method definition; `python.cmethod` is new with it. Full result:
+Machine: Intel Xeon W-2133 (3.6 GHz), TITAN RTX, LTTng 2.13.11, Open MPI
+4.1.6, CPython 3.14, clang 21; build `RelWithDebInfo` with OpenMP, MPI, CUDA
+and Python. Every unit was measured on 2026-12-20, after the records got the
+field `calling_context` (governor `powersave`, the machine in use: the times
+vary by 5 to 20 % from run to run, the instruction counts by less than
+1 %). Full result:
 [`test/overhead/results/Precision5820.csv`](../../test/overhead/results/Precision5820.csv)
 (`overhead.py --show` prints its tables).
 
@@ -121,49 +112,48 @@ a percentage of the unit without PInsight:
 
 | Unit | Without PInsight (ns) | OFF | STANDBY | MONITORING | TRACING, quota used up | TRACING, no session | TRACING, session | Records |
 |---|---|---|---|---|---|---|---|---|
-| `openmp.parallel.1` | 162 | 3 (2 %) | 45 (28 %) | 88 (55 %) | 143 (89 %) | 166 (103 %) | 837 (517 %) | 4 |
-| `openmp.parallel.4` | 1,013 | 9 (1 %) | 85 (8 %) | 104 (10 %) | 386 (38 %) | 385 (38 %) | 3,344 (330 %) | 26 |
-| `openmp.for.1` | 458 | -13 (-3 %) | 31 (7 %) | 35 (8 %) | 148 (32 %) | 166 (36 %) | 1,315 (287 %) | 6 |
-| `mpi.sendrecv` | 116 | 5 (4 %) | 6 (5 %) | 26 (23 %) | 34 (29 %) | 35 (30 %) | 359 (310 %) | 2 |
-| `cuda.sync` | 390 | -15 (-4 %) | 2 (1 %) | 149 (38 %) | 186 (48 %) | 217 (56 %) | 612 (157 %) | 2 |
-| `cuda.launch` (see below) | 4,542 | 351 (8 %) | 596 (13 %) | 550 (12 %) | 898 (20 %) | 1,005 (22 %) | 1,588 (35 %) | 4 |
-| `python.call` (busy machine) | 47 | 4 (8 %) | 3 (7 %) | 47 (100 %) | 54 (116 %) | 184 (392 %) | 675 (1,443 %) | 2 |
-| `python.ccall` (busy machine) | 31 | 0 (0 %) | 0 (1 %) | 4 (14 %) | 1 (2 %) | 116 (369 %) | 625 (1,990 %) | 2 |
-| `python.cmethod` (busy machine) | 51 | -4 (-8 %) | 5 (9 %) | 5 (10 %) | 4 (7 %) | 107 (209 %) | 654 (1,271 %) | 2 |
+| `openmp.parallel.1` | 152 | -8 (-6 %) | 30 (20 %) | 67 (44 %) | 113 (75 %) | 121 (80 %) | 727 (479 %) | 4 |
+| `openmp.parallel.4` | 875 | 25 (3 %) | 143 (16 %) | 175 (20 %) | 429 (49 %) | 396 (45 %) | 2,431 (278 %) | 26 |
+| `openmp.for.1` | 398 | -5 (-1 %) | 9 (2 %) | 8 (2 %) | 109 (27 %) | 135 (34 %) | 1,128 (283 %) | 6 |
+| `mpi.sendrecv` | 124 | 3 (3 %) | 3 (2 %) | 29 (23 %) | 32 (26 %) | 37 (30 %) | 408 (329 %) | 2 |
+| `cuda.sync` | 388 | 0 (0 %) | 35 (9 %) | 180 (46 %) | 194 (50 %) | 243 (63 %) | 664 (171 %) | 2 |
+| `cuda.launch` (see below) | 5,138 | 80 (2 %) | 585 (11 %) | 843 (16 %) | 793 (15 %) | 1,096 (21 %) | 1,611 (31 %) | 4 |
+| `python.call` | 40 | 3 (7 %) | 0 (0 %) | 41 (102 %) | 50 (123 %) | 147 (364 %) | 577 (1,427 %) | 2 |
+| `python.ccall` | 31 | 1 (4 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 93 (294 %) | 530 (1,684 %) | 2 |
+| `python.cmethod` | 47 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 91 (194 %) | 559 (1,188 %) | 2 |
 
 **Instructions.** The same for instructions in user space:
 
 | Unit | Without PInsight | OFF | STANDBY | MONITORING | TRACING, quota used up | TRACING, no session | TRACING, session |
 |---|---|---|---|---|---|---|---|
-| `openmp.parallel.1` | 1,424 | 0 (0 %) | 378 (27 %) | 730 (51 %) | 1,196 (84 %) | 1,302 (91 %) | 7,327 (515 %) |
-| `openmp.for.1` | 4,352 | 0 (0 %) | 237 (5 %) | 237 (5 %) | 1,106 (25 %) | 1,357 (31 %) | 11,145 (256 %) |
-| `mpi.sendrecv` | 1,278 | 66 (5 %) | 66 (5 %) | 268 (21 %) | 344 (27 %) | 364 (28 %) | 3,569 (279 %) |
-| `cuda.sync` | 3,382 | -26 (-1 %) | 21 (1 %) | 1,522 (45 %) | 1,598 (47 %) | 1,818 (54 %) | 5,358 (158 %) |
-| `python.call` | 516 | 0 (0 %) | 0 (0 %) | 513 (99 %) | 577 (112 %) | 1,718 (333 %) | 6,192 (1,200 %) |
-| `python.ccall` | 400 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,110 (278 %) | 5,909 (1,477 %) |
-| `python.cmethod` | 583 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,088 (187 %) | 6,231 (1,069 %) |
+| `openmp.parallel.1` | 1,424 | 0 (0 %) | 378 (27 %) | 725 (51 %) | 1,198 (84 %) | 1,315 (92 %) | 7,370 (518 %) |
+| `openmp.for.1` | 4,352 | 0 (0 %) | 237 (5 %) | 237 (5 %) | 1,123 (26 %) | 1,394 (32 %) | 11,334 (260 %) |
+| `mpi.sendrecv` | 1,279 | 65 (5 %) | 64 (5 %) | 256 (20 %) | 323 (25 %) | 350 (27 %) | 3,698 (289 %) |
+| `cuda.sync` | 3,372 | -19 (-1 %) | -6 (0 %) | 1,524 (45 %) | 1,592 (47 %) | 1,864 (55 %) | 5,613 (166 %) |
+| `python.call` | 516 | 0 (0 %) | 0 (0 %) | 513 (99 %) | 575 (111 %) | 1,712 (332 %) | 6,186 (1,199 %) |
+| `python.ccall` | 400 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,108 (277 %) | 5,907 (1,477 %) |
+| `python.cmethod` | 583 | 0 (0 %) | 0 (0 %) | 0 (0 %) | 0 (0 %) | 1,086 (186 %) | 6,229 (1,068 %) |
 
 **OpenMP after a switch to a lower mode.** The case "TRACING, then STANDBY"
 against a program that was in STANDBY all along:
 
 | Unit | STANDBY: ns | TRACING, then STANDBY: ns | STANDBY: instructions | TRACING, then STANDBY: instructions |
 |---|---|---|---|---|
-| `openmp.parallel.1` | 45 (28 %) | 63 (39 %) | 378 (27 %) | 453 (32 %) |
-| `openmp.parallel.4` | 85 (8 %) | 143 (14 %) | | |
-| `openmp.for.1` | 31 (7 %) | 87 (19 %) | 237 (5 %) | 620 (14 %) |
+| `openmp.parallel.1` | 30 (20 %) | 50 (33 %) | 378 (27 %) | 453 (32 %) |
+| `openmp.parallel.4` | 143 (16 %) | 200 (23 %) |  |  |
+| `openmp.for.1` | 9 (2 %) | 76 (19 %) | 237 (5 %) | 624 (14 %) |
 
-**With calling context** (2026-12-20, the machine in use; the columns of a
-row were measured in the same minutes). What `calling_context = on` adds to
-a unit that is traced and recorded:
+**With calling context.** What `calling_context = on` adds to a unit that
+is traced and recorded:
 
 | Unit | TRACING, session: ns | with calling context: ns | TRACING, session: instructions | with calling context | Stack walks per unit |
 |---|---|---|---|---|---|
-| `openmp.parallel.1` | 883 | 924 | 8,794 | 9,065 | none: the region is begun again from the same place |
-| `openmp.parallel.4` | 3,582 | 3,436 | | | none (the workers take the region's node and hang their own paths under it) |
-| `openmp.for.1` | 1,601 | 4,091 | 15,647 | 41,160 | 2 (the loop's begin, its barrier) |
-| `mpi.sendrecv` | 525 | 535 | 4,978 | 5,115 | none: the call is made again from the same place |
-| `cuda.sync` | 1,035 | 3,332 | 9,157 | 27,877 | 1 |
-| `cuda.launch` | 6,812 | 10,006 | | | 2 (the launch, the synchronization) |
+| `openmp.parallel.1` | 879 | 902 | 8,794 | 9,065 | none: the region is begun again from the same place |
+| `openmp.parallel.4` | 3,306 | 3,356 | | | none (the workers take the region's node and hang their own paths under it) |
+| `openmp.for.1` | 1,526 | 4,247 | 15,686 | 41,483 | 2 (the loop's begin, its barrier) |
+| `mpi.sendrecv` | 532 | 561 | 4,976 | 5,115 | none: the call is made again from the same place |
+| `cuda.sync` | 1,052 | 3,020 | 8,985 | 27,810 | 1 |
+| `cuda.launch` | 6,749 | 10,093 | | | 2 (the launch, the synchronization) |
 
 How to read these:
 
@@ -183,8 +173,8 @@ How to read these:
   without unwinding (its own wrapper is called by it; OMPT reports it), and
   if it is the frame of the thread's last record, with the same callers at
   the same call sites, the node is the same. That is the whole of these
-  units, which do one thing in a loop: 10 ns per MPI call and 40 ns per
-  region. The first call from a place, and a call after a record from
+  units, which do one thing in a loop: about 140 instructions per MPI call
+  and 270 per region, 20 to 30 ns. The first call from a place, and a call after a record from
   another place, walk: a program that alternates between two call paths
   walks at each. A compiler that unrolls a loop of calls makes two call
   sites of one, which take turns.
@@ -195,13 +185,12 @@ With the key off (the default) an OpenMP record costs what it cost before
 2026-12-20: it has the field `calling_context` and no longer has
 `omp_team_num`, which was 0 in every record of an OpenMP thread.
 `openmp.parallel.1` with a session: 8,740 instructions before, 8,794 now;
-`openmp.for.1`: 15,497 and 15,647. A region that is not recorded: 2,609
+`openmp.for.1`: 15,497 and 15,686. A region that is not recorded: 2,609
 and 2,622 with the quota used up, 2,715 and 2,739 without a session. An
 MPI and a CUDA record have one field more than before: `mpi.sendrecv` with
-a session went from 4,827 to 4,978 instructions for its two records,
-`cuda.sync` from 8,821 to 9,157; without a session they are unchanged
-(1,622 and 1,628; 5,199 and 5,200). The rows of these units in the two
-tables above are from before the field.
+a session went from 4,827 to 4,976 instructions for its two records,
+`cuda.sync` from 8,821 to 8,985; without a session they are unchanged
+(1,622 and 1,629; 5,199 and 5,237).
 
 **What a field costs.** A program that writes LTTng records of 1 to 12
 integer fields and nothing else: 946 instructions for a record of one
@@ -219,7 +208,7 @@ How to read it:
   an operation of the domain can be: an empty function, a region that adds
   one to a counter. A program whose regions do work has the same added
   nanoseconds per event on a larger base: a parallel region that runs for 10
-  microseconds and is no longer traced loses 143 ns, about 1.4 %, not 89 %.
+  microseconds and is no longer traced loses 113 ns, about 1.1 %, not 75 %.
 - **OFF costs nothing in OpenMP, Python and CUDA's runtime calls, and a few
   instructions in MPI** (the wrapper and one test of the mode). With OpenMP
   OFF when the program starts, PInsight does not attach to the OpenMP
@@ -231,10 +220,10 @@ How to read it:
   it needs so that a switch to a higher mode can take effect) and nothing
   per loop.
 - **A program that was traced and then put to STANDBY pays for the callbacks
-  that stay registered**: 75 instructions per region and 383 per worksharing
+  that stay registered**: 75 instructions per region and 387 per worksharing
   loop more than a program that was in STANDBY all along. The OpenMP runtime
   calls every registered callback, and each returns after one test.
-- **A record costs 150 to 200 ns** (1,500 to 1,800 instructions) in OpenMP,
+- **A record costs 150 to 200 ns** (1,500 to 1,900 instructions) in OpenMP,
   MPI and CUDA, and about 210 to 250 ns in Python, for a function (2,240
   instructions) and for a C call (2,400). A C-call record was 3,990
   instructions, about 380 ns, until 2026-12-19: PInsight read the callee's
@@ -243,14 +232,14 @@ How to read it:
   type, and it is the same name. A recorded call of `len()` went from 9,492
   to 6,309 instructions (1,102 to 691 ns in one comparison on the same day),
   a call of a method (`d.get(1)`) from 8,933 to 6,814.
-- **A region that is no longer traced still costs** 34 ns per MPI call, 125
-  ns per parallel region, 186 ns per CUDA call: the callback runs, finds the
+- **A region that is no longer traced still costs** 32 ns per MPI call, 113
+  ns per parallel region, 194 ns per CUDA call: the callback runs, finds the
   region and decides. In CUDA most of this is already there in MONITORING.
 - **A Python function that is no longer traced costs nothing.** PInsight
   switches it off in the interpreter, which then stops calling PInsight for
   it (`python_trace_config.md`, section 1.2). `python.ccall` shows it: with
   the quota used up, a call of `len()` takes the 400 instructions it takes
-  without PInsight (1,415 before the change). The 577 instructions that
+  without PInsight (1,415 before the change). The 575 instructions that
   remain in `python.call` are not the empty function's, which is off: they
   are the call event of the loop around it, a function that is still
   recorded with C-call records on, and the interpreter reports every call

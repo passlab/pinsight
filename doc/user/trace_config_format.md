@@ -372,6 +372,8 @@ is a service like energy — plain section, two keys:
 
 #### Calling Context (`calling_context`)
 
+(A guide with an example: [calling_context.md](calling_context.md).)
+
 `calling_context = on | off` says whether the records of a region carry
 their calling context: the chain of calls that led to the region, as the id
 of a node of a call tree that PInsight writes into the trace

@@ -144,6 +144,9 @@ for life in thread_table(events(dirs)):
 
 ## 5. The calling context of a record
 
+(A guide with an example, the cost and what to know:
+[calling_context.md](calling_context.md).)
+
 A record with the field `calling_context` says where in the program it
 happened: not only the address of the region (`parallel_codeptr`), which is
 the same however the region was reached, but the chain of calls that led

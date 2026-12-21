@@ -1636,17 +1636,15 @@ void on_ompt_callback_masked(ompt_scope_endpoint_t endpoint,
  * @param task_data
  * @param codeptr_ra
  */
-void on_ompt_callback_sync_region(ompt_sync_region_t kind,
-                                  ompt_scope_endpoint_t endpoint,
-                                  ompt_data_t *parallel_data,
-                                  ompt_data_t *task_data,
-                                  const void *codeptr_ra) {
-  /* Sync callbacks have no bookkeeping role (no lexgion_begin/end). The
-   * task is not followed (its region is not, or is counted and not traced):
-   * nothing to write. The mode is not read: the records of a barrier follow
-   * the task's bits, at its begin and at its end. */
-  if (task_data->ptr == NULL)
-    return;
+/* The records of a barrier of a task that is followed. Not inlined into the
+ * callback: the callback is then the one test that the barriers of a task
+ * that is not followed end with, and needs no stack frame (as the
+ * parallel_begin callback). */
+static __attribute__((noinline)) void
+pinsight_openmp_sync_region(ompt_sync_region_t kind,
+                            ompt_scope_endpoint_t endpoint,
+                            ompt_data_t *parallel_data, ompt_data_t *task_data,
+                            const void *codeptr_ra) {
   /* the task's own record: its calling_context is the region's node, which
    * the records of the join barrier carry */
   const lexgion_record_t *task_record = (lexgion_record_t *)task_data->ptr;
@@ -1853,14 +1851,26 @@ void on_ompt_callback_sync_region(ompt_sync_region_t kind,
   }
 }
 
-void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
-                                       ompt_scope_endpoint_t endpoint,
-                                       ompt_data_t *parallel_data,
-                                       ompt_data_t *task_data,
-                                       const void *codeptr_ra) {
-  /* as sync_region: the task is not followed, nothing to write */
+void on_ompt_callback_sync_region(ompt_sync_region_t kind,
+                                  ompt_scope_endpoint_t endpoint,
+                                  ompt_data_t *parallel_data,
+                                  ompt_data_t *task_data,
+                                  const void *codeptr_ra) {
+  /* Sync callbacks have no bookkeeping role (no lexgion_begin/end). The
+   * task is not followed (its region is not, or is counted and not traced):
+   * nothing to write. The mode is not read: the records of a barrier follow
+   * the task's bits, at its begin and at its end. */
   if (task_data->ptr == NULL)
     return;
+  pinsight_openmp_sync_region(kind, endpoint, parallel_data, task_data,
+                              codeptr_ra);
+}
+
+/* as pinsight_openmp_sync_region(), for the wait inside a barrier */
+static __attribute__((noinline)) void pinsight_openmp_sync_region_wait(
+    ompt_sync_region_t kind, ompt_scope_endpoint_t endpoint,
+    ompt_data_t *parallel_data, ompt_data_t *task_data,
+    const void *codeptr_ra) {
   /* the task's own record: its calling_context is the region's node, which
    * the records of the join barrier carry */
   const lexgion_record_t *task_record = (lexgion_record_t *)task_data->ptr;
@@ -2062,6 +2072,18 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
     break;
   }
   }
+}
+
+void on_ompt_callback_sync_region_wait(ompt_sync_region_t kind,
+                                       ompt_scope_endpoint_t endpoint,
+                                       ompt_data_t *parallel_data,
+                                       ompt_data_t *task_data,
+                                       const void *codeptr_ra) {
+  /* as sync_region: the task is not followed, nothing to write */
+  if (task_data->ptr == NULL)
+    return;
+  pinsight_openmp_sync_region_wait(kind, endpoint, parallel_data, task_data,
+                                   codeptr_ra);
 }
 
 static void on_ompt_callback_mutex_acquire(ompt_mutex_t kind, unsigned int hint,
