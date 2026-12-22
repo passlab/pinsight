@@ -11,20 +11,22 @@ jacobi_mpi_4np: jacobi_mpi_4np.c libpinsight_mpi.so
 	mpicc -o jacobi_mpi_4np jacobi_mpi_4np.c -L. -lpinsight_mpi -L/usr/lib -lmpi -lm
 
 TRACE_FOLDER=jacobi_mpi_4np_lttng_traces
+# The LTTng session of the test target: every lttng command names it.
+SESSION := mpi-tracing-session
 test: jacobi_mpi_4np
-	lttng create mpi-tracing-session --output="${TRACE_FOLDER}"
+	lttng create ${SESSION} --output="${TRACE_FOLDER}"
 	# Create and enable event rules.
-	lttng enable-event --userspace lttng_pinsight_mpi:'*'
+	lttng enable-event --userspace -s ${SESSION} lttng_pinsight_mpi:'*'
 	# Start LTTng tracing.
-	lttng start
+	lttng start ${SESSION}
 	# Run instrumented code.
 	mpirun -np 4 $<
 	# If -lpinsight_mpi is not used when compiling and linking jacobi_mpi_4np.c with mpicc, 
 	# The following command of launching mpirun still works
 	# LD_PRELOAD=libpinsight_mpi.so mpirun -np 4 $<
 	# Stop LTTng tracing.
-	lttng stop
-	lttng destroy
+	lttng stop ${SESSION}
+	lttng destroy ${SESSION}
 	# dump traces to text format using babeltrace
 	babeltrace ${TRACE_FOLDER} > ${TRACE_FOLDER}.txt
 

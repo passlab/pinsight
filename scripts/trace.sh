@@ -69,6 +69,9 @@ fi
 # This leaves only the program command line in `$@`.
 TRACING_OUTPUT_DEST=$1
 TRACE_NAME=$2
+# The LTTng session of this script: every lttng command below names it, so
+# that none acts on another session (the "current" one of ~/.lttngrc).
+SESSION="${TRACE_NAME}-tracing-session"
 PINSIGHT_LIB=$3
 LD_LIBRARY_PATH_PREPEND=$4
 shift 4 
@@ -94,63 +97,67 @@ fi
 # Main tracing commands
 
 # Create a userspace session.
-#lttng create ${TRACE_NAME}-tracing-session --snapshot --output="${TRACING_OUTPUT_DEST}"
-lttng create ${TRACE_NAME}-tracing-session --output="${TRACING_OUTPUT_DEST}" || exit 1
+#lttng create "${SESSION}" --snapshot --output="${TRACING_OUTPUT_DEST}"
+lttng create "${SESSION}" --output="${TRACING_OUTPUT_DEST}" || exit 1
+# The session is this script's from here on (a session of the same name that
+# existed before makes the create above fail, and is left alone): destroy it
+# on any exit, also when the traced program or the script is interrupted.
+trap 'lttng destroy "${SESSION}" >/dev/null 2>&1' EXIT
 
 # Optional larger sub-buffers (TRACE_SUBBUF_SIZE). All event rules and contexts
 # below then go to this channel; otherwise LTTng's default channel is used.
 CHANNEL_OPT=""
 if [ -n "${TRACE_SUBBUF_SIZE}" ]; then
-    lttng enable-channel --userspace pinsight-channel --subbuf-size=${TRACE_SUBBUF_SIZE} || exit 1
+    lttng enable-channel --userspace -s "${SESSION}" pinsight-channel --subbuf-size=${TRACE_SUBBUF_SIZE} || exit 1
     CHANNEL_OPT="--channel=pinsight-channel"
 fi
 
 # Create and enable event rules — one per PInsight tracepoint provider.
 # (The catch-all "enable-event -u -a" below also captures these; this explicit
 # list keeps every PInsight domain traced even if that catch-all is disabled.)
-lttng enable-event --userspace ${CHANNEL_OPT} pinsight_enter_exit_lttng_ust:'*'
-lttng enable-event --userspace ${CHANNEL_OPT} pinsight_manifest_lttng_ust:'*'       # Manifest
-lttng enable-event --userspace ${CHANNEL_OPT} pinsight_thread_lttng_ust:'*'         # Thread records
-lttng enable-event --userspace ${CHANNEL_OPT} pinsight_cct_lttng_ust:'*'            # Calling context: the nodes of the call tree
-lttng enable-event --userspace ${CHANNEL_OPT} ompt_pinsight_lttng_ust:'*'
-lttng enable-event --userspace ${CHANNEL_OPT} pmpi_pinsight_lttng_ust:'*'
-lttng enable-event --userspace ${CHANNEL_OPT} cupti_pinsight_lttng_ust:'*'
-lttng enable-event --userspace ${CHANNEL_OPT} roctracer_pinsight_lttng_ust:'*'   # AMD HIP/ROCm
-lttng enable-event --userspace ${CHANNEL_OPT} pysysmon_pinsight_lttng_ust:'*'    # Python sys.monitoring
-lttng enable-event --userspace ${CHANNEL_OPT} energy_pinsight_lttng_ust:'*'      # Energy/power
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} pinsight_enter_exit_lttng_ust:'*'
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} pinsight_manifest_lttng_ust:'*'       # Manifest
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} pinsight_thread_lttng_ust:'*'         # Thread records
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} pinsight_cct_lttng_ust:'*'            # Calling context: the nodes of the call tree
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} ompt_pinsight_lttng_ust:'*'
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} pmpi_pinsight_lttng_ust:'*'
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} cupti_pinsight_lttng_ust:'*'
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} roctracer_pinsight_lttng_ust:'*'   # AMD HIP/ROCm
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} pysysmon_pinsight_lttng_ust:'*'    # Python sys.monitoring
+lttng enable-event --userspace -s "${SESSION}" ${CHANNEL_OPT} energy_pinsight_lttng_ust:'*'      # Energy/power
 
 # Experimental kernel trace events
-#lttng enable-event --kernel --syscall open,write,read,close
-#lttng add-context --userspace --type=hostname
-#lttng add-context --userspace --type=ip
-#lttng add-context --userspace --type=vpid
-#lttng add-context --userspace --type=procname
-#lttng add-context --userspace --type=pthread_id
-#lttng add-context --userspace --type=vtid
-#lttng add-context --userspace --type=tid
-#lttng add-context --userspace --type=pthread_id
-#lttng add-context --userspace --type=vtid
-#lttng add-context --userspace --type=perf:thread:cpu-migrations
-#lttng add-context --userspace --type=perf:thread:migrations
-#lttng add-context --userspace --type=perf:thread:cpu-cycles
-#lttng add-context --userspace --type=perf:thread:cycles
-#lttng add-context --userspace --type=perf:thread:instructions
+#lttng enable-event --kernel -s "${SESSION}" --syscall open,write,read,close
+#lttng add-context --userspace -s "${SESSION}" --type=hostname
+#lttng add-context --userspace -s "${SESSION}" --type=ip
+#lttng add-context --userspace -s "${SESSION}" --type=vpid
+#lttng add-context --userspace -s "${SESSION}" --type=procname
+#lttng add-context --userspace -s "${SESSION}" --type=pthread_id
+#lttng add-context --userspace -s "${SESSION}" --type=vtid
+#lttng add-context --userspace -s "${SESSION}" --type=tid
+#lttng add-context --userspace -s "${SESSION}" --type=pthread_id
+#lttng add-context --userspace -s "${SESSION}" --type=vtid
+#lttng add-context --userspace -s "${SESSION}" --type=perf:thread:cpu-migrations
+#lttng add-context --userspace -s "${SESSION}" --type=perf:thread:migrations
+#lttng add-context --userspace -s "${SESSION}" --type=perf:thread:cpu-cycles
+#lttng add-context --userspace -s "${SESSION}" --type=perf:thread:cycles
+#lttng add-context --userspace -s "${SESSION}" --type=perf:thread:instructions
 
 
 # For enabling source lookup, but only for looking up sources that have the LTTng UST tracepoint call, i.e. the ompt/pmpi/cupti callbacks
-#lttng enable-event -u -a
-#lttng add-context -u -t vpid -t ip
+#lttng enable-event -u -s "${SESSION}" -a
+#lttng add-context -u -s "${SESSION}" -t vpid -t ip
 
 # For enabling callstack analysis
-lttng enable-event -u ${CHANNEL_OPT} -a
-lttng add-context -u ${CHANNEL_OPT} -t procname -t vpid -t vtid -t ip
+lttng enable-event -u -s "${SESSION}" ${CHANNEL_OPT} -a
+lttng add-context -u -s "${SESSION}" ${CHANNEL_OPT} -t procname -t vpid -t vtid -t ip
 
 # Experimental kernel events
-#lttng add-context --kernel --type=callstack-user --type=callstack-kernel
-# lttng enable-event --kernel --all
+#lttng add-context --kernel -s "${SESSION}" --type=callstack-user --type=callstack-kernel
+# lttng enable-event --kernel -s "${SESSION}" --all
 
 # Start LTTng tracing.
-lttng start
+lttng start "${SESSION}"
 
 # Run instrumented code.
 # OMP_TOOL_LIBRARIES is the workaround to use the Ubuntu-distributed LLVM OpenMP runtime for OMPT
@@ -166,8 +173,11 @@ echo "Traced program exit code: ${APP_RC}"
 # LD_PRELOAD=${PINSIGHT_LIB} LTTNG_UST_ALLOW_BLOCKING=1 "$@"
 
 # Stop LTTng tracing.
-lttng stop
-lttng destroy
+lttng stop "${SESSION}"
+lttng destroy "${SESSION}"
+# The session is gone: the EXIT trap must not destroy a session of the same
+# name that another run makes while this script moves or dumps the trace.
+trap - EXIT
 
 # change the folder name manually from 64-bit to something meaningful for tracecompass to display
 mv ${TRACING_OUTPUT_DEST}/ust/uid/${UID}/64-bit ${TRACING_OUTPUT_DEST}/ust/uid/${UID}/${TRACE_NAME} 

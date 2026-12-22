@@ -44,24 +44,25 @@ run_cmd() {
 
 # ── LTTng session helpers ──────────────────────────────────────────────────
 SESSION="pinsight-phase5"
+trap 'lttng destroy "$SESSION" >/dev/null 2>&1 || true' EXIT
 
 session_start() {
     lttng destroy "$SESSION" 2>/dev/null || true
     lttng create "$SESSION" --output="/tmp/pinsight-phase5-trace" >/dev/null
-    lttng enable-event --userspace "pysysmon_pinsight_lttng_ust:*" >/dev/null
-    lttng start >/dev/null
+    lttng enable-event -s "$SESSION" --userspace "pysysmon_pinsight_lttng_ust:*" >/dev/null
+    lttng start "$SESSION" >/dev/null
 }
 
 count_begin() {
     local qualname="$1"
-    lttng view 2>/dev/null \
+    lttng view "$SESSION" 2>/dev/null \
         | grep "function_begin" \
         | grep -c "qualname = \"${qualname}\"" || true
 }
 
 count_end() {
     local qualname="$1"
-    lttng view 2>/dev/null \
+    lttng view "$SESSION" 2>/dev/null \
         | grep "function_end" \
         | grep -c "qualname = \"${qualname}\"" || true
 }
@@ -70,14 +71,14 @@ count_end() {
 count_begin_thread() {
     local qualname="$1"
     local tid="$2"
-    lttng view 2>/dev/null \
+    lttng view "$SESSION" 2>/dev/null \
         | grep "function_begin" \
         | grep "qualname = \"${qualname}\"" \
         | grep -c "python_thread_id = ${tid}" || true
 }
 
 session_stop() {
-    lttng stop >/dev/null 2>&1
+    lttng stop "$SESSION" >/dev/null 2>&1
 }
 
 session_destroy() {

@@ -10,6 +10,7 @@ PINSIGHT_BUILD := $(PINSIGHT_ROOT)/build_hip
 PINSIGHT_LIB  := $(PINSIGHT_BUILD)/libpinsight.so
 
 TRACE_DIR := vecadd_hip_traces
+SESSION   := hip-pinsight-test
 
 .PHONY: all build_pinsight build test verify clean allclean
 
@@ -63,15 +64,15 @@ window: looping_pinsight $(PINSIGHT_LIB)
 # -----------------------------------------------------------------------
 test: vecadd_pinsight $(PINSIGHT_LIB)
 	lttng-sessiond --daemonize 2>/dev/null; sleep 0.3
-	lttng create hip-pinsight-test --output=$(TRACE_DIR)
-	lttng enable-event --userspace 'roctracer_pinsight_lttng_ust:*'
-	lttng enable-event --userspace 'pinsight_enter_exit_lttng_ust:*'
-	lttng start
+	lttng create $(SESSION) --output=$(TRACE_DIR)
+	lttng enable-event --userspace --session=$(SESSION) 'roctracer_pinsight_lttng_ust:*'
+	lttng enable-event --userspace --session=$(SESSION) 'pinsight_enter_exit_lttng_ust:*'
+	lttng start $(SESSION)
 	LD_LIBRARY_PATH=$(LTTNG_HOME)/lib:$(ROCM_PATH)/lib:$$LD_LIBRARY_PATH \
 	LD_PRELOAD=$(PINSIGHT_LIB) \
 	    ./vecadd_pinsight 5
-	lttng stop
-	lttng destroy
+	lttng stop $(SESSION)
+	lttng destroy $(SESSION)
 	@echo ""
 	@echo "=== Event count ==="
 	babeltrace2 $(TRACE_DIR) | wc -l

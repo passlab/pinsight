@@ -21,25 +21,26 @@ run_cmd() {
 
 # ── LTTng session helpers ──────────────────────────────────────────────────
 SESSION="pinsight-phase3"
+trap 'lttng destroy "$SESSION" >/dev/null 2>&1 || true' EXIT
 
 session_start() {
     lttng destroy "$SESSION" 2>/dev/null || true
     lttng create "$SESSION" --output="/tmp/pinsight-phase3-trace" >/dev/null
-    lttng enable-event --userspace "pysysmon_pinsight_lttng_ust:*" >/dev/null
-    lttng start >/dev/null
+    lttng enable-event -s "$SESSION" --userspace "pysysmon_pinsight_lttng_ust:*" >/dev/null
+    lttng start "$SESSION" >/dev/null
 }
 
 session_stop_and_count() {
     # $1 = qualname to count (function_begin events only)
-    lttng stop >/dev/null 2>&1
+    lttng stop "$SESSION" >/dev/null 2>&1
     local qualname="${1:-}"
     local count
     if [[ -n "$qualname" ]]; then
-        count=$(lttng view 2>/dev/null \
+        count=$(lttng view "$SESSION" 2>/dev/null \
             | grep "function_begin" \
             | grep -c "qualname = \"${qualname}\"" || true)
     else
-        count=$(lttng view 2>/dev/null | grep -c "function_begin" || true)
+        count=$(lttng view "$SESSION" 2>/dev/null | grep -c "function_begin" || true)
     fi
     lttng destroy "$SESSION" >/dev/null 2>&1 || true
     rm -rf /tmp/pinsight-phase3-trace
@@ -111,8 +112,8 @@ check "3.1a max_num_traces=10 for hot_loop ($N calls)" "$COUNT" 10 eq
 session_start
 PINSIGHT_CONFIG_FILE=/tmp/pinsight_trace_config.txt \
     run_cmd "$SCRIPT_DIR/test_rate_control.py" $N
-SUPPRESSED=$(lttng stop >/dev/null 2>&1; \
-    lttng view 2>/dev/null | grep "function_begin" | \
+SUPPRESSED=$(lttng stop "$SESSION" >/dev/null 2>&1; \
+    lttng view "$SESSION" 2>/dev/null | grep "function_begin" | \
     grep -E '"sampled_work"|"once_then_stop"' | wc -l || true)
 lttng destroy "$SESSION" >/dev/null 2>&1 || true
 rm -rf /tmp/pinsight-phase3-trace
@@ -213,12 +214,12 @@ PYEOF
 session_start
 PINSIGHT_CONFIG_FILE=/tmp/pinsight_trace_config.txt \
     run_cmd /tmp/test_3_3ab.py $N
-lttng stop >/dev/null 2>&1
+lttng stop "$SESSION" >/dev/null 2>&1
 # once_then_stop should have exactly 20 traces
-STOP_COUNT=$(lttng view 2>/dev/null | grep "function_begin" \
+STOP_COUNT=$(lttng view "$SESSION" 2>/dev/null | grep "function_begin" \
     | grep -c '"once_then_stop"' || true)
 # hot_loop runs after trigger → domain is MONITORING → 0 traces
-HOT_COUNT=$(lttng view 2>/dev/null | grep "function_begin" \
+HOT_COUNT=$(lttng view "$SESSION" 2>/dev/null | grep "function_begin" \
     | grep -c '"hot_loop"' || true)
 lttng destroy "$SESSION" >/dev/null 2>&1 || true
 rm -rf /tmp/pinsight-phase3-trace
@@ -252,10 +253,10 @@ EOF
 session_start
 PINSIGHT_CONFIG_FILE=/tmp/pinsight_trace_config.txt \
     run_cmd "$SCRIPT_DIR/test_rate_control.py" $N
-lttng stop >/dev/null 2>&1
-HOT=$(lttng view 2>/dev/null | grep "function_begin" | grep -c '"hot_loop"' || true)
-SAM=$(lttng view 2>/dev/null | grep "function_begin" | grep -c '"sampled_work"' || true)
-ONCE=$(lttng view 2>/dev/null | grep "function_begin" | grep -c '"once_then_stop"' || true)
+lttng stop "$SESSION" >/dev/null 2>&1
+HOT=$(lttng view "$SESSION" 2>/dev/null | grep "function_begin" | grep -c '"hot_loop"' || true)
+SAM=$(lttng view "$SESSION" 2>/dev/null | grep "function_begin" | grep -c '"sampled_work"' || true)
+ONCE=$(lttng view "$SESSION" 2>/dev/null | grep "function_begin" | grep -c '"once_then_stop"' || true)
 lttng destroy "$SESSION" >/dev/null 2>&1 || true
 rm -rf /tmp/pinsight-phase3-trace
 check "3.3d Lexgion(Python).default max=5: hot_loop" "$HOT" 5 eq

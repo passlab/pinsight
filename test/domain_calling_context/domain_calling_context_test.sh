@@ -46,12 +46,12 @@ cfg() { printf '%s\n' "$@" > "$W/cfg"; }
 # to $W/p.txt, what the program and the library print to $W/out and $W/err
 run() {
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
-  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=8M >/dev/null || return 1
+  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=8M >/dev/null || return 1
   for p in pmpi_pinsight cupti_pinsight ompt_pinsight pinsight_manifest pinsight_cct; do
-    lttng enable-event -u -c ch "${p}_lttng_ust:*" >/dev/null
+    lttng enable-event -u -c ch -s $S "${p}_lttng_ust:*" >/dev/null
   done
-  lttng add-context -u -c ch -t vtid >/dev/null
-  lttng start >/dev/null
+  lttng add-context -u -c ch -s $S -t vtid >/dev/null
+  lttng start $S >/dev/null
   PINSIGHT_CONFIG_FILE="$W/cfg" PINSIGHT_CALLING_CONTEXT_STATS=1 LD_PRELOAD="$PINSIGHT_LIB" \
     OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" timeout -k 2 120 "$@" >"$W/out" 2>"$W/err"; RC=$?
   lttng destroy $S >/dev/null 2>&1

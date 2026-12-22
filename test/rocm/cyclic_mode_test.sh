@@ -27,14 +27,16 @@ export LD_LIBRARY_PATH=$LTTNG_HOME/lib:$ROCM_PATH/lib:${LD_LIBRARY_PATH:-}
 
 [ -x "$BIN" ] || { echo "build first:  make looping_pinsight"; exit 1; }
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_HIP=TRUE)"; exit 1; }
+S=cyclic
+trap 'lttng destroy "$S" >/dev/null 2>&1' EXIT
 mkcfg() { printf '[HIP.tracing]\n    trace_mode = %s\n' "$1" > "$CFG"; }
 
 mkcfg TRACING
-lttng destroy -a >/dev/null 2>&1
+lttng destroy "$S" >/dev/null 2>&1
 rm -rf "$OUT"
-lttng create cyclic --output="$OUT" >/dev/null
-lttng enable-event -u 'roctracer_pinsight_lttng_ust:*' >/dev/null
-lttng start >/dev/null
+lttng create "$S" --output="$OUT" >/dev/null
+lttng enable-event -u -s "$S" 'roctracer_pinsight_lttng_ust:*' >/dev/null
+lttng start "$S" >/dev/null
 
 # 90 iters x 120 ms ~ 11 s ; switch every 3 s.  Run DIRECTLY (see GOTCHA).
 env LD_PRELOAD="$PINSIGHT_LIB" PINSIGHT_CONFIG_FILE="$CFG" "$BIN" 90 120 \
@@ -45,7 +47,7 @@ sleep 3; mkcfg MONITORING; kill -USR1 $APP; echo "  -> MONITORING"
 sleep 3; mkcfg TRACING;    kill -USR1 $APP; echo "  -> TRACING (activity pool re-enable)"
 sleep 3; mkcfg MONITORING; kill -USR1 $APP; echo "  -> MONITORING"
 wait $APP; rc=$?
-lttng stop >/dev/null; lttng destroy >/dev/null 2>&1
+lttng stop "$S" >/dev/null; lttng destroy "$S" >/dev/null 2>&1
 rm -f "$CFG"
 
 echo "app exit=$rc (0 = no crash)"

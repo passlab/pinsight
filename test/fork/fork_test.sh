@@ -45,8 +45,8 @@ atleast() { if [ "$2" -ge "$3" ]; then echo "  [PASS] $1 ($2, at least $3)"; PAS
 skip() { echo "  [SKIP] $1"; SKIP=$((SKIP+1)); }
 session() {
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
-  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=4M >/dev/null || return 1
-  lttng enable-event -u -c ch '*pinsight*:*' >/dev/null; lttng start >/dev/null
+  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=4M >/dev/null || return 1
+  lttng enable-event -u -c ch -s $S '*pinsight*:*' >/dev/null; lttng start $S >/dev/null
   : > "$W/kids"
 }
 finish() { lttng destroy $S >/dev/null; "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"; }

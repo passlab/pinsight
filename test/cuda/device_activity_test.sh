@@ -58,6 +58,8 @@ BT=$(command -v babeltrace2 || command -v babeltrace) || {
     echo "ERROR: neither babeltrace2 nor babeltrace found in PATH" >&2; exit 1; }
 [ -x "$BIN" ] || { echo "build first:  make looping_pinsight"; exit 1; }
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_CUDA=TRUE)"; exit 1; }
+S=act-cuda
+trap 'lttng destroy "$S" >/dev/null 2>&1' EXIT
 
 fails=0
 lttng-sessiond --daemonize >/dev/null 2>&1; sleep 0.3
@@ -98,19 +100,19 @@ mpi_launch() {
 run_arm() {
     local policy="$1" nranks="$2" iters="${3:-12}" sleep_ms="${4:-60}"
     mkcfg "$policy"
-    lttng destroy -a >/dev/null 2>&1
+    lttng destroy "$S" >/dev/null 2>&1
     rm -rf "$OUT"
-    lttng create act-cuda --output="$OUT" >/dev/null
-    lttng enable-event -u 'cupti_pinsight_lttng_ust:*' >/dev/null
-    lttng add-context -u -t vpid >/dev/null 2>&1
-    lttng start >/dev/null
+    lttng create "$S" --output="$OUT" >/dev/null
+    lttng enable-event -u -s "$S" 'cupti_pinsight_lttng_ust:*' >/dev/null
+    lttng add-context -u -s "$S" -t vpid >/dev/null 2>&1
+    lttng start "$S" >/dev/null
     if [ "$nranks" -gt 1 ]; then
         mpi_launch "$nranks" "$BIN" "$iters" "$sleep_ms" >/dev/null 2>"$OUT".applog
     else
         env LD_PRELOAD="$PINSIGHT_LIB" PINSIGHT_CONFIG_FILE="$CFG" \
             "$BIN" "$iters" "$sleep_ms" >/dev/null 2>"$OUT".applog
     fi
-    lttng stop >/dev/null; lttng destroy >/dev/null 2>&1
+    lttng stop "$S" >/dev/null; lttng destroy "$S" >/dev/null 2>&1
 }
 
 count()  { "$BT" "$OUT" 2>/dev/null | grep -c "$1"; }
@@ -201,14 +203,14 @@ WRAPEOF
     chmod +x "$WRAP"
 
     mkcfg on
-    lttng destroy -a >/dev/null 2>&1
+    lttng destroy "$S" >/dev/null 2>&1
     rm -rf "$OUT"
-    lttng create act-cuda --output="$OUT" >/dev/null
-    lttng enable-event -u 'cupti_pinsight_lttng_ust:*' >/dev/null
-    lttng add-context -u -t vpid >/dev/null 2>&1
-    lttng start >/dev/null
+    lttng create "$S" --output="$OUT" >/dev/null
+    lttng enable-event -u -s "$S" 'cupti_pinsight_lttng_ust:*' >/dev/null
+    lttng add-context -u -s "$S" -t vpid >/dev/null 2>&1
+    lttng start "$S" >/dev/null
     mpi_launch "$NDEV" "$WRAP" "$BIN" 12 60 >/dev/null 2>"$OUT".applog
-    lttng stop >/dev/null; lttng destroy >/dev/null 2>&1
+    lttng stop "$S" >/dev/null; lttng destroy "$S" >/dev/null 2>&1
 
     # distinct devIds seen on a given event
     devids() { "$BT" "$OUT" 2>/dev/null | grep "$1" \

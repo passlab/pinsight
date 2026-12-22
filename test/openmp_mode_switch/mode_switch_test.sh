@@ -52,19 +52,20 @@ PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 CLANG=${CLANG:-clang}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_OPENMP=TRUE)"; exit 1; }
-W=$(mktemp -d); trap 'lttng destroy ompsw >/dev/null 2>&1; rm -rf "$W"' EXIT
+S=ompsw
+W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 $CLANG -fopenmp -pthread -g -O1 -o "$W/mode_switch" "$HERE/mode_switch.c" || { echo "compile failed"; exit 1; }
 PASS=0; FAIL=0
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
 START=TRACING   # the mode a run starts in
 run() { # $@ = arguments of mode_switch; trace text in $W/t.txt, exit status in $RC
-  rm -rf "$W/tr"; lttng destroy ompsw >/dev/null 2>&1
+  rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
   printf '[OpenMP.tracing]\n    trace_mode = %s\n' "$START" > "$W/cfg"
-  lttng create ompsw --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=4M >/dev/null &&
-    lttng enable-event -u -c ch 'ompt_pinsight_lttng_ust:*' >/dev/null && lttng start >/dev/null
+  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=4M >/dev/null &&
+    lttng enable-event -u -c ch -s $S 'ompt_pinsight_lttng_ust:*' >/dev/null && lttng start $S >/dev/null
   # in a subshell, so that the shell's own report of a crash stays out of the log
   RC=$( (PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" "$W/mode_switch" "$@" >"$W/out" 2>"$W/err"; echo $?) 2>/dev/null )
-  lttng destroy ompsw >/dev/null
+  lttng destroy $S >/dev/null
   "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"
 }
 n() { grep -c "ompt_pinsight_lttng_ust:$1:" "$W/t.txt"; }

@@ -25,6 +25,8 @@ LTTNG_INC := -I$(LTTNG_HOME)/include -I.
 LTTNG_LIB := -L$(LTTNG_HOME)/lib -Wl,-rpath,$(LTTNG_HOME)/lib -llttng-ust -ldl
 
 TRACE_DIR := vecadd_lttng_traces
+# The LTTng session of run_lttng: every lttng command names it.
+SESSION := hip-trace
 
 .PHONY: all run run_roctracer run_lttng clean allclean
 
@@ -64,12 +66,12 @@ run_roctracer: vecadd_roctracer
 
 run_lttng: vecadd_lttng
 	lttng-sessiond --daemonize 2>/dev/null; sleep 0.3
-	lttng create hip-trace --output=$(TRACE_DIR)
-	lttng enable-event --userspace 'lttng_roctracer:*'
-	lttng start
+	lttng create $(SESSION) --output=$(TRACE_DIR)
+	lttng enable-event --userspace -s $(SESSION) 'lttng_roctracer:*'
+	lttng start $(SESSION)
 	./vecadd_lttng
-	lttng stop
-	lttng destroy
+	lttng stop $(SESSION)
+	lttng destroy $(SESSION)
 	@echo ""
 	@echo "=== Trace events collected ==="
 	babeltrace2 $(TRACE_DIR) | wc -l

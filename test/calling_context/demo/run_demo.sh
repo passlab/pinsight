@@ -13,6 +13,7 @@ STEPS=${1:-1000}
 OUT=${OUT:-$(mktemp -d /tmp/cct_demo.XXXXXX)}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 S=cctdemo
+trap 'lttng destroy $S >/dev/null 2>&1 || true' EXIT
 mkdir -p "$OUT"; rm -rf "$OUT/trace"
 
 cc -O2 -g -fno-optimize-sibling-calls -I"$HERE" -o "$OUT/cct_demo" "$HERE/cct_demo.c" \
@@ -20,12 +21,12 @@ cc -O2 -g -fno-optimize-sibling-calls -I"$HERE" -o "$OUT/cct_demo" "$HERE/cct_de
 
 lttng destroy $S >/dev/null 2>&1 || true
 lttng create $S --output="$OUT/trace" >/dev/null
-lttng enable-channel -u ch --subbuf-size=4M >/dev/null
-lttng enable-event -u -c ch 'pinsight_cct_lttng_ust:*' >/dev/null       # the nodes
-lttng enable-event -u -c ch 'pinsight_manifest_lttng_ust:*' >/dev/null  # the library list
-lttng enable-event -u -c ch 'cct_demo_lttng_ust:*' >/dev/null           # the program's records
-lttng add-context -u -c ch -t vtid >/dev/null
-lttng start >/dev/null
+lttng enable-channel -u ch -s $S --subbuf-size=4M >/dev/null
+lttng enable-event -u -c ch -s $S 'pinsight_cct_lttng_ust:*' >/dev/null       # the nodes
+lttng enable-event -u -c ch -s $S 'pinsight_manifest_lttng_ust:*' >/dev/null  # the library list
+lttng enable-event -u -c ch -s $S 'cct_demo_lttng_ust:*' >/dev/null           # the program's records
+lttng add-context -u -c ch -s $S -t vtid >/dev/null
+lttng start $S >/dev/null
 "$OUT/cct_demo" "$STEPS"
 lttng destroy $S >/dev/null
 

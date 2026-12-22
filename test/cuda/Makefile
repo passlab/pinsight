@@ -25,6 +25,7 @@ PINSIGHT_BUILD ?= $(PINSIGHT_ROOT)/build_cuda
 PINSIGHT_LIB   := $(PINSIGHT_BUILD)/libpinsight.so
 
 TRACE_DIR := vecadd_cuda_traces
+SESSION   := cuda-pinsight-test
 
 # LTTng from a custom prefix only if LTTNG_HOME is set (system install by default)
 ifneq ($(LTTNG_HOME),)
@@ -89,17 +90,17 @@ activity: looping_pinsight $(PINSIGHT_LIB)
 # -----------------------------------------------------------------------
 test: vecadd_pinsight $(PINSIGHT_LIB)
 	lttng-sessiond --daemonize 2>/dev/null; sleep 0.3
-	lttng create cuda-pinsight-test --output=$(TRACE_DIR)
-	lttng enable-event --userspace 'cupti_pinsight_lttng_ust:*'
-	lttng enable-event --userspace 'pinsight_enter_exit_lttng_ust:*'
-	lttng add-context --userspace --type=vpid
-	lttng start
+	lttng create $(SESSION) --output=$(TRACE_DIR)
+	lttng enable-event --userspace --session=$(SESSION) 'cupti_pinsight_lttng_ust:*'
+	lttng enable-event --userspace --session=$(SESSION) 'pinsight_enter_exit_lttng_ust:*'
+	lttng add-context --userspace --session=$(SESSION) --type=vpid
+	lttng start $(SESSION)
 	LD_LIBRARY_PATH=$(LTTNG_RUN_PATH)$(CUPTI_LIB_DIR):$$LD_LIBRARY_PATH \
 	PINSIGHT_CONFIG_FILE=$(CURDIR)/CUDA_trace_config.install \
 	LD_PRELOAD=$(PINSIGHT_LIB) \
 	    ./vecadd_pinsight 5
-	lttng stop
-	lttng destroy
+	lttng stop $(SESSION)
+	lttng destroy $(SESSION)
 	@echo ""
 	@echo "=== Event count ==="
 	babeltrace2 $(TRACE_DIR) | wc -l

@@ -18,18 +18,20 @@ vecadd.o: vecadd.cu
 	nvcc -c $(INCLUDES) ${CFLAGS} $<
 
 TRACE_FOLDER=vecadd_cuda_lttng_traces
+# The LTTng session of the test target: every lttng command names it.
+SESSION := cuda-tracing-session
 
 test: vecadd
-	lttng create cuda-tracing-session --output="${TRACE_FOLDER}"
+	lttng create ${SESSION} --output="${TRACE_FOLDER}"
 	# Create and enable event rules.
-	lttng enable-event --userspace lttng_pinsight_cuda:'*'
+	lttng enable-event --userspace -s ${SESSION} lttng_pinsight_cuda:'*'
 	# Start LTTng tracing.
-	lttng start
+	lttng start ${SESSION}
 	# Run instrumented code.
 	LD_LIBRARY_PATH=.:${CUDA_INSTALL}/lib64:${CUPTI_INSTALL}/lib64:${LD_LIBRARY_PATH} ./$<
 	# Stop LTTng tracing.
-	lttng stop
-	lttng destroy
+	lttng stop ${SESSION}
+	lttng destroy ${SESSION}
 	# dump traces to text format using babeltrace
 	babeltrace ${TRACE_FOLDER} > ${TRACE_FOLDER}.txt
 

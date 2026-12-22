@@ -64,12 +64,12 @@ AFTER=""
 run() {
   local cct=1; [ "$1" = "-nocct" ] && { cct=0; shift; }
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
-  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=8M >/dev/null || return 1
-  lttng enable-event -u -c ch 'ompt_pinsight_lttng_ust:*' >/dev/null
-  lttng enable-event -u -c ch 'pinsight_manifest_lttng_ust:*' >/dev/null
-  [ $cct = 1 ] && lttng enable-event -u -c ch 'pinsight_cct_lttng_ust:*' >/dev/null
-  lttng add-context -u -c ch -t vtid >/dev/null   # which thread wrote a cct_node record
-  lttng start >/dev/null
+  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=8M >/dev/null || return 1
+  lttng enable-event -u -c ch -s $S 'ompt_pinsight_lttng_ust:*' >/dev/null
+  lttng enable-event -u -c ch -s $S 'pinsight_manifest_lttng_ust:*' >/dev/null
+  [ $cct = 1 ] && lttng enable-event -u -c ch -s $S 'pinsight_cct_lttng_ust:*' >/dev/null
+  lttng add-context -u -c ch -s $S -t vtid >/dev/null   # which thread wrote a cct_node record
+  lttng start $S >/dev/null
   # setarch -R: the same addresses in every run, so that a region's address
   # of one run can go into the configuration of the next
   PINSIGHT_CONFIG_FILE="$W/cfg" PINSIGHT_CALLING_CONTEXT_STATS=1 OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" timeout -k 2 120 \

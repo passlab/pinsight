@@ -74,8 +74,8 @@ cfg() { printf '%s\n' "$@" > "$W/cfg"; }
 # $W/out, stderr in $W/err, RC its exit status
 run() {
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
-  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=8M >/dev/null
-  lttng enable-event -u -c ch "$PY:*" >/dev/null; lttng start >/dev/null
+  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=8M >/dev/null
+  lttng enable-event -u -c ch -s $S "$PY:*" >/dev/null; lttng start $S >/dev/null
   timeout -k 2 120 env PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" PYTHONPATH="$(dirname "$PINSIGHT_LIB")" \
     "$PYTHON" -m pinsight "$HERE/so_cases.py" "$1" >"$W/out" 2>"$W/err"; RC=$?
   lttng destroy $S >/dev/null; "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"

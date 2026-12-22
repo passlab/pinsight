@@ -60,8 +60,8 @@ atmost() { if [ "$2" -le "$3" ]; then echo "  [PASS] $1 ($2, at most $3)"; PASS=
 skip() { echo "  [SKIP] $1"; SKIP=$((SKIP+1)); }
 session() {   # session [event pattern]
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
-  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=16M >/dev/null || return 1
-  lttng enable-event -u -c ch "${1:-*pinsight*:*}" >/dev/null; lttng start >/dev/null
+  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=16M >/dev/null || return 1
+  lttng enable-event -u -c ch -s $S "${1:-*pinsight*:*}" >/dev/null; lttng start $S >/dev/null
 }
 finish() { lttng destroy $S >/dev/null 2>&1; : > "$W/t.txt"; [ -d "$W/tr" ] && "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"; }
 cfg() { printf '%s\n' "$@" > "$W/cfg"; }

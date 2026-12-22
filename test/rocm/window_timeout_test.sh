@@ -34,6 +34,8 @@ WINDOW=${WINDOW:-3}        # end the TRACING window after 3 wall seconds
 
 [ -x "$BIN" ] || { echo "build first:  make looping_pinsight"; exit 1; }
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_HIP=TRUE)"; exit 1; }
+S=window
+trap 'lttng destroy "$S" >/dev/null 2>&1' EXIT
 
 # TRACING now, but bounded: end the window after $WINDOW s, then HIP -> MONITORING.
 cat > "$CFG" <<EOF
@@ -44,18 +46,18 @@ cat > "$CFG" <<EOF
     window_end_action = HIP:MONITORING
 EOF
 
-lttng destroy -a >/dev/null 2>&1
+lttng destroy "$S" >/dev/null 2>&1
 rm -rf "$OUT"
-lttng create window --output="$OUT" >/dev/null
-lttng enable-event -u 'roctracer_pinsight_lttng_ust:*' >/dev/null
-lttng start >/dev/null
+lttng create "$S" --output="$OUT" >/dev/null
+lttng enable-event -u -s "$S" 'roctracer_pinsight_lttng_ust:*' >/dev/null
+lttng start "$S" >/dev/null
 
 echo "Running $BIN $ITERS $MS with window_timeout=${WINDOW}s -> HIP:MONITORING"
 env LD_PRELOAD="$PINSIGHT_LIB" PINSIGHT_CONFIG_FILE="$CFG" "$BIN" "$ITERS" "$MS" \
     >/dev/null 2>"$OUT".applog &
 APP=$!
 wait $APP; rc=$?
-lttng stop >/dev/null; lttng destroy >/dev/null 2>&1
+lttng stop "$S" >/dev/null; lttng destroy "$S" >/dev/null 2>&1
 rm -f "$CFG"
 
 fired=$(grep -c "window_timeout (${WINDOW}s) reached" "$OUT".applog)

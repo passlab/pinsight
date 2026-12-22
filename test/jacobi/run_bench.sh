@@ -7,6 +7,8 @@ P=/home/yyan7/work/tools/pinsight/build/libpinsight.so
 N="${1:-256} ${2:-256}"
 R=5
 RATE_CFG="$(cd "$(dirname "$0")" && pwd)/trace_config_rate100.txt"
+SESSION=pinsight_bench
+trap 'lttng destroy "$SESSION" >/dev/null 2>&1' EXIT
 
 get_time() {
     grep 'OpenMP.*threads.*elasped time' /tmp/jb_out.txt | grep -oP '\d+$'
@@ -38,16 +40,16 @@ for T in 1 2 4 6 8 12; do
     run "TRACING_nosess"   env OMP_NUM_THREADS=$T PINSIGHT_TRACE_OPENMP=TRACING OMP_TOOL_LIBRARIES=$P
 
     # Setup LTTng session
-    lttng destroy pinsight_bench 2>/dev/null
-    lttng create pinsight_bench --output=/tmp/pinsight_traces_${T} 2>/dev/null
-    lttng enable-event -u 'ompt_pinsight_lttng_ust:*' 2>/dev/null
-    lttng start 2>/dev/null
+    lttng destroy "$SESSION" 2>/dev/null
+    lttng create "$SESSION" --output=/tmp/pinsight_traces_${T} 2>/dev/null
+    lttng enable-event -u -s "$SESSION" 'ompt_pinsight_lttng_ust:*' 2>/dev/null
+    lttng start "$SESSION" 2>/dev/null
 
     run "TRACING_sess_full" env OMP_NUM_THREADS=$T PINSIGHT_TRACE_OPENMP=TRACING OMP_TOOL_LIBRARIES=$P
     run "TRACING_sess_r100" env OMP_NUM_THREADS=$T PINSIGHT_TRACE_OPENMP=TRACING PINSIGHT_CONFIG_FILE=$RATE_CFG OMP_TOOL_LIBRARIES=$P
 
-    lttng stop 2>/dev/null
-    lttng destroy pinsight_bench 2>/dev/null
+    lttng stop "$SESSION" 2>/dev/null
+    lttng destroy "$SESSION" 2>/dev/null
     echo ""
 done
 

@@ -26,18 +26,19 @@ run_cmd() {
 
 # ── LTTng session helpers ──────────────────────────────────────────────────
 SESSION="pinsight-phase4"
+trap 'lttng destroy "$SESSION" >/dev/null 2>&1 || true' EXIT
 
 session_start() {
     lttng destroy "$SESSION" 2>/dev/null || true
     lttng create "$SESSION" --output="/tmp/pinsight-phase4-trace" >/dev/null
-    lttng enable-event --userspace "pysysmon_pinsight_lttng_ust:*" >/dev/null
-    lttng start >/dev/null
+    lttng enable-event -s "$SESSION" --userspace "pysysmon_pinsight_lttng_ust:*" >/dev/null
+    lttng start "$SESSION" >/dev/null
 }
 
 # Count function_begin events for a given qualname
 count_begin() {
     local qualname="$1"
-    lttng view 2>/dev/null \
+    lttng view "$SESSION" 2>/dev/null \
         | grep "function_begin" \
         | grep -c "qualname = \"${qualname}\"" || true
 }
@@ -45,13 +46,13 @@ count_begin() {
 # Count function_end events for a given qualname
 count_end() {
     local qualname="$1"
-    lttng view 2>/dev/null \
+    lttng view "$SESSION" 2>/dev/null \
         | grep "function_end" \
         | grep -c "qualname = \"${qualname}\"" || true
 }
 
 session_stop() {
-    lttng stop >/dev/null 2>&1
+    lttng stop "$SESSION" >/dev/null 2>&1
 }
 
 session_destroy() {
@@ -220,11 +221,11 @@ PINSIGHT_CONFIG_FILE=/tmp/pinsight_trace_config.txt \
     run_cmd /tmp/test_4_4_main.py $N
 session_stop
 # Count by filename appearing in the event output
-HELPER_COMPUTE=$(lttng view 2>/dev/null \
+HELPER_COMPUTE=$(lttng view "$SESSION" 2>/dev/null \
     | grep "function_begin" \
     | grep 'qualname = "compute"' \
     | grep -c "test_named_lexgion_helper" || true)
-MAIN_COMPUTE=$(lttng view 2>/dev/null \
+MAIN_COMPUTE=$(lttng view "$SESSION" 2>/dev/null \
     | grep "function_begin" \
     | grep 'qualname = "compute"' \
     | grep -c "test_4_4_main" || true)

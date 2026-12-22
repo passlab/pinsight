@@ -54,16 +54,18 @@ BT=$(command -v babeltrace2 || command -v babeltrace) || {
     echo "ERROR: neither babeltrace2 nor babeltrace found in PATH" >&2; exit 1; }
 [ -x "$BIN" ] || { echo "build first:  make looping_pinsight"; exit 1; }
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_CUDA=TRUE)"; exit 1; }
+S=cyclic-cuda
+trap 'lttng destroy "$S" >/dev/null 2>&1' EXIT
 # device_activity defaults to off — the cyclic test needs it on to see activity records.
 mkcfg() { printf '[CUDA.tracing]\n    trace_mode = %s\n    device_activity = on\n' "$1" > "$CFG"; }
 
 mkcfg TRACING
 lttng-sessiond --daemonize >/dev/null 2>&1; sleep 0.3
-lttng destroy -a >/dev/null 2>&1
+lttng destroy "$S" >/dev/null 2>&1
 rm -rf "$OUT"
-lttng create cyclic-cuda --output="$OUT" >/dev/null
-lttng enable-event -u 'cupti_pinsight_lttng_ust:*' >/dev/null
-lttng start >/dev/null
+lttng create "$S" --output="$OUT" >/dev/null
+lttng enable-event -u -s "$S" 'cupti_pinsight_lttng_ust:*' >/dev/null
+lttng start "$S" >/dev/null
 
 # 90 iters x 120 ms ~ 11 s ; switch every 3 s.  Run DIRECTLY (see GOTCHA).
 env LD_PRELOAD="$PINSIGHT_LIB" PINSIGHT_CONFIG_FILE="$CFG" "$BIN" 90 120 \
@@ -74,7 +76,7 @@ sleep 3; mkcfg MONITORING; kill -USR1 $APP; echo "  -> MONITORING"
 sleep 3; mkcfg TRACING;    kill -USR1 $APP; echo "  -> TRACING (activity re-enable)"
 sleep 3; mkcfg MONITORING; kill -USR1 $APP; echo "  -> MONITORING"
 wait $APP; rc=$?
-lttng stop >/dev/null; lttng destroy >/dev/null 2>&1
+lttng stop "$S" >/dev/null; lttng destroy "$S" >/dev/null 2>&1
 rm -f "$CFG"
 
 echo "app exit=$rc (0 = no crash)"

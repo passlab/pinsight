@@ -25,6 +25,7 @@ PASS=0
 FAIL=0
 SESSION="pinsight-phase6"
 TRACE_DIR=$(mktemp -d /tmp/pinsight-phase6-XXXXXX)
+trap 'lttng destroy "$SESSION" >/dev/null 2>&1 || true; rm -rf "$TRACE_DIR" || true' EXIT
 CFG="$TRACE_DIR/config.txt"
 ERR="$TRACE_DIR/stderr.txt"
 TXT="$TRACE_DIR/trace.txt"
@@ -47,13 +48,13 @@ session_start() {
     lttng destroy "$SESSION" >/dev/null 2>&1 || true
     rm -rf "$TRACE_DIR/trace"
     lttng create "$SESSION" --output="$TRACE_DIR/trace" >/dev/null
-    lttng enable-channel -u ch --subbuf-size=4M >/dev/null
-    lttng enable-event -u -c ch "pysysmon_pinsight_lttng_ust:*" >/dev/null
-    lttng start >/dev/null
+    lttng enable-channel -u ch -s "$SESSION" --subbuf-size=4M >/dev/null
+    lttng enable-event -u -c ch -s "$SESSION" "pysysmon_pinsight_lttng_ust:*" >/dev/null
+    lttng start "$SESSION" >/dev/null
 }
 
 session_stop() {   # leaves the text dump in $TXT
-    lttng stop >/dev/null 2>&1
+    lttng stop "$SESSION" >/dev/null 2>&1
     lttng view "$SESSION" > "$TXT" 2>/dev/null || true
     lttng destroy "$SESSION" >/dev/null 2>&1 || true
 }

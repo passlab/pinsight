@@ -24,18 +24,19 @@ PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 CLANG=${CLANG:-clang}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_OPENMP=TRUE)"; exit 1; }
-W=$(mktemp -d); trap 'lttng destroy omprec >/dev/null 2>&1; rm -rf "$W"' EXIT
+S=omprec
+W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 $CLANG -fopenmp -g -O1 -o "$W/omp_recur" "$HERE/omp_recur.c" || { echo "compile failed"; exit 1; }
 PASS=0; FAIL=0
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
 run() { # $1 = config file, then the program's arguments; trace text goes to $W/t.txt
   local cfg=$1; shift
-  rm -rf "$W/tr"; lttng destroy omprec >/dev/null 2>&1
-  lttng create omprec --output="$W/tr" >/dev/null && lttng enable-channel -u ch --subbuf-size=4M >/dev/null &&
-    lttng enable-event -u -c ch 'ompt_pinsight_lttng_ust:*' >/dev/null && lttng start >/dev/null
+  rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
+  lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=4M >/dev/null &&
+    lttng enable-event -u -c ch -s $S 'ompt_pinsight_lttng_ust:*' >/dev/null && lttng start $S >/dev/null
   # setarch -R: fixed load address, so the region's address can go in a config
   PINSIGHT_CONFIG_FILE="$cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" setarch -R "$W/omp_recur" "$@" >"$W/out" 2>"$W/err"
-  lttng destroy omprec >/dev/null
+  lttng destroy $S >/dev/null
   "$BT" "$W/tr" 2>/dev/null > "$W/t.txt"
 }
 n() { grep -c "ompt_pinsight_lttng_ust:$1:" "$W/t.txt"; }
