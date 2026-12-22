@@ -125,52 +125,81 @@ LTTNG_UST_TRACEPOINT_EVENT_OMPT_IMPLICIT_TASK(implicit_task_end)
 /**
  * thread worksharing work
  */
-#define LTTNG_UST_TRACEPOINT_EVENT_OMPT_WORK(event_name)                                    \
-    LTTNG_UST_TRACEPOINT_EVENT(                                                          \
-        ompt_pinsight_lttng_ust, event_name,                                            \
-        LTTNG_UST_TP_ARGS(                                                               \
-            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
-            unsigned short,    wstype,                                     \
-            const void *,  work_begin_codeptr,                                          \
-            const void *,  work_end_codeptr,                                          \
-            unsigned int,  record_id,            \
-            unsigned int,  count            \
-        ),                                                                     \
-        LTTNG_UST_TP_FIELDS(                                                             \
-            COMMON_LTTNG_UST_TP_FIELDS_OMPT                                                    \
-            lttng_ust_field_integer(unsigned short, wstype, wstype)      \
-            lttng_ust_field_integer_hex(unsigned long int, work_begin_codeptr, (unsigned long int)(work_begin_codeptr))                  \
-            lttng_ust_field_integer_hex(unsigned long int, work_end_codeptr, (unsigned long int)(work_end_codeptr))                  \
-            lttng_ust_field_integer(unsigned int, record_id, record_id)                 \
-            lttng_ust_field_integer(unsigned int, count, count)                        \
-        )                                                                      \
+/* The begin record has no work_end_codeptr: the end address is not known at
+ * the begin (the field was always 0 there; removed 2026-12-21, plan step 5.5) */
+LTTNG_UST_TRACEPOINT_EVENT(
+    ompt_pinsight_lttng_ust, work_begin,
+    LTTNG_UST_TP_ARGS(
+        COMMON_LTTNG_UST_TP_ARGS_OMPT,
+        unsigned short,    wstype,
+        const void *,  work_begin_codeptr,
+        unsigned int,  record_id,
+        unsigned int,  count
+    ),
+    LTTNG_UST_TP_FIELDS(
+        COMMON_LTTNG_UST_TP_FIELDS_OMPT
+        lttng_ust_field_integer(unsigned short, wstype, wstype)
+        lttng_ust_field_integer_hex(unsigned long int, work_begin_codeptr, (unsigned long int)(work_begin_codeptr))
+        lttng_ust_field_integer(unsigned int, record_id, record_id)
+        lttng_ust_field_integer(unsigned int, count, count)
     )
+)
 
-LTTNG_UST_TRACEPOINT_EVENT_OMPT_WORK(work_begin)
-LTTNG_UST_TRACEPOINT_EVENT_OMPT_WORK(work_end)
+LTTNG_UST_TRACEPOINT_EVENT(
+    ompt_pinsight_lttng_ust, work_end,
+    LTTNG_UST_TP_ARGS(
+        COMMON_LTTNG_UST_TP_ARGS_OMPT,
+        unsigned short,    wstype,
+        const void *,  work_begin_codeptr,
+        const void *,  work_end_codeptr,
+        unsigned int,  record_id,
+        unsigned int,  count
+    ),
+    LTTNG_UST_TP_FIELDS(
+        COMMON_LTTNG_UST_TP_FIELDS_OMPT
+        lttng_ust_field_integer(unsigned short, wstype, wstype)
+        lttng_ust_field_integer_hex(unsigned long int, work_begin_codeptr, (unsigned long int)(work_begin_codeptr))
+        lttng_ust_field_integer_hex(unsigned long int, work_end_codeptr, (unsigned long int)(work_end_codeptr))
+        lttng_ust_field_integer(unsigned int, record_id, record_id)
+        lttng_ust_field_integer(unsigned int, count, count)
+    )
+)
 
 /**
  * masked
  */
-#define LTTNG_UST_TRACEPOINT_EVENT_OMPT_MASKED(event_name)                                    \
-    LTTNG_UST_TRACEPOINT_EVENT(                                               \
-        ompt_pinsight_lttng_ust, event_name,                                            \
-        LTTNG_UST_TP_ARGS(                                                               \
-            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
-            const void *,  masked_begin_codeptr,                                          \
-            const void *,  masked_end_codeptr,                                          \
-            unsigned int,  record_id            \
-        ),                                                                     \
-        LTTNG_UST_TP_FIELDS(                                                             \
-            COMMON_LTTNG_UST_TP_FIELDS_OMPT                                                    \
-            lttng_ust_field_integer_hex(unsigned long int, masked_begin_codeptr, (unsigned long int)(masked_begin_codeptr))                  \
-            lttng_ust_field_integer_hex(unsigned long int, masked_end_codeptr, (unsigned long int)(masked_end_codeptr))                  \
-            lttng_ust_field_integer(unsigned int, record_id, record_id)                 \
-        )                                                                      \
+/* The begin record has no masked_end_codeptr (always 0 there; removed
+ * 2026-12-21, plan step 5.5) */
+LTTNG_UST_TRACEPOINT_EVENT(
+    ompt_pinsight_lttng_ust, masked_begin,
+    LTTNG_UST_TP_ARGS(
+        COMMON_LTTNG_UST_TP_ARGS_OMPT,
+        const void *,  masked_begin_codeptr,
+        unsigned int,  record_id
+    ),
+    LTTNG_UST_TP_FIELDS(
+        COMMON_LTTNG_UST_TP_FIELDS_OMPT
+        lttng_ust_field_integer_hex(unsigned long int, masked_begin_codeptr, (unsigned long int)(masked_begin_codeptr))
+        lttng_ust_field_integer(unsigned int, record_id, record_id)
     )
+)
 
-LTTNG_UST_TRACEPOINT_EVENT_OMPT_MASKED(masked_begin)
-LTTNG_UST_TRACEPOINT_EVENT_OMPT_MASKED(masked_end)
+LTTNG_UST_TRACEPOINT_EVENT(
+    ompt_pinsight_lttng_ust, masked_end,
+    LTTNG_UST_TP_ARGS(
+        COMMON_LTTNG_UST_TP_ARGS_OMPT,
+        const void *,  masked_begin_codeptr,
+        const void *,  masked_end_codeptr,
+        unsigned int,  record_id
+    ),
+    LTTNG_UST_TP_FIELDS(
+        COMMON_LTTNG_UST_TP_FIELDS_OMPT
+        lttng_ust_field_integer_hex(unsigned long int, masked_begin_codeptr, (unsigned long int)(masked_begin_codeptr))
+        lttng_ust_field_integer_hex(unsigned long int, masked_end_codeptr, (unsigned long int)(masked_end_codeptr))
+        lttng_ust_field_integer(unsigned int, record_id, record_id)
+    )
+)
+
 
 /* synchronization: explicit barrier */
 #define LTTNG_UST_TRACEPOINT_EVENT_OMPT_BARRIER_EXPLICIT_SYNC(event_name)                                    \
@@ -225,12 +254,10 @@ LTTNG_UST_TRACEPOINT_EVENT_OMPT_BARRIER_IMPLICIT_SYNC(barrier_implicit_sync_wait
     LTTNG_UST_TRACEPOINT_EVENT(                                                          \
         ompt_pinsight_lttng_ust, event_name,                                            \
         LTTNG_UST_TP_ARGS(                                                               \
-            COMMON_LTTNG_UST_TP_ARGS_OMPT,                                        \
-            unsigned short,    useless                                     \
+            COMMON_LTTNG_UST_TP_ARGS_OMPT                                         \
         ),                                                                     \
         LTTNG_UST_TP_FIELDS(                                                             \
             COMMON_LTTNG_UST_TP_FIELDS_OMPT                                                    \
-            lttng_ust_field_integer(unsigned short, useless, useless)      \
         )                                                                      \
     )
 

@@ -1442,8 +1442,7 @@ pinsight_openmp_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
       if (open != NULL)
         open->cc = cc; /* for the construct's end record */
       lttng_ust_tracepoint(ompt_pinsight_lttng_ust, work_begin, t, s, cc,
-                           (short)wstype, codeptr_ra, (void *)0x000000,
-                           record->record_id, count);
+                           (short)wstype, codeptr_ra, record->record_id, count);
     }
 
     switch (wstype) {
@@ -1575,7 +1574,7 @@ pinsight_openmp_masked(ompt_scope_endpoint_t endpoint,
       if (open != NULL)
         open->cc = cc; /* for the construct's end record */
       lttng_ust_tracepoint(ompt_pinsight_lttng_ust, masked_begin, t, s, cc,
-                           codeptr_ra, (void *)0x000000, record->record_id);
+                           codeptr_ra, record->record_id);
     }
     break;
   case ompt_scope_end:;
@@ -1671,7 +1670,7 @@ pinsight_openmp_sync_region(ompt_sync_region_t kind,
                                         ompt_callback_sync_region)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
                                parallel_join_sync_begin, t, s,
-                               task_record->calling_context, 0);
+                               task_record->calling_context);
         }
       }
       break;
@@ -1718,7 +1717,7 @@ pinsight_openmp_sync_region(ompt_sync_region_t kind,
         if (task_trace_bit(s, task_data)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
                                parallel_join_sync_begin, t, s,
-                               task_record->calling_context, 0);
+                               task_record->calling_context);
         }
       } else {
         /* implicit barrier in worksharing, single, sections, and explicit
@@ -1765,7 +1764,7 @@ pinsight_openmp_sync_region(ompt_sync_region_t kind,
         if (lexgion_check_event_enabled(lgp, OpenMP_domain_index,
                                         ompt_callback_sync_region)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_join_sync_end,
-                               t, s, task_record->calling_context, 0);
+                               t, s, task_record->calling_context);
         }
       }
       break;
@@ -1817,7 +1816,7 @@ pinsight_openmp_sync_region(ompt_sync_region_t kind,
         lgp = s->cur.parallel_lgp;
         if (task_trace_bit(s, task_data)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust, parallel_join_sync_end,
-                               t, s, task_record->calling_context, 0);
+                               t, s, task_record->calling_context);
         }
       } else {
         /* implicit barrier in worksharing, single, sections, and explicit
@@ -1893,7 +1892,7 @@ static __attribute__((noinline)) void pinsight_openmp_sync_region_wait(
                                         ompt_callback_sync_region_wait)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
                                parallel_join_sync_wait_begin, t, s,
-                               task_record->calling_context, 0);
+                               task_record->calling_context);
         }
       }
       break;
@@ -1940,7 +1939,7 @@ static __attribute__((noinline)) void pinsight_openmp_sync_region_wait(
         if (task_trace_bit(s, task_data)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
                                parallel_join_sync_wait_begin, t, s,
-                               task_record->calling_context, 0);
+                               task_record->calling_context);
         }
       } else {
         /* implicit barrier in worksharing, single, sections, and explicit
@@ -1988,7 +1987,7 @@ static __attribute__((noinline)) void pinsight_openmp_sync_region_wait(
                                         ompt_callback_sync_region_wait)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
                                parallel_join_sync_wait_end, t, s,
-                               task_record->calling_context, 0);
+                               task_record->calling_context);
         }
       }
       break;
@@ -2042,7 +2041,7 @@ static __attribute__((noinline)) void pinsight_openmp_sync_region_wait(
         if (task_trace_bit(s, task_data)) {
           lttng_ust_tracepoint(ompt_pinsight_lttng_ust,
                                parallel_join_sync_wait_end, t, s,
-                               task_record->calling_context, 0);
+                               task_record->calling_context);
         }
       } else {
         /* implicit barrier in worksharing, single, sections, and explicit
