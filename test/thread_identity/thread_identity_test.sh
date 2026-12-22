@@ -54,6 +54,9 @@ MPICC=${MPICC:-mpicc}; MPIRUN=${MPIRUN:-mpirun}
 export OMPI_CC=$CLANG MPICH_CC=$CLANG   # the MPI compiler wrapper uses the OpenMP compiler
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
+command -v lttng >/dev/null || { echo "thread_identity test: SKIPPED (no lttng)"; exit 77; }
+[ -n "$BT" ] || { echo "thread_identity test: SKIPPED (no babeltrace2 or babeltrace)"; exit 77; }
+command -v "$PYTHON" >/dev/null || { echo "thread_identity test: SKIPPED (no $PYTHON, which reads the trace)"; exit 77; }
 LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 S=thrid
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
@@ -84,6 +87,15 @@ handles_usr1() { # wait (at most 10 s) until process $1 catches SIGUSR1: PInsigh
     [ -n "$m" ] && [ $(( 0x$m & 0x200 )) -ne 0 ] && return 0; sleep 0.05
   done; return 1; }
 have_python() { [ -e "$LIBDIR/_pinsight_python.so" ] && "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; }
+# $CLANG and an OpenMP runtime it can link (probed once); also the compiler under $MPICC
+have_clang() {
+  if [ -z "${HAVE_CLANG:-}" ]; then
+    HAVE_CLANG=no
+    command -v "${CLANG%% *}" >/dev/null &&
+      printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
+      $CLANG -fopenmp -x c -o "$W/omp_probe" - 2>/dev/null && HAVE_CLANG=yes
+  fi
+  [ "$HAVE_CLANG" = yes ]; }
 have_cuda() { command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 && echo '#include <cuda_runtime_api.h>' | $CLANG -fsyntax-only -x c - 2>/dev/null; }
 has_getter() { nm -D "$PINSIGHT_LIB" 2>/dev/null | grep -q " T $1\$"; }   # the library has the domain whose punit getter this is
 have_mpi() { command -v "$MPICC" >/dev/null && command -v "$MPIRUN" >/dev/null && ldd "$PINSIGHT_LIB" | grep -q libmpi; }
@@ -94,6 +106,7 @@ for c in $CASES; do case $c in
 T1)
   echo "== T1: Python calls an OpenMP library =="
   if ! have_python; then skip "no Python support next to $PINSIGHT_LIB"; continue; fi
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   build_ompwork || { ok "compile" failed ok; continue; }
   cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
   session $PY $OMP; pyrun "$HERE/py_omp.py" "$W/libompwork.so"; finish
@@ -148,6 +161,7 @@ T4)
   ;;
 T5)
   echo "== T5: plain OpenMP program =="
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   $CLANG -fopenmp -g -O1 -o "$W/omp_threads" "$HERE/omp_threads.c" || { ok "compile" failed ok; continue; }
   cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
   session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" OMP_TOOL_LIBRARIES="$PINSIGHT_LIB" "$W/omp_threads" >"$W/out" 2>"$W/err"; finish
@@ -241,6 +255,7 @@ T5)
 T6)
   echo "== T6: MPI + OpenMP, two ranks; MPI on a plain pthread =="
   if ! have_mpi; then skip "no MPI, or $PINSIGHT_LIB built without MPI"; continue; fi
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   $MPICC -fopenmp -g -O1 -o "$W/mpi_omp" "$HERE/mpi_omp.c" -lpthread 2>"$W/err" || { ok "compile" failed ok; continue; }
   cfg '[MPI.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
   session $MPI $OMP
@@ -261,6 +276,7 @@ T7)
   echo "== T7: Python + MPI + OpenMP (+ CUDA), two ranks =="
   if ! have_python; then skip "no Python support next to $PINSIGHT_LIB"; continue; fi
   if ! have_mpi; then skip "no MPI, or $PINSIGHT_LIB built without MPI"; continue; fi
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   if have_cuda; then DOMS="mpi openmp cuda"; PROV="$MPI $OMP $CUDA"; CUDAOPT="-DWITH_CUDA"; CUDALIB="-lcudart"
   else DOMS="mpi openmp"; PROV="$MPI $OMP"; CUDAOPT=""; CUDALIB=""; echo "  (no GPU: built without CUDA)"; fi
   $MPICC -fopenmp -g -O1 -shared -fPIC $CUDAOPT -o "$W/libmix.so" "$HERE/mixlib.c" $CUDALIB 2>"$W/err" || { ok "compile" failed ok; continue; }
@@ -300,6 +316,7 @@ T8)
   ;;
 T9)
   echo "== T9: thread records for a session that starts late =="
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   $CLANG -fopenmp -g -O1 -o "$W/thread_late" "$HERE/thread_late.c" || { ok "compile" failed ok; continue; }
   cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
   lttng destroy $S >/dev/null 2>&1
@@ -318,6 +335,7 @@ T9)
   ;;
 T10)
   echo "== T10: the thread records of a thread's life =="
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   $CLANG -fopenmp -g -O1 -o "$W/thread_life" "$HERE/thread_life.c" -lpthread || { ok "compile" failed ok; continue; }
   cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
   session $OMP $THR $MAN; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/thread_life" 400 8 >"$W/out" 2>"$W/err"; finish
@@ -336,6 +354,7 @@ T10)
   ;;
 T11)
   echo "== T11: manifest bursts while threads come and go =="
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   $CLANG -fopenmp -g -O1 -o "$W/thread_life" "$HERE/thread_life.c" -lpthread || { ok "compile" failed ok; continue; }
   cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
   session $THR $MAN
@@ -352,6 +371,7 @@ T11)
   ;;
 T12)
   echo "== T12: the domains of a thread in its thread record =="
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   if have_python; then
     build_ompwork || { ok "compile" failed ok; continue; }
     cfg '[Python.tracing]' '    trace_mode = TRACING' '[OpenMP.tracing]' '    trace_mode = TRACING'
@@ -402,6 +422,7 @@ T13)
 T14)
   echo "== T14: a native thread that calls into Python =="
   if ! have_python; then skip "no Python support next to $PINSIGHT_LIB"; continue; fi
+  if ! have_clang; then skip "no $CLANG with an OpenMP runtime"; continue; fi
   $CLANG -g -O1 -shared -fPIC -o "$W/libnativecb.so" "$HERE/native_cb.c" -lpthread || { ok "compile" failed ok; continue; }
   # One native thread calls a Python function three times. CPython gives it
   # a new thread state, with a new id, at each call; PInsight keeps one
@@ -444,6 +465,8 @@ T15)
     session $PY; pyrun "$ROOT/test/python_simple/test_thread_filter.py"; finish
     ok "plain Python threads, Python.thread(2-3): records of worker per thread" "$(st count_per_thread python function_begin 'qualname = "worker"')" "30,30"
     ok "plain Python threads, Python.thread(2-3): the threads" "$(st python_ids worker)" "2,3"
+  else skip "Python cases: no Python support next to $PINSIGHT_LIB"; fi
+  if have_python && have_clang; then
     # Python threads that call OpenMP (T1's program): compute() is called 5
     # times on the main thread and 3 times on a second thread. A thread is an
     # OpenMP thread from its first OpenMP callback, which comes inside its
@@ -476,8 +499,8 @@ T15)
         '[Lexgion(OpenMP).default]' '    max_num_traces = 0' "[Lexgion($CP)] : Python.thread(1)" '    max_num_traces = 100'
     session $OMP; PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB:$W/libompwork.so" PYTHONPATH="$LIBDIR" setarch -R "$PYTHON" -m pinsight "$HERE/py_omp.py" "$W/libompwork.so" >"$W/out" 2>"$W/err"; finish
     ok "Python.thread(1) on an OpenMP region: implicit tasks per thread (the main thread only)" "$(st count_per_thread openmp implicit_task_begin "parallel_codeptr = $CP")" "5"
-  else skip "Python cases: no Python support next to $PINSIGHT_LIB"; fi
-  if have_mpi; then
+  elif have_python; then skip "Python threads that call OpenMP: no $CLANG"; fi
+  if have_mpi && have_clang; then
     # MPI.rank is the rank of the process: it selects every thread of the
     # rank, also the OpenMP worker threads, which make no MPI call of their
     # own here. The parallel region of ompwork() is named by its address,
@@ -498,7 +521,8 @@ T15)
     # a test of the section's punit set (ompt_callback.c), on rank 1 too.
     ok "MPI.rank(0) on an OpenMP region: implicit tasks per thread of rank 0 (master, worker)" "$(st count_per_thread openmp implicit_task_begin 'mpirank = 0')" "3,3"
     ok "MPI.rank(0) on an OpenMP region: implicit tasks on rank 1" "$(st count openmp implicit_task_begin 'mpirank = 1')" 0
-  else skip "MPI.rank on an OpenMP region: no MPI, or $PINSIGHT_LIB built without MPI"; fi
+  elif ! have_mpi; then skip "MPI.rank on an OpenMP region: no MPI, or $PINSIGHT_LIB built without MPI"
+  else skip "MPI.rank on an OpenMP region: no $CLANG"; fi
   if have_cuda && has_getter CUDA_get_device_id; then
     # T2's program: a first parallel region before any CUDA call, CUDA on the
     # main thread, then a second region in which the worker makes its first
@@ -525,4 +549,6 @@ esac; done
 
 echo
 echo "$PASS passed, $FAIL failed, $XFAIL expected failures, $XPASS unexpected passes, $SKIP skipped"
-[ $FAIL -eq 0 ] && [ $XPASS -eq 0 ]
+[ "$FAIL" -eq 0 ] && [ "$XPASS" -eq 0 ] || exit 1
+[ $((PASS + XFAIL)) -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

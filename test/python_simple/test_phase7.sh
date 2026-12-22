@@ -19,6 +19,18 @@ PINSIGHT="$BUILD/libpinsight.so"
 PYTHONPATH_VAL="$BUILD"
 PASS=0
 FAIL=0
+
+# ── Prerequisites: missing library 1, missing tool 77 (skipped) ──
+[[ -e "$PINSIGHT" ]] || { echo "test_phase7: missing $PINSIGHT"; exit 1; }
+command -v lttng >/dev/null || { echo "test_phase7: SKIPPED (no lttng)"; exit 77; }
+command -v babeltrace2 >/dev/null || command -v babeltrace >/dev/null ||
+    { echo "test_phase7: SKIPPED (no babeltrace2 or babeltrace for lttng view)"; exit 77; }
+if ! command -v python3 >/dev/null || ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+    echo "test_phase7: SKIPPED (no python3 3.12 or newer)"; exit 77
+fi
+ls "$BUILD"/_pinsight_python*.so >/dev/null 2>&1 ||
+    { echo "test_phase7: SKIPPED (no Python extension _pinsight_python in $BUILD)"; exit 77; }
+
 SESSION="pinsight-phase7"
 TRACE_DIR=$(mktemp -d /tmp/pinsight-phase7-XXXXXX)
 trap 'lttng destroy "$SESSION" >/dev/null 2>&1 || true; rm -rf "$TRACE_DIR" || true' EXIT
@@ -180,4 +192,6 @@ echo ""
 echo "=========================================="
 echo "Phase 7 Results: $PASS passed, $FAIL failed"
 echo "=========================================="
-[[ $FAIL -eq 0 ]]
+[[ $FAIL -eq 0 ]] || exit 1
+[[ $PASS -gt 0 ]] || exit 77     # no check ran
+exit 0

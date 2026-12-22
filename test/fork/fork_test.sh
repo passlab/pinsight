@@ -33,6 +33,8 @@ PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 CLANG=${CLANG:-clang}; PYTHON=${PYTHON:-python3}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
+command -v lttng >/dev/null || { echo "fork test: SKIPPED (no lttng)"; exit 77; }
+[ -n "$BT" ] || { echo "fork test: SKIPPED (no babeltrace2 or babeltrace)"; exit 77; }
 S=forktest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 CASES=${*:-K1 K2 K3 K4 K5 K6 K7 K8}
@@ -43,6 +45,7 @@ PRELOAD=$PINSIGHT_LIB
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
 atleast() { if [ "$2" -ge "$3" ]; then echo "  [PASS] $1 ($2, at least $3)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected at least $3"; FAIL=$((FAIL+1)); fi; }
 skip() { echo "  [SKIP] $1"; SKIP=$((SKIP+1)); }
+fail() { echo "  [FAIL] $1"; FAIL=$((FAIL+1)); [ -z "${2:-}" ] || sed 's/^/      /' "$2" | head -20; }   # $2: a file to show
 session() {
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
   lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=4M >/dev/null || return 1
@@ -55,7 +58,15 @@ count() { grep -c " $1:$2: " "$W/t.txt"; }
 OMP=ompt_pinsight_lttng_ust; PY=pysysmon_pinsight_lttng_ust; EE=pinsight_enter_exit_lttng_ust
 have_python() { command -v "$PYTHON" >/dev/null && ls "$(dirname "$PINSIGHT_LIB")"/_pinsight_python*.so >/dev/null 2>&1 &&
   "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))'; }
-have_openmp() { command -v "$CLANG" >/dev/null && nm -D "$PINSIGHT_LIB" | grep -q ompt_start_tool; }
+# clang, an OpenMP runtime it can link (probed once), and OpenMP in the library
+have_openmp() {
+  if [ -z "${HAVE_OMP:-}" ]; then
+    HAVE_OMP=no
+    command -v "$CLANG" >/dev/null && nm -D "$PINSIGHT_LIB" | grep -q ompt_start_tool &&
+      printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
+      "$CLANG" -fopenmp -x c -o "$W/omp_probe" - 2>/dev/null && HAVE_OMP=yes
+  fi
+  [ "$HAVE_OMP" = yes ]; }
 # run: the program with PInsight, stdout in $W/out, stderr in $W/err; RC is
 # its exit status (124: it did not end in $LIMIT seconds)
 run() { timeout -k 2 $LIMIT env PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PRELOAD" "$@" >"$W/out" 2>"$W/err"; RC=$?; kids; }
@@ -72,7 +83,8 @@ for C in $CASES; do
 case $C in
 K1)
   echo "== K1: C, 20 children return from main, 20 call _exit() =="
-  cc -O1 -o "$W/fork_exit" "$HERE/fork_exit.c" || { skip "compile failed"; continue; }
+  command -v cc >/dev/null || { skip "no cc"; continue; }
+  cc -O1 -o "$W/fork_exit" "$HERE/fork_exit.c" || { fail "compile of fork_exit.c failed"; continue; }
   cfg '[MPI.tracing]' '    trace_mode = TRACING'; session
   run "$W/fork_exit" 20
   ok "children that left through exit(): program ended" "$RC" 0
@@ -87,7 +99,7 @@ K1)
 K2)
   echo "== K2: OpenMP regions before the fork, in the child, after it =="
   have_openmp || { skip "no clang or no OpenMP in the library"; continue; }
-  "$CLANG" -fopenmp -g -O1 -o "$W/fork_omp" "$HERE/fork_omp.c" 2>"$W/cc.err" || { skip "compile failed"; continue; }
+  "$CLANG" -fopenmp -g -O1 -o "$W/fork_omp" "$HERE/fork_omp.c" 2>"$W/cc.err" || { fail "compile of fork_omp.c failed" "$W/cc.err"; continue; }
   cfg '[OpenMP.tracing]' '    trace_mode = TRACING'; session
   run "$W/fork_omp"; finish
   ok "program ended" "$RC" 0
@@ -143,7 +155,8 @@ K7)
   echo "== K7: with liblttng-ust-fork.so preloaded as well (LTTng's rule for a program that forks) =="
   FORKLIB=$(ldconfig -p | sed -n 's/.*=> \(.*liblttng-ust-fork\.so[.0-9]*\)$/\1/p' | head -1)
   [ -n "$FORKLIB" ] || { skip "liblttng-ust-fork.so not found"; continue; }
-  cc -O1 -o "$W/fork_exit" "$HERE/fork_exit.c" || { skip "compile failed"; continue; }
+  command -v cc >/dev/null || { skip "no cc"; continue; }
+  cc -O1 -o "$W/fork_exit" "$HERE/fork_exit.c" || { fail "compile of fork_exit.c failed"; continue; }
   PRELOAD="$FORKLIB $PINSIGHT_LIB"
   cfg '[OpenMP.tracing]' '    trace_mode = TRACING'; session
   T0=$(date +%s%N); run "$W/fork_exit" 20; T1=$(date +%s%N)
@@ -152,19 +165,22 @@ K7)
   MS=$(( (T1 - T0) / 1000000 ))
   if [ $MS -lt 3000 ]; then echo "  [PASS] the 20 forks took $MS ms (less than 3000)"; PASS=$((PASS+1))
   else echo "  [FAIL] the 20 forks took $MS ms: LTTng's fork handling done twice?"; FAIL=$((FAIL+1)); fi
-  if have_openmp && "$CLANG" -fopenmp -g -O1 -o "$W/fork_omp" "$HERE/fork_omp.c" 2>"$W/cc.err"; then
+  if ! have_openmp; then skip "no clang or no OpenMP in the library"
+  elif ! "$CLANG" -fopenmp -g -O1 -o "$W/fork_omp" "$HERE/fork_omp.c" 2>"$W/cc.err"; then
+    fail "compile of fork_omp.c failed" "$W/cc.err"
+  else
     run "$W/fork_omp"
     ok "OpenMP: program ended" "$RC" 0
     ok "OpenMP: child ran its regions" "$(grep -c '^child sum 9$' "$W/out")" 1
     ok "OpenMP: children with status 0" "$(children)" 1
-  else skip "no clang or no OpenMP in the library"; fi
+  fi
   finish; PRELOAD=$PINSIGHT_LIB
   ok "records of a child" "$(child_records)" 0
   ;;
 K8)
   echo "== K8: OpenMP, the child forks again and the grandchild runs regions =="
   have_openmp || { skip "no clang or no OpenMP in the library"; continue; }
-  "$CLANG" -fopenmp -g -O1 -o "$W/fork_omp" "$HERE/fork_omp.c" 2>"$W/cc.err" || { skip "compile failed"; continue; }
+  "$CLANG" -fopenmp -g -O1 -o "$W/fork_omp" "$HERE/fork_omp.c" 2>"$W/cc.err" || { fail "compile of fork_omp.c failed" "$W/cc.err"; continue; }
   cfg '[OpenMP.tracing]' '    trace_mode = TRACING'; session
   run "$W/fork_omp" 2; finish
   ok "program ended" "$RC" 0
@@ -177,4 +193,6 @@ K8)
 esac
 done
 echo "fork test: $PASS passed, $FAIL failed, $SKIP skipped"
-[ $FAIL -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

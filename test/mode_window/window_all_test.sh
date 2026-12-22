@@ -18,12 +18,22 @@ OMP_LIB=${OMP_LIB:-$_pfx/lib/libomp.so}
 [ -e "$OMP_LIB" ] || OMP_LIB=$($CLANG -print-file-name=libomp.so 2>/dev/null)
 [ -e "$OMP_LIB" ] || OMP_LIB=/lib64/libomp.so
 BIN=$(dirname "$0")/mode_test
-CFG=$(mktemp /tmp/win_all.XXXX.txt)
 PRE="$OMP_LIB:$PINSIGHT_LIB"
 fails=0
 
+# A prerequisite of the whole test that this machine or build does not have:
+# exit 77, the code of a skipped test.  A compiler with an OpenMP runtime that
+# then fails on mode_test.c is a failure (exit 1).
+skip_all() { echo "mode_window: SKIPPED ($1)"; exit 77; }
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_OPENMP=TRUE)"; exit 1; }
+command -v "${CLANG%% *}" >/dev/null 2>&1 || skip_all "no compiler $CLANG (CLANG)"
+PROBE=$(mktemp /tmp/win_all_probe.XXXXXX)
+printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
+  $CLANG -fopenmp -x c -o "$PROBE" - 2>/dev/null; PROBE_RC=$?; rm -f "$PROBE"
+[ $PROBE_RC -eq 0 ] || skip_all "$CLANG has no OpenMP runtime (omp.h, libomp)"
+nm -D "$PINSIGHT_LIB" | grep -q ' T ompt_start_tool$' || skip_all "$PINSIGHT_LIB is built without OpenMP"
 $CLANG -fopenmp -g "$(dirname "$0")/mode_test.c" -o "$BIN" -lm || { echo "compile failed"; exit 1; }
+CFG=$(mktemp /tmp/win_all.XXXX.txt)
 
 run(){ env LD_PRELOAD="$PRE" PINSIGHT_CONFIG_FILE="$CFG" "$BIN" "$@" 2>&1; }
 # iteration after which the synchronous immediate (count) auto-trigger printed
@@ -108,4 +118,6 @@ check "warning printed" "$(echo "$o"|grep -c "window_end_trigger='all' with no w
 
 rm -f "$CFG"
 echo ""
-if [ "$fails" = 0 ]; then echo "ALL PASS"; else echo "$fails CHECK(S) FAILED"; exit 1; fi
+if [ "$fails" = 0 ]; then echo "ALL PASS"; else echo "$fails CHECK(S) FAILED"; fi
+[ "$fails" -eq 0 ] || exit 1
+exit 0      # T1 to T6 always run their checks, so a check ran

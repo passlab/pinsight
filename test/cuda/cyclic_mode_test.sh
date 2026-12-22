@@ -39,7 +39,6 @@ cupti_default() {
 CUPTI_LIB_DIR=${CUPTI_LIB_DIR:-$(cupti_default)}
 BIN=$(cd "$(dirname "$0")" && pwd)/looping_pinsight
 OUT=${OUT:-$(dirname "$0")/cyclic_traces}
-CFG=$(mktemp /tmp/cyc_cuda_cfg.XXXX.txt)
 if [ -n "${LTTNG_HOME:-}" ]; then
     export PATH=$LTTNG_HOME/bin:$PATH
     export LD_LIBRARY_PATH=$LTTNG_HOME/lib:$CUPTI_LIB_DIR:${LD_LIBRARY_PATH:-}
@@ -47,13 +46,24 @@ else
     export LD_LIBRARY_PATH=$CUPTI_LIB_DIR:${LD_LIBRARY_PATH:-}
 fi
 
+# A prerequisite of the whole test that this machine or build does not have:
+# exit 77, the code of a skipped test.
+skip_all() { echo "cuda/cyclic_mode_test: SKIPPED ($1)"; exit 77; }
 # babeltrace2 (LTTng 2.x reader) preferred; fall back to babeltrace 1.x, which
 # reads the same CTF traces.  Without this a missing reader silently yields
 # zero counts and every assertion "fails" for the wrong reason.
-BT=$(command -v babeltrace2 || command -v babeltrace) || {
-    echo "ERROR: neither babeltrace2 nor babeltrace found in PATH" >&2; exit 1; }
+BT=$(command -v babeltrace2 || command -v babeltrace) || \
+    skip_all "neither babeltrace2 nor babeltrace found in PATH"
+command -v lttng >/dev/null 2>&1 || skip_all "no lttng in PATH"
+nvidia-smi -L 2>/dev/null | grep -q '^GPU ' || skip_all "no NVIDIA GPU (nvidia-smi lists none)"
 [ -x "$BIN" ] || { echo "build first:  make looping_pinsight"; exit 1; }
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_CUDA=TRUE)"; exit 1; }
+# The library's link to CUPTI: none if it is built without CUDA, 'not found'
+# if libcupti is not where the loader looks.
+CUPTI_DEP=$(ldd "$PINSIGHT_LIB" 2>/dev/null | grep libcupti)
+[ -n "$CUPTI_DEP" ] || skip_all "$PINSIGHT_LIB is built without CUDA (no libcupti)"
+case $CUPTI_DEP in *"not found"*) skip_all "libcupti not found (set CUPTI_LIB_DIR)";; esac
+CFG=$(mktemp /tmp/cyc_cuda_cfg.XXXX.txt)
 S=cyclic-cuda
 trap 'lttng destroy "$S" >/dev/null 2>&1' EXIT
 # device_activity defaults to off — the cyclic test needs it on to see activity records.
@@ -88,3 +98,4 @@ if [ "$rc" = 0 ] && [ "$la" -gt 0 ] && [ "$la" = "$ac" ]; then
 else
     echo "FAIL: rc=$rc launches=$la activity=$ac (expected equal, non-zero, rc=0)"; exit 1
 fi
+exit 0

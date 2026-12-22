@@ -32,6 +32,9 @@ PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 PYTHON=${PYTHON:-python3}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
+command -v lttng >/dev/null || { echo "manifest_library test: SKIPPED (no lttng)"; exit 77; }
+[ -n "$BT" ] || { echo "manifest_library test: SKIPPED (no babeltrace2 or babeltrace)"; exit 77; }
+command -v python3 >/dev/null || { echo "manifest_library test: SKIPPED (no python3, which reads the trace)"; exit 77; }
 S=mlibtest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 CASES=${*:-L1 L2 L3 L4 L5}
@@ -42,6 +45,7 @@ ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else 
 atleast() { if [ "$2" -ge "$3" ]; then echo "  [PASS] $1 ($2, at least $3)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected at least $3"; FAIL=$((FAIL+1)); fi; }
 like() { if [[ "$2" =~ $3 ]]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected to match $3"; FAIL=$((FAIL+1)); fi; }
 skip() { echo "  [SKIP] $1"; SKIP=$((SKIP+1)); }
+fail() { echo "  [FAIL] $1"; FAIL=$((FAIL+1)); }
 session() {
   rm -rf "$W/tr"; lttng destroy $S >/dev/null 2>&1
   lttng create $S --output="$W/tr" >/dev/null && lttng enable-channel -u ch -s $S --subbuf-size=4M >/dev/null || return 1
@@ -61,7 +65,7 @@ handles_usr1() { local i m; for i in $(seq 200); do
 have_python() { command -v "$PYTHON" >/dev/null && ls "$(dirname "$PINSIGHT_LIB")"/_pinsight_python*.so >/dev/null 2>&1 &&
   "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))'; }
 build() {
-  [ -e "$W/ml_prog" ] && return 0
+  [ -e "$W/ml_prog" ] && [ -e "$W/libml_late.so" ] && return 0
   cc -O1 -g -o "$W/ml_prog" "$HERE/ml_prog.c" -ldl && cc -O1 -g -shared -fPIC -o "$W/libml_late.so" "$HERE/ml_late.c"
 }
 ON='[Manifest]'; MPI='[MPI.tracing]'   # a domain that is not OFF: the periodic burst runs
@@ -70,7 +74,8 @@ for C in $CASES; do
 case $C in
 L1)
   echo "== L1: the list of a C program =="
-  build || { skip "compile failed"; continue; }
+  command -v cc >/dev/null || { skip "no cc"; continue; }
+  build || { fail "compile of ml_prog.c or ml_late.c failed"; continue; }
   cfg "$ON" '    interval = 1' "$MPI" '    trace_mode = TRACING'; session
   run "$W/ml_prog" 2.5; finish
   ok "program ended" "$RC" 0
@@ -87,7 +92,8 @@ L1)
   ;;
 L2)
   echo "== L2: a library loaded and unloaded while the program runs =="
-  build || { skip "compile failed"; continue; }
+  command -v cc >/dev/null || { skip "no cc"; continue; }
+  build || { fail "compile of ml_prog.c or ml_late.c failed"; continue; }
   cfg "$ON" '    interval = 1' "$MPI" '    trace_mode = TRACING'; session
   run "$W/ml_prog" 2.5 "$W/libml_late.so"; finish
   ok "program ended" "$RC" 0
@@ -98,7 +104,8 @@ L2)
   ;;
 L3)
   echo "== L3: libraries = off =="
-  build || { skip "compile failed"; continue; }
+  command -v cc >/dev/null || { skip "no cc"; continue; }
+  build || { fail "compile of ml_prog.c or ml_late.c failed"; continue; }
   cfg "$ON" '    interval = 1' '    libraries = off' "$MPI" '    trace_mode = TRACING'; session
   run "$W/ml_prog" 2.5; finish
   ok "program ended" "$RC" 0
@@ -112,7 +119,8 @@ L3)
   ;;
 L4)
   echo "== L4: a reload turns the list on =="
-  build || { skip "compile failed"; continue; }
+  command -v cc >/dev/null || { skip "no cc"; continue; }
+  build || { fail "compile of ml_prog.c or ml_late.c failed"; continue; }
   cfg "$ON" '    interval = 1' '    libraries = off' "$MPI" '    trace_mode = TRACING'; session
   PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/ml_prog" 4.5 >"$W/out" 2>"$W/err" & P=$!
   handles_usr1 $P; sleep 2.2
@@ -137,8 +145,10 @@ L5)
   like "the module imported later: listed after its import only" "$(st has _decimal)" '^0+1+$'
   ok "objects of a burst that overlap" "$(st overlap)" 0
   ;;
-*) echo "unknown case $C";;
+*) echo "unknown case $C"; FAIL=$((FAIL+1));;
 esac
 done
 echo "== $PASS passed, $FAIL failed, $SKIP skipped =="
-[ "$FAIL" -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

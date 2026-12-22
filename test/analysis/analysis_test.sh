@@ -38,6 +38,16 @@ CLANG=${CLANG:-clang}; PYTHON=${PYTHON:-python3}
 MPICC=${MPICC:-mpicc}; MPIRUN=${MPIRUN:-mpirun}
 export OMPI_CC=$CLANG MPICH_CC=$CLANG
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
+# every case: a session, a reader (Python, which runs babeltrace2), and a
+# program built with $CLANG (directly or under $MPICC)
+command -v lttng >/dev/null || { echo "analysis test: SKIPPED (no lttng)"; exit 77; }
+command -v babeltrace2 >/dev/null || { echo "analysis test: SKIPPED (no babeltrace2, which the readers run)"; exit 77; }
+command -v "$PYTHON" >/dev/null || { echo "analysis test: SKIPPED (no $PYTHON)"; exit 77; }
+command -v "${CLANG%% *}" >/dev/null || { echo "analysis test: SKIPPED (no $CLANG)"; exit 77; }
+PROBE=$(mktemp /tmp/antest_probe.XXXXXX)
+printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
+  $CLANG -fopenmp -x c -o "$PROBE" - 2>/dev/null; PROBE_RC=$?; rm -f "$PROBE"
+[ $PROBE_RC -eq 0 ] || { echo "analysis test: SKIPPED ($CLANG has no OpenMP runtime)"; exit 77; }
 LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 TI=$ROOT/test/thread_identity; AN=$ROOT/analysis
 S=antest
@@ -125,7 +135,7 @@ A1)
   echo "== A1: the XML analyses read only fields their records have =="
   cfg '[OpenMP.tracing]' '    trace_mode = TRACING'
   build_ompwork || { ok "compile" failed ok; continue; }
-  $CLANG -g -O1 -o "$W/loadomp" -x c - -ldl 2>/dev/null <<'C' || true
+  $CLANG -g -O1 -o "$W/loadomp" -x c - -ldl 2>/dev/null <<'C' || { ok "compile" failed ok; continue; }
 #include <dlfcn.h>
 int main(int c, char **v) { void *h = dlopen(v[1], RTLD_NOW); long (*f)(int) = dlsym(h, "ompwork"); return f(10) < 0; }
 C
@@ -384,4 +394,6 @@ esac; done
 
 echo
 echo "$PASS passed, $FAIL failed, $SKIP skipped"
-[ "$FAIL" = 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

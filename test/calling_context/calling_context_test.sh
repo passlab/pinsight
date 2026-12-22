@@ -47,7 +47,14 @@ HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
-nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context_test$' || { echo "the library is built without calling context"; exit 1; }
+# a prerequisite of the whole test that this machine or build does not have:
+# exit 77, the code of a skipped test
+skip_all() { echo "calling_context: SKIPPED ($1)"; exit 77; }
+command -v lttng >/dev/null || skip_all "no lttng"
+[ -n "$BT" ] || skip_all "no babeltrace2 or babeltrace"
+command -v python3 >/dev/null || skip_all "no python3"
+command -v cc >/dev/null || skip_all "no C compiler cc"
+nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context_test$' || skip_all "the library is built without calling context"
 S=cctxtest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 CASES=${*:-C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11}
@@ -197,12 +204,13 @@ C10)
   unwound "$W/cc_paths_O0" basic "gcc -O0 (every frame with rbp), basic"
   unwound "$W/cc_paths_O0" frames "gcc -O0, frames"
   CL=${CLANG:-clang}
-  if command -v "$CL" >/dev/null &&
-     "$CL" -O2 -g -fno-optimize-sibling-calls -o "$W/cc_paths_clang" "$HERE/cc_paths.c" "$PINSIGHT_LIB" -Wl,-rpath,"$(dirname "$PINSIGHT_LIB")" -lpthread 2>/dev/null; then
+  if ! command -v "$CL" >/dev/null; then
+    skip "no compiler $CL (CLANG)"
+  elif "$CL" -O2 -g -fno-optimize-sibling-calls -o "$W/cc_paths_clang" "$HERE/cc_paths.c" "$PINSIGHT_LIB" -Wl,-rpath,"$(dirname "$PINSIGHT_LIB")" -lpthread 2>"$W/cc.err"; then
     unwound "$W/cc_paths_clang" basic "$CL -O2, basic"
     unwound "$W/cc_paths_clang" frames "$CL -O2, frames"
   else
-    skip "no compiler $CL (CLANG)"
+    ok "$CL -O2: compile cc_paths.c" failed ok; sed 's/^/    /' "$W/cc.err" | head -20
   fi
   session; PINSIGHT_CALLING_CONTEXT_STATS=1 run "$W/cc_paths" signal; finish
   ok "a signal handler on a stack of its own: walks by libgcc, one per record in it" "$(bygcc)" 80
@@ -231,8 +239,10 @@ C11)
   all_right
   atleast "unloads seen by PInsight's dlclose (the program's two)" "$(unl)" 2
   ;;
-*) echo "unknown case $C";;
+*) echo "  [FAIL] unknown case $C"; FAIL=$((FAIL+1));;
 esac
 done
 echo "== $PASS passed, $FAIL failed, $SKIP skipped =="
-[ "$FAIL" -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77   # every case was skipped, or none ran
+exit 0

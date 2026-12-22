@@ -58,9 +58,11 @@ PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 PYTHON=${PYTHON:-python3}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
+command -v lttng >/dev/null || { echo "switch-off test: SKIPPED (no lttng)"; exit 77; }
+[ -n "$BT" ] || { echo "switch-off test: SKIPPED (no babeltrace2 or babeltrace)"; exit 77; }
 command -v "$PYTHON" >/dev/null && ls "$(dirname "$PINSIGHT_LIB")"/_pinsight_python*.so >/dev/null 2>&1 &&
   "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))' ||
-  { echo "switch-off test: SKIPPED (no Python 3.12+ or no extension)"; exit 0; }
+  { echo "switch-off test: SKIPPED (no Python 3.12+ or no extension next to $PINSIGHT_LIB)"; exit 77; }
 S=switchofftest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 CASES=${*:-D1 D2 D3 D4 D5 D6 D7 D8 D9 M1 M2 M3 M4 M5 M6}
@@ -243,4 +245,6 @@ M6)
 esac
 done
 echo "switch-off test: $PASS passed, $FAIL failed"
-[ $FAIL -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # no case ran
+exit 0

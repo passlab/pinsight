@@ -47,12 +47,21 @@ HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 CLANG=${CLANG:-clang}
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_OPENMP=TRUE)"; exit 1; }
-nm -D "$PINSIGHT_LIB" | grep -q ' T ompt_start_tool$' || { echo "the library is built without OpenMP"; exit 1; }
-nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context$' || { echo "the library is built without calling context"; exit 1; }
+# a prerequisite of the whole test that this machine or build does not have:
+# exit 77, the code of a skipped test
+skip_all() { echo "openmp_calling_context: SKIPPED ($1)"; exit 77; }
+command -v lttng >/dev/null || skip_all "no lttng"
+command -v babeltrace2 >/dev/null || skip_all "no babeltrace2 (occ_paths.py reads the trace with it)"
+command -v python3 >/dev/null || skip_all "no python3"
+command -v "${CLANG%% *}" >/dev/null || skip_all "no compiler $CLANG (CLANG)"
+nm -D "$PINSIGHT_LIB" | grep -q ' T ompt_start_tool$' || skip_all "the library is built without OpenMP"
+nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context$' || skip_all "the library is built without calling context"
 S=occtest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 CASES=${*:-O1 O2 O3 O4 O5 O6 O7 O8 O9}
 PASS=0; FAIL=0
+printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
+  $CLANG -fopenmp -x c -o "$W/omp_probe" - 2>/dev/null || skip_all "$CLANG has no OpenMP runtime (omp.h, libomp)"
 $CLANG -fopenmp -g -O1 -fno-optimize-sibling-calls -o "$W/occ_prog" "$HERE/occ_prog.c" || { echo "compile failed"; exit 1; }
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -223,8 +232,10 @@ O9)
   ok "records whose node has no path" "$(st bad)" 0
   ok "nodes with two cct_node records that differ" "$(st node_conflicts)" 0
   ;;
-*) echo "unknown case $C";;
+*) echo "  [FAIL] unknown case $C"; FAIL=$((FAIL+1));;
 esac
 done
 echo "== $PASS passed, $FAIL failed =="
-[ "$FAIL" = 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77   # no check ran
+exit 0

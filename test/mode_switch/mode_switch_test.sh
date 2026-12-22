@@ -53,6 +53,11 @@ PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 MPICC=${MPICC:-mpicc}; MPIRUN=${MPIRUN:-mpirun}; NVCC=${NVCC:-nvcc}; PYTHON=${PYTHON:-python3}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
+# a prerequisite of the whole test that this machine does not have: exit 77,
+# the code of a skipped test (MPI, CUDA and Python are checked per case)
+skip_all() { echo "mode_switch: SKIPPED ($1)"; exit 77; }
+command -v lttng >/dev/null || skip_all "no lttng"
+[ -n "$BT" ] || skip_all "no babeltrace2 or babeltrace"
 S=modesw
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 CASES=${*:-S1 S2 S3 S4 S5 C1 C2 C3 C4 C5 C6 C7 P1 P2 P3 P4 P5 P6}
@@ -335,4 +340,6 @@ P6)
   esac
 done
 echo "mode switch: $PASS passed, $FAIL failed, $SKIP skipped"
-[ "$FAIL" -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77   # every case was skipped, or none ran
+exit 0

@@ -6,7 +6,8 @@
 #
 # Runs babeltrace2 against the trace and checks that all expected CUDA
 # event types are present.  Returns exit code 0 if all checks pass,
-# non-zero otherwise.
+# 1 if one fails or no <trace_dir> is given, 77 (skipped) if there is no
+# babeltrace2 or babeltrace.
 #
 # Typical workflow:
 #   bash trace.sh /tmp/cuda_traces my_session /path/to/libpinsight.so \
@@ -21,10 +22,11 @@ if [[ -z "$TRACE_DIR" ]]; then
     exit 1
 fi
 
-# babeltrace2 preferred; babeltrace 1.x reads the same CTF traces.
+# babeltrace2 preferred; babeltrace 1.x reads the same CTF traces.  Neither:
+# exit 77, the code of a skipped test.
 BT=$(command -v babeltrace2 || command -v babeltrace) || {
-    echo "ERROR: neither babeltrace2 nor babeltrace found in PATH" >&2
-    exit 1
+    echo "cuda/verify_trace: SKIPPED (neither babeltrace2 nor babeltrace found in PATH)"
+    exit 77
 }
 
 PASS=0
@@ -111,8 +113,9 @@ echo ""
 
 if [[ $FAIL -eq 0 ]]; then
     echo "  ALL CHECKS PASSED ✓"
-    exit 0
 else
     echo "  $FAIL CHECK(S) FAILED ✗"
-    exit 1
 fi
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # no check ran
+exit 0

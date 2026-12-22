@@ -5,7 +5,9 @@
 #   bash verify_trace.sh <trace_dir>
 #
 # Runs babeltrace2 against the trace and checks that all expected HIP
-# event types are present.  Returns exit code 0 if all checks pass.
+# event types are present.  Returns exit code 0 if all checks pass,
+# 1 if one fails or no <trace_dir> is given, 77 (skipped) if there is no
+# babeltrace2.
 #
 # Typical workflow:
 #   make test                        # collect traces into vecadd_hip_traces/
@@ -19,9 +21,10 @@ if [[ -z "$TRACE_DIR" ]]; then
     exit 1
 fi
 
+# No babeltrace2: exit 77, the code of a skipped test.
 if ! command -v babeltrace2 &>/dev/null; then
-    echo "ERROR: babeltrace2 not found in PATH" >&2
-    exit 1
+    echo "rocm/verify_trace: SKIPPED (babeltrace2 not found in PATH)"
+    exit 77
 fi
 
 PASS=0
@@ -113,8 +116,9 @@ echo ""
 
 if [[ $FAIL -eq 0 ]]; then
     echo "  ALL CHECKS PASSED"
-    exit 0
 else
     echo "  $FAIL CHECK(S) FAILED"
-    exit 1
 fi
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # no check ran
+exit 0

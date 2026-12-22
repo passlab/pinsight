@@ -24,7 +24,6 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build_hip/libpinsight.so}
 BIN=$(cd "$(dirname "$0")" && pwd)/looping_pinsight
 OUT=${OUT:-$(dirname "$0")/window_traces}
-CFG=$(mktemp /tmp/win_cfg.XXXX.txt)
 export PATH=$LTTNG_HOME/bin:$PATH
 export LD_LIBRARY_PATH=$LTTNG_HOME/lib:$ROCM_PATH/lib:${LD_LIBRARY_PATH:-}
 
@@ -32,8 +31,20 @@ ITERS=${ITERS:-100}        # 100 x 100ms ~ 10s run
 MS=${MS:-100}
 WINDOW=${WINDOW:-3}        # end the TRACING window after 3 wall seconds
 
+# A prerequisite of the whole test that this machine or build does not have:
+# exit 77, the code of a skipped test.
+skip_all() { echo "rocm/window_timeout_test: SKIPPED ($1)"; exit 77; }
+command -v babeltrace2 >/dev/null 2>&1 || skip_all "no babeltrace2 in PATH"
+command -v lttng >/dev/null 2>&1 || skip_all "no lttng in PATH (LTTNG_HOME=$LTTNG_HOME)"
+[ -e /dev/kfd ] || skip_all "no AMD GPU (no /dev/kfd)"
 [ -x "$BIN" ] || { echo "build first:  make looping_pinsight"; exit 1; }
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_HIP=TRUE)"; exit 1; }
+# The library's link to ROCTracer: none if it is built without HIP, 'not found'
+# if libroctracer64 is not where the loader looks.
+RT_DEP=$(ldd "$PINSIGHT_LIB" 2>/dev/null | grep libroctracer)
+[ -n "$RT_DEP" ] || skip_all "$PINSIGHT_LIB is built without HIP (no libroctracer)"
+case $RT_DEP in *"not found"*) skip_all "libroctracer not found (set ROCM_PATH)";; esac
+CFG=$(mktemp /tmp/win_cfg.XXXX.txt)
 S=window
 trap 'lttng destroy "$S" >/dev/null 2>&1' EXIT
 
@@ -73,3 +84,4 @@ else
     echo "FAIL: rc=$rc fired=$fired launches=$la activity=$ac iters=$ITERS"
     echo "      (expected rc=0, fired>=1, 0<launches<iters, launches==activity)"; exit 1
 fi
+exit 0

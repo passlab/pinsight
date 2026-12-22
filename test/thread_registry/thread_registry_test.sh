@@ -25,6 +25,7 @@ CC=${CC:-gcc}
 BUILD=${PINSIGHT_BUILD:-$ROOT/build}
 REPEAT=${REPEAT:-50}
 [ -e "$BUILD/src/pinsight_config.h" ] || { echo "missing $BUILD/src/pinsight_config.h (set PINSIGHT_BUILD to a configured build directory)"; exit 1; }
+command -v "${CC%% *}" >/dev/null || { echo "thread_registry test: SKIPPED (no compiler $CC)"; exit 77; }
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 SRC="$HERE/registry_test.c $ROOT/src/pinsight_thread.c"
 INC="-I$ROOT/src -I$BUILD/src"
@@ -65,4 +66,6 @@ export TSAN_OPTIONS="halt_on_error=1 die_after_fork=0"
 check "thread sanitizer" 5 "setarch -R" -O1 -fsanitize=thread
 
 echo "== $PASS passed, $FAIL failed, $SKIP skipped =="
-[ "$FAIL" -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

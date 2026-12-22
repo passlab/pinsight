@@ -52,8 +52,18 @@ PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 CLANG=${CLANG:-clang}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_OPENMP=TRUE)"; exit 1; }
+# a prerequisite of the whole test that this machine or build does not have:
+# exit 77, the code of a skipped test
+skip_all() { echo "openmp_mode_switch: SKIPPED ($1)"; exit 77; }
+command -v lttng >/dev/null || skip_all "no lttng"
+[ -n "$BT" ] || skip_all "no babeltrace2 or babeltrace"
+command -v python3 >/dev/null || skip_all "no python3"
+command -v "${CLANG%% *}" >/dev/null || skip_all "no compiler $CLANG (CLANG)"
+nm -D "$PINSIGHT_LIB" | grep -q ' T ompt_start_tool$' || skip_all "$PINSIGHT_LIB is built without OpenMP"
 S=ompsw
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
+printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
+  $CLANG -fopenmp -x c -o "$W/omp_probe" - 2>/dev/null || skip_all "$CLANG has no OpenMP runtime (omp.h, libomp)"
 $CLANG -fopenmp -pthread -g -O1 -o "$W/mode_switch" "$HERE/mode_switch.c" || { echo "compile failed"; exit 1; }
 PASS=0; FAIL=0
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -231,4 +241,6 @@ ok "kinds of record whose begin and end counts differ" "$(unbalanced)" 0
 ok "regions were recorded" "$([ "$(n parallel_begin)" -gt 100 ] && echo yes || echo no)" yes
 
 echo; [ $FAIL -eq 0 ] && echo "ALL PASS ($PASS)" || echo "$FAIL FAILED, $PASS passed"
-exit $FAIL
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77   # no check ran
+exit 0

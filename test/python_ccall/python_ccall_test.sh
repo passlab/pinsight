@@ -45,9 +45,11 @@ run() {
 names() { grep " pysysmon_pinsight_lttng_ust:$1: " "$W/t.txt" | grep "caller_qualname = \"$2\"" |
   sed -E 's/.*callee_name = "([^"]*)".*/\1/' | tr '\n' ' ' | sed 's/ $//'; }
 
+command -v lttng >/dev/null || { echo "python_ccall test: SKIPPED (no lttng)"; exit 77; }
+[ -n "$BT" ] || { echo "python_ccall test: SKIPPED (no babeltrace2 or babeltrace)"; exit 77; }
 command -v "$PYTHON" >/dev/null && ls "$(dirname "$PINSIGHT_LIB")"/_pinsight_python*.so >/dev/null 2>&1 &&
   "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))' ||
-  { echo "no Python 3.12+ or no extension next to $PINSIGHT_LIB"; exit 1; }
+  { echo "python_ccall test: SKIPPED (no Python 3.12+ or no extension next to $PINSIGHT_LIB)"; exit 77; }
 for C in $CASES; do
 case $C in
 C1)
@@ -70,8 +72,10 @@ C2)
   ok "callee names of the c_call_begin records" "$(names c_call_begin work_numpy)" "$EXPECT"
   ok "callee names of the c_call_end records" "$(names c_call_end work_numpy)" "$EXPECT"
   ;;
-*) echo "unknown case $C";;
+*) echo "  [FAIL] unknown case $C"; FAIL=$((FAIL+1));;
 esac
 done
 echo "== $PASS passed, $FAIL failed, $SKIP skipped =="
-[ $FAIL -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

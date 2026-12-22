@@ -26,6 +26,8 @@ MPICC=${MPICC:-mpicc}; MPIRUN=${MPIRUN:-mpirun}
 export OMPI_CC=$CLANG MPICH_CC=$CLANG
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
+command -v lttng >/dev/null || { echo "config_default test: SKIPPED (no lttng)"; exit 77; }
+[ -n "$BT" ] || { echo "config_default test: SKIPPED (no babeltrace2 or babeltrace)"; exit 77; }
 LIBDIR=$(cd "$(dirname "$PINSIGHT_LIB")" && pwd)
 TI=$ROOT/test/thread_identity   # programs shared with the thread identity test
 S=cfgdef
@@ -106,6 +108,9 @@ D3)
 D4)
   echo "== D4: [Tracing.default] OFF, [MPI.tracing] TRACING =="
   if ! have_mpi; then skip "no MPI, or $PINSIGHT_LIB built without MPI"; continue; fi
+  if ! command -v "${CLANG%% *}" >/dev/null; then skip "no $CLANG (the compiler under $MPICC)"; continue; fi
+  if ! { printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' | $CLANG -fopenmp -x c -o "$W/omp_probe" - 2>/dev/null; }; then
+    skip "$CLANG has no OpenMP runtime"; continue; fi
   $MPICC -fopenmp -g -O1 -o "$W/mpi_omp" "$TI/mpi_omp.c" -lpthread 2>"$W/err" || { ok "compile" failed ok; continue; }
   cfg '[Tracing.default]' '    trace_mode = OFF' '[MPI.tracing]' '    trace_mode = TRACING'
   session $MPI $OMP $THR $EE
@@ -144,4 +149,6 @@ esac; done
 
 echo
 echo "$PASS passed, $FAIL failed, $SKIP skipped"
-[ "$FAIL" = 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

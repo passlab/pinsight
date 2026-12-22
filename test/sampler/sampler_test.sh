@@ -121,7 +121,9 @@ count() { grep -c -E " pysysmon_pinsight_lttng_ust:($1): " "$2"; }
 SAMPLING='[Python.sampling]'; EVERY10='    interval_us = 10000'
 ALLOFF='[Tracing.default]'; OFF='    trace_mode = OFF'
 
-have_python || { echo "no Python 3.12+ or no extension next to $PINSIGHT_LIB"; exit 1; }
+command -v lttng >/dev/null || { echo "sampler test: SKIPPED (no lttng)"; exit 77; }
+[ -n "$BT" ] || { echo "sampler test: SKIPPED (no babeltrace2 or babeltrace)"; exit 77; }
+have_python || { echo "sampler test: SKIPPED (no Python 3.12+ or no extension next to $PINSIGHT_LIB)"; exit 77; }
 for C in $CASES; do
 case $C in
 N1|N2)
@@ -323,8 +325,10 @@ T12)
   ok "samples" "$(stat "$W/t.txt" samples)" 0
   ok "messages that the process is left out" "$(grep -c 'excluded by process_fraction' "$W/err")" 1
   ;;
-*) echo "unknown case $C";;
+*) echo "  [FAIL] unknown case $C"; FAIL=$((FAIL+1));;
 esac
 done
 echo "== $PASS passed, $FAIL failed, $SKIP skipped =="
-[ $FAIL -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

@@ -82,15 +82,19 @@ int main(int argc, char *argv[])
     int *all_elems = (int *)malloc(size * sizeof(int));
     MPI_Allgather(&my_elem, 1, MPI_INT, all_elems, 1, MPI_INT, MPI_COMM_WORLD);
 
-    /* correctness check on rank 0 */
+    /* correctness check on rank 0; a FAIL makes rank 0 return 1 */
+    int failed = 0;
     if (rank == 0) {
         int expected = size * (size - 1) / 2;
+        int sum_ok = all_sum == expected;
+        int gather_ok = all_elems[0] == 0 && all_elems[size-1] == (size-1)*10;
         printf("[rank 0] Bcast param=%d (expect 42)\n", param);
         printf("[rank 0] Allreduce sum=%d (expect %d) %s\n",
-               all_sum, expected, all_sum == expected ? "PASS" : "FAIL");
+               all_sum, expected, sum_ok ? "PASS" : "FAIL");
         printf("[rank 0] Allgather[0]=%d [%d]=%d (expect 0 and %d) %s\n",
                all_elems[0], size-1, all_elems[size-1], (size-1)*10,
-               (all_elems[0]==0 && all_elems[size-1]==(size-1)*10) ? "PASS" : "FAIL");
+               gather_ok ? "PASS" : "FAIL");
+        failed = !sum_ok || !gather_ok;
         free(scatter_buf);
         free(gather_buf);
     }
@@ -98,5 +102,5 @@ int main(int argc, char *argv[])
 
     MPI_Barrier(MPI_COMM_WORLD);
     MPI_Finalize();
-    return 0;
+    return failed;
 }

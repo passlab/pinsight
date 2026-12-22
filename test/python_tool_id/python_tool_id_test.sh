@@ -53,9 +53,11 @@ print(tools.index(sys.argv[1]) if sys.argv[1] in tools else "none")' "$2" "$(sed
 work_records() { grep ' pysysmon_pinsight_lttng_ust:function_begin: ' "$W/t.txt" | grep -c 'qualname = "work"'; }
 TRACING='[Python.tracing]'; MODE='    trace_mode = TRACING'
 
+command -v lttng >/dev/null || { echo "python_tool_id test: SKIPPED (no lttng)"; exit 77; }
+[ -n "$BT" ] || { echo "python_tool_id test: SKIPPED (no babeltrace2 or babeltrace)"; exit 77; }
 command -v "$PYTHON" >/dev/null && ls "$(dirname "$PINSIGHT_LIB")"/_pinsight_python*.so >/dev/null 2>&1 &&
   "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 12))' ||
-  { echo "no Python 3.12+ or no extension next to $PINSIGHT_LIB"; exit 1; }
+  { echo "python_tool_id test: SKIPPED (no Python 3.12+ or no extension next to $PINSIGHT_LIB)"; exit 77; }
 for C in $CASES; do
 case $C in
 I1)
@@ -102,8 +104,10 @@ I5)
   ok "messages that no tool id is free" "$(grep -c 'no free sys.monitoring tool id' "$W/err")" 1
   atleast "samples" "$(grep -c ' pysysmon_pinsight_lttng_ust:stack_sample: ' "$W/t.txt")" 50
   ;;
-*) echo "unknown case $C";;
+*) echo "  [FAIL] unknown case $C"; FAIL=$((FAIL+1));;
 esac
 done
 echo "== $PASS passed, $FAIL failed =="
-[ $FAIL -eq 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # no case ran
+exit 0

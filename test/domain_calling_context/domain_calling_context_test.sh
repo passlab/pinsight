@@ -31,8 +31,16 @@ HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 CLANG=${CLANG:-clang}; MPICC=${MPICC:-mpicc}; NVCC=${NVCC:-nvcc}
 export OMPI_CC=$CLANG MPICH_CC=$CLANG
+# A prerequisite of the whole test that this machine or build does not have:
+# exit 77, the code of a skipped test.  MPI and CUDA are prerequisites of
+# their own cases (a SKIP each); if every case is skipped, the test ends
+# with 77 too.
+skip_all() { echo "domain_calling_context: SKIPPED ($1)"; exit 77; }
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB"; exit 1; }
-nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context$' || { echo "the library is built without calling context"; exit 1; }
+command -v lttng >/dev/null 2>&1 || skip_all "no lttng"
+command -v babeltrace2 >/dev/null 2>&1 || skip_all "no babeltrace2 (dcc_paths.py reads the trace with it)"
+command -v python3 >/dev/null 2>&1 || skip_all "no python3"
+nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context$' || skip_all "the library is built without calling context"
 S=dcctest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 CASES=${*:-M1 M2 M3 M4 U1 U2 U3}
@@ -41,6 +49,10 @@ PASS=0; FAIL=0; SKIP=0
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
 atleast() { if [ "$2" -ge "$3" ]; then echo "  [PASS] $1 ($2, at least $3)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected at least $3"; FAIL=$((FAIL+1)); fi; }
 skip() { echo "  [SKIP] $1"; SKIP=$((SKIP+1)); }
+# unavailable <what mpi_prog or cuda_prog returned> <reason>: 1 is a SKIP (a
+# prerequisite is missing), 2 a FAIL (the test's program does not compile
+# with the compiler there)
+unavailable() { if [ "$1" = 2 ]; then echo "  [FAIL] $2"; FAIL=$((FAIL+1)); else skip "$2"; fi; }
 cfg() { printf '%s\n' "$@" > "$W/cfg"; }
 # run <program> <arguments>: one traced run; the records with their paths go
 # to $W/p.txt, what the program and the library print to $W/out and $W/err
@@ -61,21 +73,26 @@ st() { python3 "$HERE/dcc_check.py" "$W/p.txt" "$@"; }
 nowalk() { sed -n 's/.* \([0-9]*\) record(s) without a walk.*/\1/p' "$W/err" | tail -1; }
 
 HAVE_MPI=""; HAVE_CUDA=""
-mpi_prog() {   # builds dcc_mpi once; 1 if it cannot be built
+mpi_prog() {   # builds dcc_mpi once; 1 if a prerequisite is missing, 2 if dcc_mpi.c does not compile
   [ -n "$HAVE_MPI" ] && return "$HAVE_MPI"
   HAVE_MPI=1
-  nm -D "$PINSIGHT_LIB" | grep -q ' T MPI_Sendrecv$' || { WHY="the library is built without MPI"; return 1; }
-  command -v "$MPICC" >/dev/null || { WHY="no $MPICC"; return 1; }
-  "$MPICC" -fopenmp -g -O1 -fno-optimize-sibling-calls -o "$W/dcc_mpi" "$HERE/dcc_mpi.c" 2>"$W/cc.err" || { WHY="dcc_mpi.c does not compile"; return 1; }
+  nm -D "$PINSIGHT_LIB" | grep -q ' T MPI_Sendrecv$' || { WHY_MPI="the library is built without MPI"; return 1; }
+  command -v "$MPICC" >/dev/null || { WHY_MPI="no $MPICC"; return 1; }
+  command -v "${CLANG%% *}" >/dev/null || { WHY_MPI="no $CLANG (CLANG), the compiler $MPICC is made to use"; return 1; }
+  printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
+    $CLANG -fopenmp -x c -o "$W/omp_probe" - 2>/dev/null || { WHY_MPI="$CLANG has no OpenMP runtime (omp.h, libomp)"; return 1; }
+  "$MPICC" -fopenmp -g -O1 -fno-optimize-sibling-calls -o "$W/dcc_mpi" "$HERE/dcc_mpi.c" 2>"$W/cc.err" || {
+    WHY_MPI="dcc_mpi.c does not compile"; sed 's/^/      /' "$W/cc.err" | head -20; HAVE_MPI=2; return 2; }
   HAVE_MPI=0
 }
-cuda_prog() {
+cuda_prog() {  # builds dcc_cuda once; 1 if a prerequisite is missing, 2 if dcc_cuda.cu does not compile
   [ -n "$HAVE_CUDA" ] && return "$HAVE_CUDA"
   HAVE_CUDA=1
-  ldd "$PINSIGHT_LIB" | grep -q libcupti || { WHY="the library is built without CUDA"; return 1; }
-  command -v "$NVCC" >/dev/null || { WHY="no $NVCC"; return 1; }
-  "$NVCC" -g -O1 -o "$W/dcc_cuda" "$HERE/dcc_cuda.cu" 2>"$W/cc.err" || { WHY="dcc_cuda.cu does not compile"; return 1; }
-  "$W/dcc_cuda" 1 >/dev/null 2>&1 || { WHY="dcc_cuda does not run (no GPU?)"; return 1; }
+  ldd "$PINSIGHT_LIB" | grep -q libcupti || { WHY_CUDA="the library is built without CUDA"; return 1; }
+  command -v "$NVCC" >/dev/null || { WHY_CUDA="no $NVCC"; return 1; }
+  "$NVCC" -g -O1 -o "$W/dcc_cuda" "$HERE/dcc_cuda.cu" 2>"$W/cc.err" || {
+    WHY_CUDA="dcc_cuda.cu does not compile"; sed 's/^/      /' "$W/cc.err" | head -20; HAVE_CUDA=2; return 2; }
+  "$W/dcc_cuda" 1 >/dev/null 2>&1 || { WHY_CUDA="dcc_cuda does not run (no GPU?)"; return 1; }
   HAVE_CUDA=0
 }
 MPI_ON='[MPI.tracing]
@@ -89,7 +106,7 @@ for C in $CASES; do
 case $C in
 M1)
   echo "== M1: MPI, calling_context = on for the program =="
-  mpi_prog || { skip "$WHY"; continue; }
+  mpi_prog || { unavailable $? "$WHY_MPI"; continue; }
   cfg "[Tracing.default]" "    calling_context = on" "$MPI_ON"
   run "$W/dcc_mpi" 5
   ok "program ended" "$RC" 0
@@ -113,7 +130,7 @@ M1)
   ;;
 M2)
   echo "== M2: MPI, no key =="
-  mpi_prog || { skip "$WHY"; continue; }
+  mpi_prog || { unavailable $? "$WHY_MPI"; continue; }
   cfg "$MPI_ON"; run "$W/dcc_mpi" 5
   ok "program ended" "$RC" 0
   atleast "MPI records" "$(st records pmpi)" 150
@@ -122,7 +139,7 @@ M2)
   ;;
 M3)
   echo "== M3: MPI, on for MPI_Allreduce by its name =="
-  mpi_prog || { skip "$WHY"; continue; }
+  mpi_prog || { unavailable $? "$WHY_MPI"; continue; }
   cfg "$MPI_ON" "[Lexgion(MPI:MPI_Allreduce)]" "    calling_context = on"
   run "$W/dcc_mpi" 5
   ok "MPI_Allreduce records with a node" "$(st with_event MPI_Allreduce_begin)" 15
@@ -132,7 +149,7 @@ M3)
   ;;
 M4)
   echo "== M4: on for the program, off for MPI =="
-  mpi_prog || { skip "$WHY"; continue; }
+  mpi_prog || { unavailable $? "$WHY_MPI"; continue; }
   cfg "[Tracing.default]" "    calling_context = on" "$MPI_ON" "[MPI.tracing]" "    calling_context = off"
   run "$W/dcc_mpi" 5
   ok "MPI records with a node" "$(st with pmpi)" 0
@@ -144,7 +161,7 @@ M4)
   ;;
 U1)
   echo "== U1: CUDA, calling_context = on =="
-  cuda_prog || { skip "$WHY"; continue; }
+  cuda_prog || { unavailable $? "$WHY_CUDA"; continue; }
   cfg "$CUDA_ON" "    calling_context = on"
   run "$W/dcc_cuda" 5
   ok "program ended" "$RC" 0
@@ -162,7 +179,7 @@ U1)
   ;;
 U2)
   echo "== U2: CUDA, no key =="
-  cuda_prog || { skip "$WHY"; continue; }
+  cuda_prog || { unavailable $? "$WHY_CUDA"; continue; }
   cfg "$CUDA_ON"; run "$W/dcc_cuda" 5
   ok "program ended" "$RC" 0
   atleast "CUDA records with the field" "$(st records cupti)" 90
@@ -170,14 +187,16 @@ U2)
   ;;
 U3)
   echo "== U3: CUDA, off for the domain, on for the domain's regions =="
-  cuda_prog || { skip "$WHY"; continue; }
+  cuda_prog || { unavailable $? "$WHY_CUDA"; continue; }
   cfg "$CUDA_ON" "    calling_context = off" "[Lexgion(CUDA).default]" "    calling_context = on"
   run "$W/dcc_cuda" 5
   ok "CUDA records with a node" "$(st with cupti)" "$(st records cupti)"
   ok "cudaMemcpy in upload()" "$(st count cudaMemcpy_begin 'main>solve>upload')" 10
   ;;
-*) echo "unknown case $C";;
+*) echo "  [FAIL] unknown case $C"; FAIL=$((FAIL+1));;
 esac
 done
 echo "== $PASS passed, $FAIL failed, $SKIP skipped =="
-[ "$FAIL" = 0 ]
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77     # every case was skipped, or none ran
+exit 0

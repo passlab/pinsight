@@ -113,6 +113,18 @@ check() {
 
 cd "$SCRIPT_DIR"
 
+# ── Prerequisites (after the cd: a relative build directory is taken from
+# here, as by the runs below); missing library 1, missing tool 77 (skipped) ──
+[[ -e "$PINSIGHT" ]] || { echo "test_phase5: missing $PINSIGHT"; exit 1; }
+command -v lttng >/dev/null || { echo "test_phase5: SKIPPED (no lttng)"; exit 77; }
+command -v babeltrace2 >/dev/null || command -v babeltrace >/dev/null ||
+    { echo "test_phase5: SKIPPED (no babeltrace2 or babeltrace for lttng view)"; exit 77; }
+if ! command -v python3 >/dev/null || ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+    echo "test_phase5: SKIPPED (no python3 3.12 or newer)"; exit 77
+fi
+ls "$BUILD"/_pinsight_python*.so >/dev/null 2>&1 ||
+    { echo "test_phase5: SKIPPED (no Python extension _pinsight_python in $BUILD)"; exit 77; }
+
 # ═══════════════════════════════════════════════════════════════════════════
 echo ""
 echo "===== Phase 5.1: Thread filter — only threads 2-3 trace worker ====="
@@ -277,4 +289,6 @@ echo ""
 echo "=========================================="
 echo "Phase 5 Results: $PASS passed, $FAIL failed"
 echo "=========================================="
-[[ $FAIL -eq 0 ]]
+[[ $FAIL -eq 0 ]] || exit 1
+[[ $PASS -gt 0 ]] || exit 77     # no check ran
+exit 0

@@ -24,8 +24,17 @@ PINSIGHT_LIB=${PINSIGHT_LIB:-$ROOT/build/libpinsight.so}
 CLANG=${CLANG:-clang}
 BT=$(command -v babeltrace2 || command -v babeltrace)
 [ -e "$PINSIGHT_LIB" ] || { echo "missing $PINSIGHT_LIB (build with PINSIGHT_OPENMP=TRUE)"; exit 1; }
+# a prerequisite of the whole test that this machine or build does not have:
+# exit 77, the code of a skipped test
+skip_all() { echo "openmp_recursion: SKIPPED ($1)"; exit 77; }
+command -v lttng >/dev/null || skip_all "no lttng"
+[ -n "$BT" ] || skip_all "no babeltrace2 or babeltrace"
+command -v "${CLANG%% *}" >/dev/null || skip_all "no compiler $CLANG (CLANG)"
+nm -D "$PINSIGHT_LIB" | grep -q ' T ompt_start_tool$' || skip_all "$PINSIGHT_LIB is built without OpenMP"
 S=omprec
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
+printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
+  $CLANG -fopenmp -x c -o "$W/omp_probe" - 2>/dev/null || skip_all "$CLANG has no OpenMP runtime (omp.h, libomp)"
 $CLANG -fopenmp -g -O1 -o "$W/omp_recur" "$HERE/omp_recur.c" || { echo "compile failed"; exit 1; }
 PASS=0; FAIL=0
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
@@ -74,4 +83,6 @@ CP=$(grep "parallel_begin:" "$W/t.txt" | grep -o "parallel_codeptr = 0x[0-9A-F]*
 ok "recursive region begins, ends" "$(rec begin),$(rec end)" "78,78"
 ok "begin/end kinds that differ" "$(unbalanced)" 0
 echo; [ $FAIL -eq 0 ] && echo "ALL PASS ($PASS)" || echo "$FAIL FAILED, $PASS passed"
-exit $FAIL
+[ "$FAIL" -eq 0 ] || exit 1
+[ "$PASS" -gt 0 ] || exit 77   # no check ran
+exit 0
