@@ -318,3 +318,16 @@ endif()
 add_executable(test_config_parser ${test_config_parser_sources})
 target_include_directories(test_config_parser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR}/src)
 target_link_libraries(test_config_parser m ${CMAKE_DL_LIBS})
+
+# Tests that need no LTTng session, run by 'ctest' in the build directory
+# (and by CI). The other tests are scripts that record a session: see
+# test/README.md. Exit status 77 is a test that could not run.
+enable_testing()
+add_test(NAME config_parser COMMAND test_config_parser)
+set_tests_properties(config_parser PROPERTIES
+    ENVIRONMENT "PINSIGHT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME thread_registry
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test/thread_registry/thread_registry_test.sh)
+set_tests_properties(thread_registry PROPERTIES
+    ENVIRONMENT "PINSIGHT_BUILD=${CMAKE_CURRENT_BINARY_DIR}"
+    SKIP_RETURN_CODE 77)

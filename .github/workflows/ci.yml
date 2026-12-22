@@ -1,0 +1,43 @@
+# CI: build PInsight in two configurations and run the tests that need no
+# LTTng session (ctest: the configuration parser, the thread registry) and a
+# syntax check of every Python file. The tests that record a session, and
+# CUDA (no GPU here), are run by hand: see test/README.md.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: OpenMP, MPI, Python, calling context
+            flags: -DPINSIGHT_CUDA=OFF -DPINSIGHT_PYTHON=ON
+          - name: OpenMP only
+            flags: -DPINSIGHT_CUDA=OFF -DPINSIGHT_MPI=OFF -DPINSIGHT_PYTHON=OFF -DPINSIGHT_CALLING_CONTEXT=OFF
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake liblttng-ust-dev libomp-dev libopenmpi-dev openmpi-bin python3-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo ${{ matrix.flags }}
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Tests without an LTTng session
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Python syntax
+        run: git ls-files -z '*.py' | xargs -0 python3 -m py_compile

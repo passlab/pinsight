@@ -122,7 +122,7 @@ cd test/python_simple
 ./test_phase6.sh /path/to/build
 ```
 
-### The parser test
+### The parser test, and ctest
 
 `test_config_parser` checks the parser of the configuration file. CMake
 builds it with the library; run it in the build directory:
@@ -130,6 +130,13 @@ builds it with the library; run it in the build directory:
 ```
 cd build && ./test_config_parser
 ```
+
+The two tests that need no LTTng session, this one and thread_registry, are
+also registered with CTest, so `ctest --test-dir build --output-on-failure`
+runs both from any build directory (it tells the parser test where the
+source tree is, `PINSIGHT_SOURCE_DIR`, and counts exit status 77 of
+thread_registry as skipped). CI (`.github/workflows/ci.yml`) builds two
+configurations without CUDA, runs `ctest` and compiles every Python file.
 
 It copies `doc/trace_config_example.txt` to `trace_config.txt` in the
 current directory (it finds the file from the build directory, from the root

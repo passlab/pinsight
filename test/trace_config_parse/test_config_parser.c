@@ -141,12 +141,21 @@ static int counted_printf(const char *fmt, ...) {
 #define printf counted_printf
 
 /* Copy doc/trace_config_example.txt to trace_config.txt in the current
- * directory, from the root of the source tree, from a build directory one
- * level below it, or from test/trace_config_parse. On failure no
+ * directory: from $PINSIGHT_SOURCE_DIR/doc if set (ctest sets it, so any
+ * build directory works), else from the root of the source tree, a build
+ * directory one level below it, or test/trace_config_parse. On failure no
  * trace_config.txt is left, so that no file of an earlier run is read. */
 static int copy_example_config(void) {
   static const char *const from[] = {"doc", "../doc", "../../doc"};
-  char cmd[128];
+  char cmd[4096 + 96];
+  const char *src = getenv("PINSIGHT_SOURCE_DIR");
+  if (src && *src && strlen(src) < 4096) {
+    snprintf(cmd, sizeof cmd,
+             "cp '%s/doc/trace_config_example.txt' trace_config.txt 2>/dev/null",
+             src);
+    if (system(cmd) == 0)
+      return 0;
+  }
   for (unsigned i = 0; i < sizeof from / sizeof from[0]; i++) {
     snprintf(cmd, sizeof cmd,
              "cp %s/trace_config_example.txt trace_config.txt 2>/dev/null",
