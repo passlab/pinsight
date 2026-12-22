@@ -78,24 +78,36 @@ This produces `build/libpinsight.so`. The default build type is `RelWithDebInfo`
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `PINSIGHT_OPENMP` | TRUE | OpenMP OMPT event tracing |
-| `PINSIGHT_MPI` | FALSE | MPI PMPI event tracing |
-| `PINSIGHT_CUDA` | TRUE | CUDA CUPTI event tracing |
-| `PINSIGHT_HIP` | FALSE | AMD HIP/ROCm ROCTracer event tracing |
-| `PINSIGHT_PYTHON` | FALSE | Python `sys.monitoring` event tracing (CPython 3.12+) |
-| `PINSIGHT_ENERGY` | FALSE | Intel RAPL energy monitoring |
+| `PINSIGHT_OPENMP` | TRUE | OpenMP tracing through OMPT callbacks. Uses the `omp.h` and `omp-tools.h` in `OPENMP_INCLUDE_PATH` (default `src/`) |
+| `PINSIGHT_MPI` | TRUE | MPI tracing through PMPI wrappers. cmake stops if it finds no MPI |
+| `PINSIGHT_CUDA` | TRUE | CUDA tracing through CUPTI; links `cudart` and `cupti`. cmake stops if it finds no CUDA toolkit. At run time the domain is registered only if `libcuda.so` loads (a warning otherwise) |
+| `PINSIGHT_HIP` | FALSE | AMD HIP/ROCm tracing through ROCTracer; needs HIP and `libroctracer64` under `ROCM_PATH` (default `/opt/rocm`). At run time the domain is registered only if `libroctracer64.so` loads (a warning otherwise) |
+| `PINSIGHT_PYTHON` | FALSE | Python tracing through `sys.monitoring` and stack sampling by a sampler thread (CPython 3.12+): the extension `_pinsight_python` and the launcher package `pinsight/` in the build directory |
 | `PINSIGHT_CALLING_CONTEXT` | TRUE | Records can carry their calling context (field `calling_context`, call tree in `cct_node` records). Off at run time unless the configuration says `calling_context = on`; see [doc/user/trace_config_format.md](doc/user/trace_config_format.md), "Calling Context" |
+| `PINSIGHT_ENERGY` | FALSE | Energy records (provider `energy_pinsight_lttng_ust`) from the CPU package counters in sysfs (`powercap` `intel-rapl`, `amd_energy`), which are often readable by root only. Off at run time unless `[Energy] measure` or `PINSIGHT_MEASURE_ENERGY` turns it on (default `off`) |
+| `PINSIGHT_ENERGY_AMD_GPU` | FALSE | Adds AMD GPU/APU energy through AMD-SMI, and turns on `PINSIGHT_ENERGY`. The build needs `ROCM_PATH/include/amd_smi/amdsmi.h`; `libamd_smi` is loaded at run time |
+| `PINSIGHT_ENERGY_VARIORUM` | FALSE | Adds a node-energy backend through Variorum, and turns on `PINSIGHT_ENERGY`. A stub: it reports itself unavailable and the other backends are used |
+| `PINSIGHT_THREAD_TLS_INITIAL_EXEC` | FALSE | PInsight's per-thread pointer in the initial-exec TLS model: read with two loads and no call. Off by default because that model needs room in the static TLS area when `libpinsight.so` is loaded with `dlopen` (`OMP_TOOL_LIBRARIES`, the Python extension) |
 
 Pass options to cmake, e.g.:
 ```bash
-# CUDA (NVIDIA)
-cmake -DPINSIGHT_MPI=TRUE -DPINSIGHT_CUDA=TRUE -DCUDA_INSTALL=/usr/local/cuda ..
+# Default: OpenMP, MPI, CUDA, calling context
+cmake ..
+
+# A machine without MPI or without CUDA: turn those off, or cmake stops
+cmake -DPINSIGHT_MPI=FALSE -DPINSIGHT_CUDA=FALSE ..
+
+# CUDA toolkit in a place cmake does not search
+cmake -DCUDAToolkit_ROOT=/usr/local/cuda-12.4 ..
 
 # AMD HIP/ROCm
 cmake -DPINSIGHT_CUDA=FALSE -DPINSIGHT_HIP=TRUE -DROCM_PATH=/opt/rocm ..
 
 # Python
 cmake -DPINSIGHT_PYTHON=TRUE ..
+
+# Energy of AMD GPUs/APUs (e.g. MI300A)
+cmake -DPINSIGHT_CUDA=FALSE -DPINSIGHT_HIP=TRUE -DPINSIGHT_ENERGY_AMD_GPU=TRUE ..
 ```
 
 For OpenMP tracing, the PInsight `src/` folder contains copies of `omp.h` and `omp-tools.h`
@@ -207,31 +219,57 @@ Each domain can operate in one of four modes:
 
 ### Environment Variables
 
-```bash
-# Domain mode control
-PINSIGHT_TRACE_OPENMP=<MODE>     # OFF | STANDBY | MONITORING | TRACING (default: TRACING)
-PINSIGHT_TRACE_MPI=<MODE>
-PINSIGHT_TRACE_CUDA=<MODE>
-PINSIGHT_TRACE_HIP=<MODE>
-PINSIGHT_TRACE_PYTHON=<MODE>
+**To configure a run.** "At start" means read once, when PInsight starts.
+`PINSIGHT_TRACE_<DOMAIN>` and `PINSIGHT_SAMPLING_<DOMAIN>` are read after
+the configuration file and override it. `PINSIGHT_WINDOW` takes full effect
+only when no configuration file is read; when one is read, only its
+`window_timeout` and the action at that timeout take effect at present. A
+SIGUSR1 reload reads the file only: to change such a value while the
+program runs, write its key in the file.
 
-# Tracing window: start:max_num_traces:tracing_rate:window_timeout[:window_end_action]
-# (window_timeout = wall-clock seconds to end the window, 0 = disabled)
-PINSIGHT_TRACE_WINDOW=0:100:1:0:MONITORING
-# PINSIGHT_TRACE_RATE is a deprecated alias (same grammar, prints a warning).
+| Variable | What it does | Default | Read |
+|---|---|---|---|
+| `PINSIGHT_CONFIG_FILE` | Path of the configuration file | `pinsight_trace_config.txt` in the current directory, if there is one | at start and at each reload; also given to an INTROSPECT script as its third argument |
+| `PINSIGHT_TRACE_<DOMAIN>` | Trace mode of one domain (`OPENMP`, `MPI`, `CUDA`, `HIP`, `PYTHON`): `OFF` (also `FALSE`, `0`), `STANDBY`, `MONITORING` (also `MONITOR`); any other value is `TRACING` | the file's value, else `TRACING` | at start |
+| `PINSIGHT_SAMPLING_<DOMAIN>` | Sampling interval of one domain in µs; `0` = off | the file's value, else `0` | at start |
+| `PINSIGHT_WINDOW` | Tracing window, `start:max_num_traces:tracing_rate:window_timeout[:window_end_action]`: the keys of `[Lexgion.default]`; `window_timeout` in wall-clock seconds, `0` = none. Examples below. With a configuration file: only `window_timeout` and its action | `0:-1:1:0` (record everything) | at start |
+| `PINSIGHT_MEASURE_ENERGY` | Which ranks measure energy: `off`, `on`, `anyone_per_node`, `leader_per_node`. Overrides `[Energy] measure`, also after a reload. Needs a build with `PINSIGHT_ENERGY` | `[Energy] measure`, else `off` | at start and at each reload |
+| `PINSIGHT_NODE_LEADER` | `1` on the rank that is the node leader for `leader_per_node`, any other value on the other ranks | the launcher's local rank (last table), then MPI, then a lock file | once, when a `leader_per_node` policy is first resolved |
+| `PINSIGHT_RUN_ID` | Run id written in the manifest (normally exported by `scripts/pinsight-manifest.sh`) | a random id; in an MPI run every rank takes rank 0's at `MPI_Init` | at start |
+| `PINSIGHT_MANIFEST_DIR` | Directory where the effective configuration is written, as `pinsight_config.<hash>.txt` | unset: no file is written | at start and at each reload |
 
-# Config file path
-PINSIGHT_TRACE_CONFIG_FILE=/path/to/config.txt
+The names `PINSIGHT_TRACE_CONFIG_FILE`, `PINSIGHT_TRACE_WINDOW` and
+`PINSIGHT_TRACE_RATE` are no longer read (removed 2026-10), and nothing
+warns about them.
 
-# Trace manifest (normally exported by scripts/pinsight-manifest.sh)
-PINSIGHT_RUN_ID=<id>              # run identifier; if unset, one is generated (and unified at MPI_Init)
-PINSIGHT_MANIFEST_DIR=/path/dir   # where effective-config dumps are written; unset = no files written
+**Debug and diagnostics.**
 
-# Debug output
-PINSIGHT_DEBUG_ENABLE=0|1
-```
+| Variable | What it does | Default | Read |
+|---|---|---|---|
+| `PINSIGHT_CALLING_CONTEXT_MAX_NODES` | Limit of the nodes of one thread's call tree (40 bytes a node). Records past it carry calling context 1, and a message at the end of the run says how many | `65536` | at start |
+| `PINSIGHT_CALLING_CONTEXT_STATS` | Set (any value): at the end of the run, print to stderr the counts of records with calling context, nodes, frames walked per record and records without a walk | unset | at exit |
+| `PINSIGHT_DEBUG_ACTIVITY` | Set, not `0`: CUDA and HIP log every step of the GPU activity collection to stderr with a time stamp and the CUPTI or ROCTracer return codes (for CUDA also every buffer delivered) | unset | at first use |
+| `PINSIGHT_DEBUG_ENABLE` | A nonzero number: debug lines of the OpenMP domain on stdout. Today this is one line at OpenMP start; the callbacks that print more are not registered | `0` | once, when the OpenMP runtime starts PInsight |
+| `PINSIGHT_NO_MPI_NODE_INFO` | Set, not `0`: at `MPI_Init`, skip the `MPI_Comm_split_type` that finds the rank's local rank and the ranks per node. The node leader then comes from `PINSIGHT_NODE_LEADER` or the launcher's variables, else a lock file | unset | at `MPI_Init` |
+| `PINSIGHT_HIP_NO_KERNELNAME` | Set (any value, also `0`): HIP kernel-launch records carry no kernel name (the ROCTracer name lookup is skipped) | unset | at the first kernel launch |
+| `PINSIGHT_CALLING_CONTEXT_TEST_AT` | For `test/calling_context` only | unset | at first use |
 
-**Tracing-window examples** (`start:max:rate:window_timeout[:window_end_action]`):
+**Set by the launcher or the system.** PInsight reads these; you do not set
+them for PInsight.
+
+| Variable | Used for |
+|---|---|
+| `PMI_RANK`, else `OMPI_COMM_WORLD_RANK` | `mpirank` of the records before `MPI_Init` |
+| `FLUX_TASK_LOCAL_ID`, `SLURM_LOCALID`, `OMPI_COMM_WORLD_LOCAL_RANK`, `MPI_LOCALRANKID`; `SLURM_NTASKS_PER_NODE`, `OMPI_COMM_WORLD_LOCAL_SIZE`, `MPI_LOCALNRANKS` | local rank and ranks per node, for the node policies (`device_activity`, `[Energy] measure`) |
+| `CUDA_VISIBLE_DEVICES` | maps a CUDA device number to the physical device (`devId`), read once at CUDA start |
+| `ROCR_VISIBLE_DEVICES`, else `HIP_VISIBLE_DEVICES` | offset added to the HIP device number (`devId`) |
+| `FLUX_JOB_ID`, `SLURM_JOB_ID`, `FLUX_TASK_RANK`, `SLURM_PROCID`, `PMI_SIZE`, `FLUX_JOB_SIZE`, `SLURM_NTASKS`, `OMPI_COMM_WORLD_SIZE`, `OMP_NUM_THREADS` and the `*_VISIBLE_DEVICES` above | facts of the manifest (job id, rank, number of processes, binding) |
+| `USER` | directory of the node lock file, `/tmp/$USER/pinsight_<name>_singleton.lock` |
+| `LTTNG_HOME`, else `HOME` | `$LTTNG_HOME/lttng-traces` is the first argument of an INTROSPECT script |
+| `PEAM_PAR` | `analysis/pinsight_reader.py`: number of `babeltrace2` processes that decode trace directories at once; default the smaller of the number of directories and half the CPUs |
+| `ROCM_PATH` | `analysis/mpi_gpu_energy_report.py`: looks for `$ROCM_PATH/llvm/bin/llvm-cxxfilt` (default `/opt/rocm`) |
+
+**Tracing-window examples** (`start:max:rate:window_timeout[:window_end_action]`; with no configuration file):
 
 | Setting | Meaning |
 |---------|---------|
@@ -247,16 +285,13 @@ PINSIGHT_DEBUG_ENABLE=0|1
 PInsight supports an INI-style config file for fine-grained, per-domain and per-region control.
 The file is searched in this order:
 
-1. `PINSIGHT_TRACE_CONFIG_FILE` environment variable
+1. `PINSIGHT_CONFIG_FILE` environment variable
 2. `pinsight_trace_config.txt` in the current working directory
 
 ```ini
 # Example: rate-limited tracing with automatic mode switch
-[OpenMP]
+[OpenMP.tracing]
     trace_mode = TRACING
-
-[OpenMP.punit.thread]
-    range = 0-7
 
 [Lexgion.default]
     max_num_traces = 100
@@ -265,6 +300,8 @@ The file is searched in this order:
 ```
 
 See [`doc/user/trace_config_format.md`](doc/user/trace_config_format.md) for the full config format specification.
+
+A `[Knob]` section holds named values that the program itself reads with `pinsight_get_knob_int()`, `_double()` or `_string()`, and that a SIGUSR1 reload changes while it runs (e.g. the number of threads of a parallel region); see "`[Knob]` Section" in [`doc/user/trace_config_format.md`](doc/user/trace_config_format.md).
 
 ### Trace Manifest (provenance)
 

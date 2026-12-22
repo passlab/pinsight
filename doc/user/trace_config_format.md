@@ -337,6 +337,85 @@ is a service like energy — plain section, two keys:
   `$PINSIGHT_MANIFEST_DIR/pinsight_config.<hash>.txt` (content-addressed; at start and
   after each reload). Unset → no files are ever written.
 
+#### `[Knob]` Section
+
+Application knobs: named values that the program reads from PInsight while
+it runs. PInsight does not use them itself. A reload changes them, so a
+knob can tune the program without a restart, e.g. the number of threads of
+a parallel region. An INTROSPECT script, which gets the path of the
+configuration file and the pid of the program, can write new values and
+send SIGUSR1. During an INTROSPECT pause the signal only ends the pause;
+the file is read at the next SIGUSR1: send it twice (or once more after
+the resume) to have the new values at the resume.
+
+```ini
+[Knob]
+    solver_threads = 4
+    tolerance = 1e-6
+    output_prefix = run_a
+```
+
+- **Type of a value.** An integer if the whole value reads as one (`strtol`,
+  base 0: `010` is octal, 8; `0x10` is 16); else a floating-point number if
+  the whole value reads as one (`1e-6`, `2.5`); else a string: the rest of
+  the line after `=`, without the spaces at its ends (spaces inside and
+  quotes are kept).
+- **No comment after a value.** `solver_threads = 8   # threads` is the
+  string `8   # threads`. Write a comment on a line of its own.
+- **Limits.** 64 knobs (a further one is not created, with a warning);
+  names up to 63 characters and strings up to 255; longer ones are cut.
+- **The section name is `Knob`**, with a capital K: `[knob]` is ignored
+  without a message.
+
+The program reads a knob with one of three functions of `libpinsight.so`,
+declared in `src/app_knob.h` (not installed):
+
+| Function | Returns | For a name not in the file |
+|---|---|---|
+| `int pinsight_get_knob_int(const char *name)` | an integer knob; a floating-point knob cut to an int | `0` |
+| `double pinsight_get_knob_double(const char *name)` | a floating-point knob; an integer knob converted | `0.0` |
+| `const char *pinsight_get_knob_string(const char *name)` | a string knob | `""` |
+
+Use the function of the knob's type: a string knob read as a number, or a
+number read as a string, gives no usable value (the value is kept in one
+union, without conversion).
+
+A program that should also run without PInsight declares the functions weak
+and tests them:
+
+```c
+int pinsight_get_knob_int(const char *name) __attribute__((weak));
+
+int nthreads = 2;  /* without PInsight, or without the knob */
+if (pinsight_get_knob_int && pinsight_get_knob_int("solver_threads") > 0)
+    nthreads = pinsight_get_knob_int("solver_threads");
+#pragma omp parallel num_threads(nthreads)
+```
+
+- **Run it with `LD_PRELOAD=libpinsight.so`.** A weak function is looked up
+  when the program starts. PInsight loaded only by `OMP_TOOL_LIBRARIES`
+  comes later: the test finds no function and the program uses its own
+  value. A program linked with `-lpinsight` can call the functions directly
+  (`#include "app_knob.h"`, `-I<pinsight>/src`).
+- **Reload.** A reload sets the knobs that the file lists. A knob that the
+  file no longer lists keeps its last value: a knob cannot be removed, and
+  an action word in the header (`[RESET Knob]`, `[REMOVE Knob]`) is not
+  acted on, the body is read as for `[Knob]`. The program sees a new value
+  at its next call.
+- **Threads.** The control thread writes the new values while the
+  program's threads may read them, without a lock. A string is copied in
+  place: a thread that reads it during a reload can get part of the old and
+  part of the new string.
+- **Cost.** A call compares the name with the knobs' names one by one
+  (`strcmp`, at most 64). Read a knob where a region or an iteration
+  begins, not in an inner loop.
+- **The config dump.** The knobs are part of the effective configuration
+  that the manifest hashes (`pinsight.config_hash`) and writes to
+  `PINSIGHT_MANIFEST_DIR`, so a change of a knob changes the hash (a
+  floating-point knob is written with six decimals: a change below 1e-6
+  does not).
+- The Python module has no knob function.
+
 #### Lexgion Configuration (applies to `Lexgion.default`, `Lexgion(Domain).default`, and `Lexgion(Address)`)
 - **Tracing Rate**: `tracing_rate = N` (Trace 1 out of N executions)
   - Executions are counted per region and per thread, when an execution begins. A region that is open several times at once on a thread (recursion) is limited like any other: each nested execution counts.
@@ -660,9 +739,13 @@ Configuration can also be supplied without a file:
 |----------|---------|
 | `PINSIGHT_CONFIG_FILE` | Path to a trace-config file (otherwise `./pinsight_trace_config.txt`). |
 | `PINSIGHT_TRACE_<DOMAIN>` | Override one domain's mode, e.g. `PINSIGHT_TRACE_HIP=MONITORING`. Accepts `OFF`/`STANDBY`/`MONITORING`/`TRACING` (and `ON`/`1`/`TRUE` → TRACING). |
+| `PINSIGHT_SAMPLING_<DOMAIN>` | Override one domain's sampling `interval_us`, e.g. `PINSIGHT_SAMPLING_PYTHON=10000`; `0` = off. |
 | `PINSIGHT_WINDOW` | Configure the default tracing window (replaces `[Lexgion.default]` rate/window/mode-after knobs). |
-| `PINSIGHT_MEASURE_ENERGY` | Energy node-policy: `ON`/`OFF`/`ANYONE_PER_NODE`/`LEADER_PER_NODE`. **Overrides** `[Energy] measure`. One-time at startup (per-run). |
+| `PINSIGHT_MEASURE_ENERGY` | Energy node-policy: `ON`/`OFF`/`ANYONE_PER_NODE`/`LEADER_PER_NODE`. **Overrides** `[Energy] measure`, at start and at every reload, so the file's `measure` has no effect while it is set. Which variant measures is fixed at the first arm (per-run). |
 | `PINSIGHT_NODE_LEADER` | Optional launcher-set hint (`1` on the chosen rank) that designates the node leader for `leader_per_node` policies; otherwise a local-rank env var / MPI is used. |
+
+The README, "Environment Variables", lists every variable PInsight reads,
+with the debug ones and when each is read.
 
 > **Removed:** `PINSIGHT_HIP_DISABLE_ACTIVITY` — replaced by `[HIP.tracing] device_activity = off` (config-only; `device_activity` also defaults to `off`).
 
@@ -681,9 +764,11 @@ times out after `window_timeout` seconds, then performs `window_end_action_strin
 - Example — cap at 50 traces *or* 30 s, then HIP→MONITORING:
   `PINSIGHT_WINDOW=0:50:1:30:HIP:MONITORING`.
 
-> **⚠ Deprecation / breaking change.** This variable was formerly
-> `PINSIGHT_WINDOW` with grammar `start:max:rate[:window_end_action_string]` (no
-> `window_timeout` field). `PINSIGHT_WINDOW` is **still accepted as a
-> deprecated alias** (same new grammar) and prints a one-line warning. Existing
-> values that used a 4th field (e.g. `0:50:1:HIP:MONITORING`) must insert the new
-> `window_timeout` field: `0:50:1:0:HIP:MONITORING`.
+> **Old names.** This variable was `PINSIGHT_TRACE_WINDOW` (same grammar)
+> from 2026-06 to 2026-10, and before 2026-06 `PINSIGHT_TRACE_RATE`, with
+> grammar `start:max:rate[:window_end_action_string]` (no `window_timeout`
+> field).
+> Neither old name is read any more, and nothing warns about them: a run
+> that sets one gets the default window. A value that used a 4th field
+> (e.g. `0:50:1:HIP:MONITORING`) must insert the `window_timeout` field:
+> `0:50:1:0:HIP:MONITORING`.

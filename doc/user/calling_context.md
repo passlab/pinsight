@@ -158,6 +158,18 @@ main;precondition;exchange;halo 650
 main;solve;exchange;halo 2010
 ```
 
+The tools that read this format are `flamegraph.pl` of Brendan Gregg's
+[FlameGraph](https://github.com/brendangregg/FlameGraph),
+`inferno-flamegraph` of [inferno](https://github.com/jonhoo/inferno) (the
+same in Rust), and [speedscope](https://www.speedscope.app), which opens the
+file as it is. Here the numbers are microseconds (with `--by count`, or for
+an event without end records, they are records); `--countname=us` puts that
+in the labels in place of "samples":
+
+```
+flamegraph.pl --countname=us mpi.folded > mpi.svg
+```
+
 **One record.** A record in the trace has a number, and the tree is in the
 trace as `cct_node` records, each a node with its parent and a return
 address:

@@ -138,45 +138,53 @@ A region executed 10,000 times with `rate=100, max=50` produces only **50 traces
 
 ---
 
-## 7. Automatic Mode Switching (`trace_mode_after`)
+## 7. Automatic Mode Switching (`window_end_action`)
 
-When `max_num_traces` is reached, domains can be automatically switched to a lower-overhead mode:
+A tracing window ends when a region has been traced `max_num_traces` times, or, if `[Lexgion.default]` has `window_timeout = N`, after N seconds, whichever comes first. `window_end_action` then switches the domains to the modes it names:
 
 ```ini
 [Lexgion.default]
     max_num_traces = 100
-    trace_mode_after = MONITORING                    # all domains
-    trace_mode_after = OpenMP:MONITORING, MPI:OFF    # per-domain
+    # every domain to MONITORING
+    window_end_action = MONITORING
+
+[Lexgion(0x400500)]
+    max_num_traces = 50
+    # per domain
+    window_end_action = OpenMP:MONITORING, MPI:OFF
 ```
 
-Also configurable via env var: `PINSIGHT_WINDOW=0:100:1:MONITORING`
+A mode alone switches every domain; `Domain:MODE` pairs switch only the domains they name. A domain the action switches to OFF stays OFF for the rest of the run. Write a comment on a line of its own: the parser takes everything after `=` as the value, and a mode followed by `# ...` is read as TRACING.
+
+With no configuration file, the same through the environment: `PINSIGHT_WINDOW=0:100:1:0:MONITORING` (`start:max:rate:window_timeout:action`, `0` = no timeout). When a file is read, only the variable's `window_timeout` and the action at that timeout take effect at present.
 
 ### INTROSPECT Action
 
-The `trace_mode_after` key also supports an **INTROSPECT** action for introspect-analyze-resume workflows:
+`window_end_action` also takes an **INTROSPECT** action for introspect-analyze-resume workflows:
 
 ```ini
 [Lexgion.default]
     max_num_traces = 100
-    trace_mode_after = INTROSPECT:60:analyze_traces.sh:TRACING
+    window_end_action = INTROSPECT:60:analyze_traces.sh:TRACING
 ```
 
 | Field | Description |
 |-------|-------------|
 | `INTROSPECT` | Action keyword |
-| `60` | Timeout in seconds (0 = wait indefinitely for SIGUSR1) |
+| `60` | Pause in seconds, ended early by SIGUSR1 (`0` = no pause, `-1` = until SIGUSR1) |
 | `analyze_traces.sh` | Script to launch (`-` = none) |
-| `TRACING` | Resume mode after introspection (default: MONITORING) |
+| `TRACING` | Mode after the pause: `OFF`, `STANDBY`, `MONITORING` or `TRACING` for every domain, or `Domain:MODE` pairs. Without it the modes stay as they are |
 
 When INTROSPECT fires:
-1. **`lttng rotate`** is executed automatically to flush traces to a completed chunk
-2. The **user script** is launched with arguments: `<chunk_path> <app_pid> <config_file>`
-3. Execution **blocks** until SIGUSR1 or timeout
-4. On resume, domain modes switch to the specified resume mode
+1. The **user script** is started with `bash`, with arguments `<trace_dir> <app_pid> <config_file>`: `$LTTNG_HOME/lttng-traces` (or `$HOME/lttng-traces`), the process id, and `PINSIGHT_CONFIG_FILE` (or `pinsight_trace_config.txt`). `LD_PRELOAD` and `OMP_TOOL_LIBRARIES` are removed from its environment
+2. The application threads **pause** at their next PInsight callback, until SIGUSR1 or the end of the pause
+3. On resume, domain modes switch to the resume mode. With `TRACING` the window starts again: trace, pause, trace the next window
 
-The script can analyze traces and send `SIGUSR1` back to resume the app early with optimized settings.
+PInsight does not rotate the LTTng session; the trace directory is where LTTng writes its sessions by default.
 
-Also configurable via env var: `PINSIGHT_WINDOW=0:100:10:INTROSPECT:60:analyze_traces.sh:TRACING`
+SIGUSR1 ends the pause early. At present it does not also reload the configuration file at that point; a second `kill -USR1` after the resume does.
+
+With no configuration file, the same through the environment: `PINSIGHT_WINDOW=0:100:10:0:INTROSPECT:60:analyze_traces.sh:TRACING`
 
 ## 8. Runtime Reconfiguration (SIGUSR1)
 

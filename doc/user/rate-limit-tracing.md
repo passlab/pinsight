@@ -14,37 +14,40 @@ Together, these three parameters form the **rate-limit triple** `(trace_starts_a
 
 1. **Reduced data volume**: Full tracing of every OpenMP region in a real application (e.g., LULESH with 6 threads) can produce 1.5 GB+ of trace data per run. Rate-limit tracing bounds the output to kilobytes or low megabytes.
 
-2. **Lower overhead**: Writing trace data to LTTng buffers has measurable cost (12–42% overhead with full tracing). Rate-limited tracing with a post-trace mode switch to OFF or MONITORING reduces ongoing overhead to near-zero after the tracing window closes.
+2. **Lower overhead**: Writing trace data to LTTng buffers has measurable cost (12–42% overhead with full tracing). Rate-limited tracing followed by a mode switch to OFF, STANDBY or MONITORING at the end of the tracing window leaves only the cost of that mode for the rest of the run (see [domain_trace_modes.md](domain_trace_modes.md)).
 
 3. **Representative sampling**: Many parallel applications exhibit steady-state behavior. Tracing the first N iterations is often sufficient to characterize performance. `trace_starts_at` can skip warm-up iterations, and `tracing_rate` enables periodic sampling over longer runs.
 
-4. **Auto-triggered mode switch**: When `max_num_traces` is reached, PInsight can automatically switch the tracing mode (e.g., TRACING → OFF or TRACING → MONITORING) via the `trace_mode_after` directive, eliminating all subsequent tracing overhead.
+4. **Auto-triggered mode switch**: When a region has been traced `max_num_traces` times, the tracing window ends and PInsight switches the domains named by the `window_end_action` key (e.g., TRACING → OFF or TRACING → MONITORING). From then on those domains write no records, and what remains is the cost of the new mode.
 
 ## User Configuration
 
-Rate-limit tracing is configured in the PInsight trace config file (e.g., `OpenMP_trace_config.txt`) at two levels:
+Rate-limit tracing is configured in the PInsight configuration file (`PINSIGHT_CONFIG_FILE`, or `pinsight_trace_config.txt` in the current directory) at two levels. The mode of the domain is set in its `[OpenMP.tracing]` section; the rate keys and `window_end_action` are keys of the Lexgion sections. Write a comment on a line of its own: the parser takes everything after `=` as the value, and a mode followed by `# ...` is read as TRACING.
 
 ### Domain-level (default for all regions)
 
 ```ini
-[OpenMP]
+[OpenMP.tracing]
 trace_mode = TRACING
+
+[Lexgion(OpenMP).default]
 trace_starts_at = 0
 max_num_traces = 100
 tracing_rate = 1
-trace_mode_after = OFF    # auto-switch when max_num_traces reached
+# switch OpenMP to OFF when a region has been traced max_num_traces times
+window_end_action = OpenMP:OFF
 ```
 
-This applies rate-limiting to all regions in the OpenMP domain by default. Only the **topmost enclosing region** (e.g., a parallel region) enforces these limits.
+`[Lexgion(OpenMP).default]` applies rate-limiting to all OpenMP regions that have no section of their own (`[Lexgion.default]` does the same for every domain). Only the **topmost enclosing region** (e.g., a parallel region) enforces these limits. `window_end_action = OpenMP:OFF` switches only OpenMP; a mode alone (`window_end_action = OFF`) switches every domain.
 
 ### Address-level (specific region)
 
 ```ini
-[0x401234]
+[Lexgion(0x401234)]
 trace_starts_at = 10
 max_num_traces = 50
 tracing_rate = 5
-trace_mode_after = MONITORING
+window_end_action = OpenMP:MONITORING
 ```
 
 This applies rate-limiting to a specific code region identified by its address (`codeptr_ra`). This is required for nested/inner regions (e.g., a specific work loop) to have independent rate-limiting.
@@ -62,7 +65,7 @@ These are the outermost regions that can be independently rate-limit traced usin
 
 ### Nested regions (rate-limited only with address-specific config)
 
-These regions are nested inside parallel/teams. By default, they **piggyback** on the enclosing region's tracing decision. To independently rate-limit them, the user must provide an address-specific config entry (`[0xADDRESS]` section):
+These regions are nested inside parallel/teams. By default, they **piggyback** on the enclosing region's tracing decision. To independently rate-limit them, the user must provide an address-specific config entry (`[Lexgion(0xADDRESS)]` section):
 
 | Region | Callback | Implementation Status |
 |--------|----------|----------------------|
@@ -87,7 +90,7 @@ These regions are nested inside parallel/teams. By default, they **piggyback** o
 
 ### How it works
 
-Each lexgion (region instance identified by code address) maintains a `trace_counter` that tracks how many times it has been traced. The function `lexgion_post_trace_update()` increments this counter and checks if `max_num_traces` has been reached. When reached, it fires auto-trigger mode changes (e.g., switch to OFF mode).
+Each lexgion (region instance identified by code address) maintains a `trace_counter` that tracks how many times it has been traced. `lexgion_trace_commit()` increments this counter when a traced execution begins. `lexgion_post_trace_update()`, called when the execution ends, checks if `max_num_traces` has been reached. When reached, the tracing window ends: `pinsight_fire_window_end()` carries out the region's `window_end_action` (e.g., switch to OFF mode).
 
 ### Per-region enforcement rules
 
@@ -146,21 +149,25 @@ Target regions offload computation to accelerators. When implemented, they would
 ### Trace first 100 iterations, then switch to OFF
 
 ```ini
-[OpenMP]
+[OpenMP.tracing]
 trace_mode = TRACING
+
+[Lexgion(OpenMP).default]
 trace_starts_at = 0
 max_num_traces = 100
 tracing_rate = 1
-trace_mode_after = OFF
+window_end_action = OpenMP:OFF
 ```
 
-This traces every invocation of the topmost parallel region until 100 traces are collected, then deregisters all OMPT callbacks (OFF mode) for near-zero overhead.
+This traces every invocation of the topmost parallel region until 100 traces are collected, then switches OpenMP to OFF. OFF is final: OpenMP stays OFF for the rest of the run. The OpenMP runtime cannot detach a tool while the program runs, so PInsight stays attached, says so once, and records nothing, at the cost of STANDBY. With `window_end_action = OpenMP:STANDBY` the cost is the same, and a configuration reload (`kill -USR1`) can switch OpenMP back to TRACING. Regions that have reached `max_num_traces` stay at their count: to trace them again, raise `max_num_traces` in the file before the reload.
 
 ### Sample every 10th iteration, no limit
 
 ```ini
-[OpenMP]
+[OpenMP.tracing]
 trace_mode = TRACING
+
+[Lexgion(OpenMP).default]
 trace_starts_at = 0
 max_num_traces = -1
 tracing_rate = 10
@@ -171,14 +178,14 @@ This traces every 10th invocation indefinitely, reducing data volume by ~10×.
 ### Rate-limit a specific hot loop independently
 
 ```ini
-[OpenMP]
+[OpenMP.tracing]
 trace_mode = TRACING
 
-[0x401234]
+[Lexgion(0x401234)]
 trace_starts_at = 50
 max_num_traces = 20
 tracing_rate = 1
-trace_mode_after = MONITORING
+window_end_action = OpenMP:MONITORING
 ```
 
-This traces the loop at address `0x401234` starting from its 50th invocation, collecting 20 traces, then switches to MONITORING. Other regions continue using the domain default (full TRACING with no rate limit).
+This skips the first 50 invocations of the loop at address `0x401234`, collects 20 traces, then switches OpenMP to MONITORING. Until then, other regions use the domain default (full TRACING with no rate limit). The switch is for the whole OpenMP domain: after it, no OpenMP region is recorded, only counted. Without `window_end_action`, the loop is no longer traced after its 20 traces and the other regions go on being traced.

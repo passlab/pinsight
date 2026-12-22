@@ -203,12 +203,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
 
 ### Config File: Name-Based Sections
 
-Since user regions are identified by name, the config file should support **name-based** lexgion
-sections in addition to address-based sections:
+Since user regions are identified by name, the config file uses **name-based** lexgion
+sections in addition to address-based sections. The parser already reads them as
+`[Lexgion(Domain:name)]` (the Python, MPI and CUDA domains use them); the User domain
+would use the same form:
 
 ```ini
 # Domain-level: control all user regions
-[User.default]
+[User.tracing]
     trace_mode = TRACING
 
 # Default for all user regions
@@ -216,50 +218,54 @@ sections in addition to address-based sections:
     max_num_traces = 200
     tracing_rate = 10
 
-# Name-specific config (NEW: match by region name)
-[Lexgion(User).solver_phase]
+# Name-specific config: matched by region name
+[Lexgion(User:solver_phase)]
     max_num_traces = 500
     tracing_rate = 1
-    trace_mode_after = INTROSPECT:30:analyze_solver.sh:MONITORING
+    window_end_action = INTROSPECT:30:analyze_solver.sh:MONITORING
 
-[Lexgion(User).matrix_multiply]
+[Lexgion(User:matrix_multiply)]
     max_num_traces = 50
     tracing_rate = 5
-    trace_mode_after = MONITORING
+    window_end_action = MONITORING
 ```
 
 ### Config Resolution Order
 
 ```
-[Lexgion(User).solver_phase]     ← name-specific (highest priority)
-    ⊕ [Lexgion(User).default]    ← domain default
-    ⊕ [Lexgion.default]          ← global default
+[Lexgion(User:solver_phase)]     ← name-specific (highest priority): the keys it writes
+    ⊕ [Lexgion(User).default]    ← domain default: rate keys, if written earlier in the file
+    ⊕ [Lexgion.default]          ← global default: rate keys otherwise, and the window keys
 ```
+
+A user region without a section of its own takes `[Lexgion(User).default]`; when the file
+has none, that is `[Lexgion.default]` with the event switches of `[User.tracing]`.
 
 ### Implementation in trace_config_parse.c
 
-The config parser already handles `[Lexgion(Domain).ADDR]` sections where `ADDR` is a hex address.
-For user regions, extend this to accept **name strings** as identifiers:
+Nothing is to be added to the parser. It reads named sections and stores each as a named
+entry of `lexgion_trace_config[]` (`get_or_create_named_lexgion_config()`):
 
 ```c
 // In parse_section_header():
-// Existing: [Lexgion(OpenMP).0x401234]  → match by codeptr
-// New:      [Lexgion(User).solver_phase] → match by name string
+// [Lexgion(0x401234)]           → match by codeptr
+// [Lexgion(User:solver_phase)]  → match by name, in the User domain
 ```
 
-Store name-based configs in a separate lookup (e.g., a small array or hash map). At
-`pinsight_region_begin()`, after resolving the lexgion, check if there's a name-based
-config that matches `lgp->name`, and if so, override the default config.
+At run time `lexgion_trace_config_lookup()` (`pinsight.c`) tries the address, then the name
+in `lgp->name`, then `[Lexgion(Domain).default]`, then `[Lexgion.default]`. So
+`pinsight_region_begin()` only has to set `lgp->name` to the region name before the config
+is resolved, as the MPI and CUDA callbacks do.
 
 ### Interaction with Existing Features
 
 | Feature | Behavior with User Regions |
 |---------|---------------------------|
 | **Rate-limiting** (`max_num_traces`, `tracing_rate`) | Works — same `trace_bit` mechanism |
-| **Mode switching** (`trace_mode_after`) | Works — triggers when user region hits `max_num_traces` |
-| **INTROSPECT action** | Works — introspects, rotates, runs script when user region limit reached |
+| **Mode switching** (`window_end_action`) | Works — triggers when user region hits `max_num_traces` |
+| **INTROSPECT action** | Works — runs the script and pauses the application when user region limit reached |
 | **Event filtering** | Not applicable (User domain has only begin/end events) |
-| **SIGUSR1 reload** | Works — `[User.default]` trace_mode changes take effect on reload |
+| **SIGUSR1 reload** | Works — `[User.tracing]` trace_mode changes take effect on reload |
 | **Domain OFF** | `PINSIGHT_TRACE_USER=OFF` → `pinsight_region_begin()` returns early |
 
 ---
