@@ -475,23 +475,13 @@ static void *pinsight_control_loop(void *arg) {
             int cyclic_resume = 0; /* detect TRACING resume for counter reset */
             for (int d = 0; d < num_domain; d++) {
                 domain_trace_mode_t new_mode = ma->mode[d];
-                /* NONE = user didn't specify → keep current mode */
-                if (new_mode == PINSIGHT_TRACE_MODE_NONE)
-                    continue;
-                if (!domain_trace_config[d].mode_change_fired &&
-                    new_mode != domain_trace_config[d].mode &&
-                    pinsight_domain_mode_request(d, new_mode)) {
-                    domain_trace_config[d].last_mode =
-                        domain_trace_config[d].mode;
-                    domain_trace_config[d].mode = new_mode;
-                    domain_trace_config[d].mode_change_fired = 1;
-                    /* the domain's own value from now on: a reload does not
-                     * put the mode of [Tracing.default] back */
-                    domain_own_keys[d] |= PINSIGHT_KEY_TRACE_MODE;
+                /* NONE = user didn't specify → keep current mode; already
+                 * switched by the program's thread that ended the window →
+                 * nothing to do */
+                if (pinsight_domain_window_end(d, new_mode))
                     fprintf(stderr, "PInsight: Auto-trigger: %s mode -> %s\n",
                             domain_info_table[d].name,
                             pinsight_trace_mode_str(new_mode));
-                }
                 if (new_mode == PINSIGHT_TRACE_MODE_TRACING)
                     cyclic_resume = 1;
             }
@@ -524,7 +514,7 @@ static void *pinsight_control_loop(void *arg) {
                 if (!ma->sampling_set[d])
                     continue;
                 domain_sampling_config[d].interval_us = ma->sampling_target[d];
-                domain_own_keys[d] |= PINSIGHT_KEY_INTERVAL_US; /* its own */
+                pinsight_config_own_keys_set(d, PINSIGHT_KEY_INTERVAL_US);
                 fprintf(stderr,
                         "PInsight: Auto-trigger: %s sampling interval_us -> %u\n",
                         domain_info_table[d].name, ma->sampling_target[d]);

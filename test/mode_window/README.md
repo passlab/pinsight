@@ -7,15 +7,17 @@ auto-trigger logic runs off per-region trace counters regardless of any trace
 sink, so the test asserts on PInsight's stderr control messages.
 
 ```bash
-./window_all_test.sh          # builds mode_test.c ($CLANG -fopenmp, default clang-22) and runs 6 cases
+./window_all_test.sh          # builds mode_test.c ($CLANG -fopenmp, default clang-22) and runs 9 cases
 # env: PINSIGHT_LIB=<…/build_omp/libpinsight.so>  OMP_LIB=<…/libomp.so>
 ```
 
 Cases: `first` fires on the fast region (early) vs `all` waits for the slow region
 (late); `window_timeout` standalone; `window_timeout` as the `all` never-fires
 backstop; count-wins-the-race → timer no-ops (regression for the cross-config
-arbiter fix, see `doc/mode_after_timeout_design.md` §10); and the `all`-without-
-timeout startup warning.
+arbiter fix, see `doc/mode_after_timeout_design.md` §10); the `all`-without-
+timeout startup warning; a domain that is OFF stays OFF at a window end, also
+with a `window_timeout` (T7, T8: MPI, so a library without MPI leaves them
+out); and a reload keeps the mode a window end action set (T9).
 
 The HIP end-to-end counterpart (needs an MI300A node) is
 `test/rocm/window_timeout_test.sh` (`make window`).

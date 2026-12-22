@@ -11,24 +11,16 @@
 #include "trace_domain_loader.h"
 
 // Local definition for auto-trigger runtime test (normally in pinsight.c, but
-// pinsight.c is not linked into the test binary)
+// pinsight.c is not linked into the test binary). The rules are in
+// pinsight_domain_window_end() (trace_config.c), which the test does link.
 volatile sig_atomic_t mode_change_requested = 0;
 
 void pinsight_fire_window_end(lexgion_trace_config_t *tc) {
   window_end_action_t *ma = &tc->end_action;
   for (int d = 0; d < num_domain; d++) {
-    domain_trace_mode_t new_mode = ma->mode[d];
-    if (new_mode == PINSIGHT_TRACE_MODE_NONE)
-      continue;
-    if (!domain_trace_config[d].mode_change_fired) {
-      domain_trace_config[d].mode = new_mode;
-      domain_trace_config[d].mode_change_fired = 1;
+    if (pinsight_domain_window_end(d, ma->mode[d]))
       fprintf(stderr, "PInsight: Auto-trigger: %s mode -> %s\n",
-              domain_info_table[d].name,
-              new_mode == PINSIGHT_TRACE_MODE_OFF          ? "OFF"
-              : new_mode == PINSIGHT_TRACE_MODE_MONITORING ? "MONITORING"
-                                                       : "TRACING");
-    }
+              domain_info_table[d].name, pinsight_trace_mode_str(ma->mode[d]));
   }
   mode_change_requested = 1;
 }
@@ -1813,7 +1805,68 @@ void test_window_end_action_runtime() {
           "[PASS] TMA7: end_action triggered both OpenMP and MPI to OFF\n");
     }
 
+    // The OFF is final at once: a reload that the control thread handles
+    // before it gets to this action does not bring a domain back
+    printf("%s TMA7: OFF is final for both (%d %d)\n",
+           domain_off_final[omp_idx] && domain_off_final[mpi_idx] ? "[PASS]"
+                                                                  : "[FAIL]",
+           domain_off_final[omp_idx], domain_off_final[mpi_idx]);
+
     // Restore modes for subsequent tests
+    domain_off_final[omp_idx] = 0;
+    domain_off_final[mpi_idx] = 0;
+    domain_trace_config[omp_idx].mode = PINSIGHT_TRACE_MODE_TRACING;
+    domain_trace_config[omp_idx].mode_change_fired = 0;
+    domain_trace_config[mpi_idx].mode = PINSIGHT_TRACE_MODE_TRACING;
+    domain_trace_config[mpi_idx].mode_change_fired = 0;
+  }
+
+  // --- TMA7b: a domain that is OFF for good is not switched on; the action's
+  // mode is the domain's own value, so the defaults do not replace it ---
+  printf("\n  -- TMA7b: OFF is final for a window end action, and the mode "
+         "it sets is the domain's own --\n");
+  {
+    unsigned int own_omp = domain_own_keys[omp_idx];
+    unsigned int own_mpi = domain_own_keys[mpi_idx];
+    unsigned char final_mpi = domain_off_final[mpi_idx];
+    domain_own_keys[omp_idx] &= ~PINSIGHT_KEY_TRACE_MODE;
+    domain_own_keys[mpi_idx] |= PINSIGHT_KEY_TRACE_MODE;
+    domain_trace_config[mpi_idx].mode = PINSIGHT_TRACE_MODE_OFF;
+    domain_off_final[mpi_idx] = 1;
+
+    lexgion_trace_config_t tc = {0};
+    tc.end_action.mode[omp_idx] = PINSIGHT_TRACE_MODE_MONITORING;
+    tc.end_action.mode[mpi_idx] = PINSIGHT_TRACE_MODE_MONITORING;
+    pinsight_fire_window_end(&tc);
+
+    printf("%s TMA7b: MPI is OFF for good and stays OFF (mode %d)\n",
+           domain_trace_config[mpi_idx].mode == PINSIGHT_TRACE_MODE_OFF
+               ? "[PASS]" : "[FAIL]",
+           (int)domain_trace_config[mpi_idx].mode);
+    printf("%s TMA7b: the action is done for MPI (mode_change_fired %d)\n",
+           domain_trace_config[mpi_idx].mode_change_fired == 1 ? "[PASS]"
+                                                               : "[FAIL]",
+           domain_trace_config[mpi_idx].mode_change_fired);
+    printf("%s TMA7b: OpenMP switched to MONITORING (mode %d), its own value "
+           "(%d)\n",
+           (domain_trace_config[omp_idx].mode ==
+                PINSIGHT_TRACE_MODE_MONITORING &&
+            pinsight_config_key_is_own(omp_idx, PINSIGHT_KEY_TRACE_MODE))
+               ? "[PASS]" : "[FAIL]",
+           (int)domain_trace_config[omp_idx].mode,
+           pinsight_config_key_is_own(omp_idx, PINSIGHT_KEY_TRACE_MODE));
+
+    pinsight_config_resolve_defaults(); // what a reload does at its end
+    printf("%s TMA7b: OpenMP is still MONITORING after the defaults are "
+           "resolved (mode %d)\n",
+           domain_trace_config[omp_idx].mode == PINSIGHT_TRACE_MODE_MONITORING
+               ? "[PASS]" : "[FAIL]",
+           (int)domain_trace_config[omp_idx].mode);
+
+    // Restore
+    domain_off_final[mpi_idx] = final_mpi;
+    domain_own_keys[omp_idx] = own_omp;
+    domain_own_keys[mpi_idx] = own_mpi;
     domain_trace_config[omp_idx].mode = PINSIGHT_TRACE_MODE_TRACING;
     domain_trace_config[omp_idx].mode_change_fired = 0;
     domain_trace_config[mpi_idx].mode = PINSIGHT_TRACE_MODE_TRACING;

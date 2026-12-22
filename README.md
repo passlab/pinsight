@@ -247,10 +247,9 @@ What OFF and STANDBY are in each domain:
   STANDBY: callbacks registered, event mask empty, so the interpreter does
   not call PInsight
 
-A domain that is OFF stays OFF for the rest of the run; start a domain that
-is to be switched on later in STANDBY. At present a window end action
-without INTROSPECT that `max_num_traces` ends does not check this and can
-switch an OFF domain to another mode.
+A domain that is OFF stays OFF for the rest of the run, whatever asks for
+another mode (a reload or a window end action); start a domain that is to be
+switched on later in STANDBY.
 
 What each mode costs per event, in each domain, is measured in
 [doc/user/overhead.md](doc/user/overhead.md). From it: OFF costs nothing in

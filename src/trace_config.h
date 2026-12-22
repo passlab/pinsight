@@ -219,13 +219,17 @@ typedef struct {
  * runtime. STANDBY is the mode for a domain that is to be switched on later.
  *
  * domain_off_final[d] is set once PInsight has read its configuration at
- * start, and after every reload and window action, for each domain whose mode
- * is OFF then. Every place that writes a mode asks
+ * start, and after every reload, for each domain whose mode is OFF then, and
+ * by a window end action that sets a domain to OFF. Every place that writes a mode asks
  * pinsight_domain_mode_request() first: it returns 0, with one message, when
  * the domain is OFF for good and the new mode is another one. */
 extern unsigned char domain_off_final[MAX_NUM_DOMAINS];
 extern int pinsight_domain_mode_request(int domain, domain_trace_mode_t mode);
 extern void pinsight_config_note_off(void);
+/* A window end action sets domain d's mode: the one place for both callers,
+ * the control thread and the program's thread whose region reached
+ * max_num_traces. @return 1 if the mode was switched. */
+extern int pinsight_domain_window_end(int domain, domain_trace_mode_t mode);
 
 /* True if domain is active (MONITORING or TRACING — does lexgion work) */
 #define DOMAIN_TRACE_ACTIVE(mode) ((mode) >= PINSIGHT_TRACE_MODE_MONITORING)
@@ -288,8 +292,13 @@ typedef struct domain_trace_config { // The trace config for a domain
   volatile unsigned long int
       events; // The default event config for the domain, initially copied from
               // domain_info->events
-  volatile int mode_change_fired; // Once-per-domain latch: set when end_action
-                                  // fires, reset on config reload
+  volatile int mode_change_fired; // Once-per-domain latch: set when a window
+                                  // end action has set the mode (or was
+                                  // refused, the domain being OFF for good);
+                                  // reset by a reload that changes the mode
+                                  // or has [RESET Domain.tracing], and at the
+                                  // end of an action that sets a TRACING mode
+                                  // (a new window begins)
   // Parsed node-policy values, indexed the same as domain_info.nodepolicy_keys[].
   // Set from [Domain.tracing]; defaults copied from the DSL-declared defaults.
   volatile pinsight_nodepolicy_val_t nodepolicy[MAX_NUM_NODEPOLICY_KEYS];
@@ -342,9 +351,18 @@ typedef struct pinsight_config_defaults {
 } pinsight_config_defaults_t;
 extern pinsight_config_defaults_t config_defaults;
 
-/* The keys that are domain d's own. Written by the parser and the control
- * thread; the sampler threads read one bit (pinsight_config_key_is_own). */
+/* The keys that are domain d's own. Written by the control thread (reload,
+ * window end action) and by a thread of the program whose region ends a window
+ * (pinsight_domain_window_end), so each write is one atomic operation; the
+ * sampler threads read one bit (pinsight_config_key_is_own). */
 extern volatile unsigned int domain_own_keys[MAX_NUM_DOMAINS];
+static inline void pinsight_config_own_keys_set(int domain, unsigned int keys) {
+  __atomic_or_fetch(&domain_own_keys[domain], keys, __ATOMIC_RELAXED);
+}
+static inline void pinsight_config_own_keys_clear(int domain,
+                                                  unsigned int keys) {
+  __atomic_and_fetch(&domain_own_keys[domain], ~keys, __ATOMIC_RELAXED);
+}
 static inline int pinsight_config_key_is_own(int domain, unsigned int key) {
   return (domain_own_keys[domain] & key) != 0;
 }

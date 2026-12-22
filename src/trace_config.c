@@ -86,6 +86,31 @@ void pinsight_config_note_off(void) {
       domain_off_final[d] = 1;
 }
 
+int pinsight_domain_window_end(int domain, domain_trace_mode_t mode) {
+  domain_trace_config_t *dc = &domain_trace_config[domain];
+  domain_trace_mode_t old_mode = dc->mode;
+  if (mode == PINSIGHT_TRACE_MODE_NONE || mode == old_mode ||
+      dc->mode_change_fired)
+    return 0;
+  int switched = pinsight_domain_mode_request(domain, mode);
+  if (switched) {
+    /* the domain's own value from now on: a reload does not put the mode of
+     * [Tracing.default] back */
+    pinsight_config_own_keys_set(domain, PINSIGHT_KEY_TRACE_MODE);
+    /* final now, not when the control thread notes it: a reload that is
+     * handled together with this action runs before that */
+    if (mode == PINSIGHT_TRACE_MODE_OFF)
+      domain_off_final[domain] = 1;
+    dc->last_mode = old_mode;
+    __atomic_store_n(&dc->mode, mode, __ATOMIC_SEQ_CST);
+  }
+  /* The action is done for this domain, also when the domain is OFF for good:
+   * the control thread, which runs after the program's thread, does not ask
+   * again, and the window's timer sees that the window has ended. */
+  dc->mode_change_fired = 1;
+  return switched;
+}
+
 /* Set the value in effect of every key that is not the domain's own: the
  * default section's value if it wrote the key, the built-in value if not.
  * Called when a whole config file has been parsed. A changed mode is noted
@@ -280,7 +305,7 @@ void setup_config_env() {
     char *val = getenv(env_var);
     if (val) {
       /* the domain's own value: [Tracing.default] does not replace it */
-      domain_own_keys[i] |= PINSIGHT_KEY_TRACE_MODE;
+      pinsight_config_own_keys_set(i, PINSIGHT_KEY_TRACE_MODE);
       if (strcasecmp(val, "OFF") == 0 || strcasecmp(val, "FALSE") == 0 ||
           strcmp(val, "0") == 0) {
         domain_trace_config[i].mode = PINSIGHT_TRACE_MODE_OFF;
@@ -314,7 +339,7 @@ void setup_config_env() {
         v = 0;
       }
       domain_sampling_config[i].interval_us = (unsigned int)v;
-      domain_own_keys[i] |= PINSIGHT_KEY_INTERVAL_US; /* the domain's own */
+      pinsight_config_own_keys_set(i, PINSIGHT_KEY_INTERVAL_US);
     }
   }
 

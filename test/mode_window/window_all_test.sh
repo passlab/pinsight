@@ -116,8 +116,50 @@ EOF
 o=$(run 2 0 10)
 check "warning printed" "$(echo "$o"|grep -c "window_end_trigger='all' with no window_timeout")" "1"
 
+# A window end action follows the rules of every mode switch: a domain that is
+# OFF stays OFF (T7, T8), and the mode it sets is the domain's own value, which
+# a reload keeps (T9).
+if ldd "$PINSIGHT_LIB" | grep -q libmpi; then
+echo "== T7: the count ends the window, MPI is OFF -> MPI stays OFF =="
+cat > "$CFG" <<EOF
+[MPI.tracing]
+    trace_mode = OFF
+[Lexgion.default]
+    max_num_traces = 3
+    window_end_action = MONITORING
+EOF
+o=$(run 30 0 10)
+check "OpenMP switched once"      "$(echo "$o"|grep -c 'OpenMP mode -> MONITORING')" "1"
+check "MPI not switched"          "$(echo "$o"|grep -c 'MPI mode ->')" "0"
+check "the request for MPI is ignored, one message" "$(echo "$o"|grep -c 'MPI domain is OFF for the rest of the run')" "1"
+
+echo "== T8: the same with a window_timeout -> the timer must NO-OP =="
+echo "    window_timeout = 2" >> "$CFG"
+o=$(run 60 50 10)     # the count ends the window at iter 2, the timer wakes at 2 s
+check "count fired"                 "$(echo "$o"|grep -c 'OpenMP mode -> MONITORING')" "1"
+check "window_timeout did NOT fire" "$(echo "$o"|grep -c 'window_timeout (')" "0"
+check "the request for MPI is ignored, one message" "$(echo "$o"|grep -c 'MPI domain is OFF for the rest of the run')" "1"
+else
+echo "== T7, T8: not run ($PINSIGHT_LIB is built without MPI) =="
+fi
+
+echo "== T9: a reload keeps the mode the window end action set =="
+cat > "$CFG" <<EOF
+[Lexgion.default]
+    max_num_traces = 3
+    window_end_action = OpenMP:MONITORING
+EOF
+OUT=$(mktemp /tmp/win_all_out.XXXXXX)
+env LD_PRELOAD="$PRE" PINSIGHT_CONFIG_FILE="$CFG" "$BIN" 60 50 10 >"$OUT" 2>&1 &
+app=$!
+for i in $(seq 100); do grep -q 'iter 10 done' "$OUT" && break; sleep 0.05; done
+echo "    tracing_rate = 1" >> "$CFG"    # a changed file, the same settings
+kill -USR1 $app; wait $app; o=$(cat "$OUT"); rm -f "$OUT"
+check "the file was read again"   "$(echo "$o"|grep -c 'reloading config')" "1"
+check "exactly one switch: OpenMP stayed in MONITORING" "$(echo "$o"|grep -c 'OpenMP mode -> MONITORING')" "1"
+
 rm -f "$CFG"
 echo ""
 if [ "$fails" = 0 ]; then echo "ALL PASS"; else echo "$fails CHECK(S) FAILED"; fi
 [ "$fails" -eq 0 ] || exit 1
-exit 0      # T1 to T6 always run their checks, so a check ran
+exit 0      # T1 to T6 and T9 always run their checks, so a check ran

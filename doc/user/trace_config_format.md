@@ -143,7 +143,7 @@ Additional punit constraints from other domains, separated by commas. **Only app
 #### Domain Tracing Configuration (`Domain.tracing`)
 - **Trace Mode**: `trace_mode = OFF|STANDBY|MONITORING|TRACING` — the domain-wide operating mode. Domain-wide only: not valid in `Domain.PunitKind(Set)` sections (a punit subset cannot have its own mode).
 - **Calling Context**: `calling_context = on|off` — whether the records of the domain's regions carry their calling context. See "Calling Context" below for the levels at which the key can be written.
-  - **OFF is final.** A domain that is `OFF` when PInsight has read its configuration at start (the file, then the `PINSIGHT_TRACE_<DOMAIN>` variables), or that a reload or a window end action switches to `OFF` later, stays `OFF` for the rest of the run, in every domain. A later request for another mode is ignored, with the message `the <Domain> domain is OFF for the rest of the run` (at present with one exception, a window end action without INTROSPECT that `max_num_traces` ends: see "Auto Mode Switch" below). `OFF` means PInsight takes its hooks out of the domain's runtime as far as that runtime allows, and a hook that is out cannot be put back in every runtime. To switch a domain on later, start it in `STANDBY`.
+  - **OFF is final.** A domain that is `OFF` when PInsight has read its configuration at start (the file, then the `PINSIGHT_TRACE_<DOMAIN>` variables), or that a reload or a window end action switches to `OFF` later, stays `OFF` for the rest of the run, in every domain. A later request for another mode is ignored, with the message `the <Domain> domain is OFF for the rest of the run`. `OFF` means PInsight takes its hooks out of the domain's runtime as far as that runtime allows, and a hook that is out cannot be put back in every runtime. To switch a domain on later, start it in `STANDBY`.
   - **A switch takes effect at the next call.** For MPI and CUDA: the mode is read when a call begins, and the end of the call follows what its begin did. A call that is open while the mode is switched keeps the mode it began with, so its begin record has its end record. One exception in CUDA: a switch to `STANDBY` or `OFF` turns the CUDA callbacks off at once, so a call that is open at that instant (a thread blocked in `cudaDeviceSynchronize`, for example) has a begin record and no end record.
   - **In OpenMP a switch takes effect at the next parallel region.** The mode is read when a thread begins a parallel region and is not inside a region tree that is being traced. The region takes that mode for itself and for everything inside it (its implicit tasks on every thread of the team, its worksharing and masked constructs, its barriers, the regions nested in it), to its end:
     - A tree that began in `TRACING` is recorded to its last end record after the mode was lowered. Every begin record has its end record.
@@ -238,11 +238,7 @@ The rule is per key: `[Python.sampling] interval_us = 0` leaves Python's
   `[RESET Domain.sampling]`: deleting the key from the file is not enough,
   because a reload is read on top of the state the process has. A window
   end action that changed a domain's mode counts as that domain's own value
-  in the same way. At present this holds for the resume mode of INTROSPECT
-  and for an action that `window_timeout` ends, not for an action without
-  INTROSPECT that `max_num_traces` ends: after it, a reload gives a domain
-  without a `trace_mode` of its own the mode of `[Tracing.default]` or the
-  built-in one again.
+  in the same way.
 - **A domain that is `OFF` does not come back.** This holds for a mode
   taken from `[Tracing.default]` as for the domain's own, and for
   `[RESET Domain.tracing]` (see "OFF is final" below).
@@ -442,7 +438,7 @@ if (pinsight_get_knob_int && pinsight_get_knob_int("solver_threads") > 0)
 - **Auto Mode Switch**: `window_end_action = MODE` — Action performed when the TRACING window ends (count trigger and/or `window_timeout`). Supports:
   - Shorthand: `window_end_action = MONITORING` (applies to every domain, not only the domain of the lexgion)
   - Explicit per-domain: `window_end_action = OpenMP:MONITORING, MPI:OFF`
-  - A domain that is OFF: the resume mode of INTROSPECT and an action that `window_timeout` ends do not switch it (OFF is final); at present an action without INTROSPECT that `max_num_traces` ends sets the modes without this check and can switch a domain that is OFF to another mode.
+  - A domain that is OFF is not switched (OFF is final): the action's mode for it is ignored, with a message, and the other domains are switched.
   - **INTROSPECT action**: `window_end_action = INTROSPECT:pause:script[:resume_mode]`
     - `pause` — seconds to pause the app before auto-resuming (the INTROSPECT *pause duration*; internally `introspect_pause_duration`). Semantics:
       - `> 0`: pause for N seconds (interruptible by SIGUSR1)

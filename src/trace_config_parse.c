@@ -1230,7 +1230,7 @@ static void parse_key_value(char *line) {
     if (is_default)
       config_defaults.written |= key_bit;
     else
-      domain_own_keys[current_domain_idx] |= key_bit;
+      pinsight_config_own_keys_set(current_domain_idx, key_bit);
   } else if (((current_section_type == SECTION_DOMAIN_TRACING &&
                current_domain_idx >= 0) ||
               (current_section_type == SECTION_DOMAIN_TRACING_PUNIT &&
@@ -1257,7 +1257,8 @@ static void parse_key_value(char *line) {
           domain_trace_config[current_domain_idx].last_mode = old_mode;
           domain_trace_config[current_domain_idx].mode = new_mode;
           /* the domain's own value: [Tracing.default] does not replace it */
-          domain_own_keys[current_domain_idx] |= PINSIGHT_KEY_TRACE_MODE;
+          pinsight_config_own_keys_set(current_domain_idx,
+                                       PINSIGHT_KEY_TRACE_MODE);
           /* Re-arm auto-trigger only when the mode actually changed */
           if (new_mode != old_mode)
             domain_trace_config[current_domain_idx].mode_change_fired = 0;
@@ -1278,7 +1279,8 @@ static void parse_key_value(char *line) {
         if (v >= 0) {
           domain_trace_config[current_domain_idx].calling_context =
               (unsigned char)v;
-          domain_own_keys[current_domain_idx] |= PINSIGHT_KEY_CALLING_CONTEXT;
+          pinsight_config_own_keys_set(current_domain_idx,
+                                       PINSIGHT_KEY_CALLING_CONTEXT);
           warn_python_calling_context(current_domain_idx, v,
                                       "[Python.tracing]");
         }
@@ -1478,7 +1480,7 @@ static void reset_domain_sampling_config(int domain_idx) {
   sc->process_fraction = 1.0f;
   /* no own value left: the domain takes [Sampling.default] again, when the
    * file has been read */
-  domain_own_keys[domain_idx] &= ~PINSIGHT_KEYS_SAMPLING;
+  pinsight_config_own_keys_clear(domain_idx, PINSIGHT_KEYS_SAMPLING);
 }
 
 /* [RESET Domain.tracing]: revert the TRACING instrument's config to
@@ -1502,7 +1504,7 @@ static void reset_domain_trace_config(int domain_idx) {
       pinsight_default_settings(domain_idx);
   /* no own trace_mode left: the domain takes [Tracing.default] again, when
    * the file has been read */
-  domain_own_keys[domain_idx] &= ~PINSIGHT_KEYS_TRACING;
+  pinsight_config_own_keys_clear(domain_idx, PINSIGHT_KEYS_TRACING);
 }
 
 static void reset_lexgion_config(lexgion_trace_config_t *lg) {

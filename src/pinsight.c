@@ -37,21 +37,15 @@ void pinsight_fire_window_end(lexgion_trace_config_t *tc) {
    * and applies the change. The volatile + atomic write ensures other
    * threads see the new mode on their next PINSIGHT_SHOULD_TRACE check.
    * The control thread is still notified so it can run control_apply_all_modes()
-   * (e.g. disable callbacks for zero-overhead MONITORING). */
+   * (e.g. disable callbacks for zero-overhead MONITORING). The rules are those
+   * of the control thread: a domain that is OFF stays OFF (D68), and the new
+   * mode is the domain's own value (pinsight_domain_window_end). */
   if (!ma->introspect) {
-    for (int d = 0; d < MAX_NUM_DOMAINS; d++) {
-      domain_trace_mode_t new_mode = ma->mode[d];
-      if (new_mode == PINSIGHT_TRACE_MODE_NONE) continue;
-      if (!domain_trace_config[d].mode_change_fired &&
-          new_mode != (domain_trace_mode_t)domain_trace_config[d].mode) {
-        domain_trace_config[d].last_mode =
-            (domain_trace_mode_t)domain_trace_config[d].mode;
-        __atomic_store_n(&domain_trace_config[d].mode, new_mode,
-                         __ATOMIC_SEQ_CST);
-        domain_trace_config[d].mode_change_fired = 1;
+    for (int d = 0; d < num_domain; d++) {
+      if (pinsight_domain_window_end(d, ma->mode[d]))
         fprintf(stderr, "PInsight: Auto-trigger (immediate): %s mode -> %s\n",
-                domain_info_table[d].name, pinsight_trace_mode_str(new_mode));
-      }
+                domain_info_table[d].name,
+                pinsight_trace_mode_str(ma->mode[d]));
     }
   }
 

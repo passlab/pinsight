@@ -133,7 +133,7 @@ Each domain (OpenMP, MPI, CUDA, HIP, Python) is in one of four modes. The mode i
 
 INTROSPECT is not a mode: it is a window end action (section 7) that pauses the program and then sets the modes it names.
 
-**OFF is final.** A domain that is OFF once PInsight has read its configuration at start, or that a reload or a window end action switches to OFF later, stays OFF for the rest of the run. A later request for another mode is ignored, with the message `the <Domain> domain is OFF for the rest of the run`; a domain that is to be switched on later starts in STANDBY. At present a window end action without INTROSPECT that fires when a region reaches `max_num_traces` does not apply this rule, and sets its modes in an OFF domain too.
+**OFF is final.** A domain that is OFF once PInsight has read its configuration at start, or that a reload or a window end action switches to OFF later, stays OFF for the rest of the run. A later request for another mode is ignored, with the message `the <Domain> domain is OFF for the rest of the run`; a domain that is to be switched on later starts in STANDBY.
 
 What OFF and STANDBY are in each domain:
 

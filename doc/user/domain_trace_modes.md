@@ -28,10 +28,7 @@ are the cases "TRACING, no session" and "TRACING, session" of
 configuration at start, or that is switched to OFF later, stays OFF for the
 rest of the run, in every domain. A later request for another mode is
 ignored, with the message `the <Domain> domain is OFF for the rest of the
-run`. A domain that is to be switched on later starts in STANDBY. Today
-one writer of a mode does not apply this rule: a window end action without
-INTROSPECT, when a region reaches `max_num_traces`, sets the modes it names
-in an OFF domain too (see "Switching the mode while the program runs").
+run`. A domain that is to be switched on later starts in STANDBY.
 
 ## What a mode is in each domain
 
@@ -140,11 +137,11 @@ by `max_num_traces` with an action other than INTROSPECT is different: the
 program's own thread whose region reached the count writes the new modes,
 in that call, and then wakes the control thread, which does the rest of the
 switch in each domain (CUDA callbacks enabled or disabled, Python's event
-mask changed). Unlike the control thread, this write does not check that
-OFF is final and does not keep the mode as the domain's own value, so today
-it can switch an OFF domain back on, and a later reload gives a domain
-without its own `trace_mode` in the file the mode of `[Tracing.default]`
-(else TRACING) again.
+mask changed). The rules are the same whichever thread writes the mode: a
+domain that is OFF stays OFF, and the mode a window end action sets is the
+domain's own value, so a later reload does not put the mode of
+`[Tracing.default]` back; a reload of a file with a `trace_mode` for the
+domain in `[Domain.tracing]` sets that one.
 
 ### When a switch takes effect
 
@@ -356,9 +353,10 @@ kill -USR1 $PID  # reloads the file
 | What | Where |
 |------|-------|
 | The mode of each domain | `domain_trace_config[d].mode` (`trace_config.h`); `DOMAIN_TRACE_ACTIVE(mode)` is MONITORING or TRACING, `PINSIGHT_SHOULD_TRACE(domain)` is TRACING |
-| OFF is final | `pinsight_domain_mode_request()` and `domain_off_final[]` (`trace_config.c`): every writer of a mode asks first, except `pinsight_fire_window_end()` |
+| OFF is final | `pinsight_domain_mode_request()` and `domain_off_final[]` (`trace_config.c`): every writer of a mode asks first |
 | Reload, window end by `window_timeout`, INTROSPECT | the control thread (`pinsight_control_thread.c`): `control_execute_introspect()` starts the script and pauses, `control_apply_all_modes()` calls each domain's apply function |
 | Window end by `max_num_traces` | `pinsight_fire_window_end()` (`pinsight.c`), called from `lexgion_post_trace_update()` (`pinsight.h`): writes the modes itself unless the action is INTROSPECT, then wakes the control thread |
+| The mode a window end action sets, on either thread | `pinsight_domain_window_end()` (`trace_config.c`) |
 | OpenMP | `ompt_callback.c`: `pinsight_openmp_register()`, the comment "THE MODE OF A REGION TREE" |
 | MPI | `pmpi_mpi.c`: `PMPI_CALL_PROLOGUE`, `PMPI_CALL_EPILOGUE` |
 | CUDA | `cupti_callback.c`: `pinsight_control_cuda_apply_mode()`, `CUPTI_callback_lttng()` |
