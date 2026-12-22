@@ -1,3 +1,4 @@
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,24 +109,62 @@ void on_ompt_callback_sync_region_wait(ompt_sync_region_t a,
 #include "trace_domain_Python.h"
 #endif
 
+/* ---- Counting the results ----
+ * Every check prints a line that begins with [PASS], [FAIL] or [SKIP] (about
+ * 160 places, df_check, and the ternaries of the window tests). printf is
+ * routed through counted_printf, which looks at the formatted text, so every
+ * form is counted; main() prints the totals and returns 1 if a check failed
+ * or was skipped, or if none passed. A SKIP is a failure: this binary always
+ * registers the OpenMP, MPI and CUDA domains, so a skip can only be a bug.
+ * Defining printf is not ISO C (a reserved name); gcc and clang accept it,
+ * and it comes after every #include, so no header sees it. */
+static int n_pass, n_fail, n_skip;
+static int counted_printf(const char *fmt, ...)
+    __attribute__((format(__printf__, 1, 2)));
+static int counted_printf(const char *fmt, ...) {
+  char head[8];
+  va_list ap, ap2;
+  va_start(ap, fmt);
+  va_copy(ap2, ap);
+  vsnprintf(head, sizeof head, fmt, ap); /* the first 7 characters */
+  va_end(ap);
+  if (strncmp(head, "[FAIL]", 6) == 0)
+    n_fail++;
+  else if (strncmp(head, "[PASS]", 6) == 0)
+    n_pass++;
+  else if (strncmp(head, "[SKIP]", 6) == 0)
+    n_skip++;
+  int n = vprintf(fmt, ap2);
+  va_end(ap2);
+  return n;
+}
+#define printf counted_printf
+
+/* Copy doc/trace_config_example.txt to trace_config.txt in the current
+ * directory, from the root of the source tree, from a build directory one
+ * level below it, or from test/trace_config_parse. On failure no
+ * trace_config.txt is left, so that no file of an earlier run is read. */
+static int copy_example_config(void) {
+  static const char *const from[] = {"doc", "../doc", "../../doc"};
+  char cmd[128];
+  for (unsigned i = 0; i < sizeof from / sizeof from[0]; i++) {
+    snprintf(cmd, sizeof cmd,
+             "cp %s/trace_config_example.txt trace_config.txt 2>/dev/null",
+             from[i]);
+    if (system(cmd) == 0)
+      return 0;
+  }
+  unlink("trace_config.txt");
+  return -1;
+}
+
 void test_parsing() {
   // Copy the example file to trace_config.txt (expected by parser)
-  // Copy the example file to trace_config.txt (expected by parser)
-  // Try local 'src' dir first (if running from root), then parallel dir (if
-  // running from build)
-  int ret =
-      system("cp doc/trace_config_example.txt trace_config.txt 2>/dev/null");
-  if (ret != 0) {
-    ret = system(
-        "cp ../doc/trace_config_example.txt trace_config.txt 2>/dev/null");
-  }
-  if (ret != 0) {
-    /* running from test/trace_config_parse (the documented way) */
-    ret = system("cp ../../doc/trace_config_example.txt trace_config.txt");
-  }
-  if (ret != 0) {
-    printf("[WARN] Could not copy trace_config_example.txt, trying local "
-           "create or assume it exists.\n");
+  if (copy_example_config() != 0) {
+    printf("[FAIL] Could not copy doc/trace_config_example.txt to "
+           "trace_config.txt (run from the build directory, the root of the "
+           "source tree, or test/trace_config_parse)\n");
+    return;
   }
 
   // Trigger parsing (trace_config.c:initial_domain_trace_config calls this, but
@@ -515,8 +554,9 @@ void setup_and_test_env() {
   // 2. Call initial_domain_trace_config().
 
   // Refresh trace_config.txt for tests
-  system("cp doc/trace_config_example.txt trace_config.txt 2>/dev/null || cp "
-         "../doc/trace_config_example.txt trace_config.txt");
+  if (copy_example_config() != 0)
+    printf("[FAIL] Setup: could not copy doc/trace_config_example.txt to "
+           "trace_config.txt\n");
   int i;
   for (i = 0; i < num_domain; i++) {
     domain_trace_config[i].events =
@@ -809,8 +849,10 @@ void test_implicit_add() {
     if (strcmp(domain_info_table[i].name, "OpenMP") == 0)
       omp_idx = i;
 
-  if (omp_idx < 0)
+  if (omp_idx < 0) {
+    printf("[FAIL] Implicit SET: the OpenMP domain is not registered\n");
     return;
+  }
 
   // 1. Set specific event State explicitly (turn OFF everything)
   domain_trace_config[omp_idx].events = 0;
@@ -3464,5 +3506,6 @@ int main() {
   test_calling_context();
   test_off_is_final();
 
-  return 0;
+  printf("\n%d passed, %d failed, %d skipped\n", n_pass, n_fail, n_skip);
+  return (n_fail || n_skip || !n_pass) ? 1 : 0;
 }
