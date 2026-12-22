@@ -97,6 +97,18 @@ if (PINSIGHT_OPENMP)
             src/ompt_callback.c
             src/trace_domain_OpenMP.h
             )
+    # libomp to link (libpinsight calls omp_get_thread_num): the linker's
+    # default paths first, so a machine whose libomp.so is there links as with
+    # '-lomp'; else an LLVM installation's lib folder (Ubuntu's libomp-dev puts
+    # libomp.so only in /usr/lib/llvm-<N>/lib); or -DPINSIGHT_OMP_LIBRARY=path
+    file(GLOB PINSIGHT_LLVM_LIB_DIRS /usr/lib/llvm-*/lib /usr/local/opt/llvm/lib)
+    find_library(PINSIGHT_OMP_LIBRARY NAMES omp
+                 PATHS ${PINSIGHT_LLVM_LIB_DIRS} ENV LIBRARY_PATH)
+    if (NOT PINSIGHT_OMP_LIBRARY)
+        message(FATAL_ERROR "PINSIGHT_OPENMP: libomp (libomp.so) not found: install "
+                "LLVM's OpenMP runtime (Ubuntu: libomp-dev), set "
+                "-DPINSIGHT_OMP_LIBRARY=/path/to/libomp.so, or -DPINSIGHT_OPENMP=OFF")
+    endif()
 endif()
 
 ## MPI implementation supporting PMPI
@@ -209,7 +221,7 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(pinsight m dl lttng-ust pthread)
 
 if (PINSIGHT_OPENMP)
-    target_link_libraries(pinsight omp) # no need libomp.so for pinsight
+    target_link_libraries(pinsight ${PINSIGHT_OMP_LIBRARY})
 endif()
 
 if (PINSIGHT_MPI)
@@ -266,6 +278,7 @@ message("============================================================")
 if (PINSIGHT_OPENMP)
     message("Build with OpenMP Support:     TRUE")
     message("    OPENMP_INCLUDE_PATH: ${OPENMP_INCLUDE_PATH}")
+    message("    PINSIGHT_OMP_LIBRARY: ${PINSIGHT_OMP_LIBRARY}")
 else()
     message("Build with OpenMP Support:     FALSE")
 endif()

@@ -22,7 +22,7 @@ jobs:
           - name: OpenMP only
             flags: -DPINSIGHT_CUDA=OFF -DPINSIGHT_MPI=OFF -DPINSIGHT_PYTHON=OFF -DPINSIGHT_CALLING_CONTEXT=OFF
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install packages
         run: |
