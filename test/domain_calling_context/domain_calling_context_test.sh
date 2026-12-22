@@ -126,7 +126,9 @@ M1)
   ok "MPI records whose path does not lead to main" "$(st not_from pmpi main)" 0
   ok "records whose node has no path" "$(st bad)" 0
   ok "nodes with two cct_node records that differ" "$(st node_conflicts)" 0
-  atleast "calls without a walk (the 19 that follow the first in burst())" "$(nowalk)" 15
+  if [ "$(uname -m)" = x86_64 ]; then   # elsewhere every record walks its whole stack
+    atleast "calls without a walk (the 19 that follow the first in burst())" "$(nowalk)" 15
+  else skip "calls without a walk: x86-64 only"; fi
   ;;
 M2)
   echo "== M2: MPI, no key =="

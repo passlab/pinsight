@@ -50,6 +50,10 @@ BT=$(command -v babeltrace2 || command -v babeltrace)
 # a prerequisite of the whole test that this machine or build does not have:
 # exit 77, the code of a skipped test
 skip_all() { echo "calling_context: SKIPPED ($1)"; exit 77; }
+# cc_paths.c has x86-64 assembly, and the checks of stopping a walk early and
+# of records taken without a walk are of x86-64 (elsewhere every record walks
+# its whole stack with libgcc)
+[ "$(uname -m)" = x86_64 ] || skip_all "x86-64 only; this machine is $(uname -m)"
 command -v lttng >/dev/null || skip_all "no lttng"
 [ -n "$BT" ] || skip_all "no babeltrace2 or babeltrace"
 command -v python3 >/dev/null || skip_all "no python3"

@@ -59,12 +59,13 @@ nm -D "$PINSIGHT_LIB" | grep -q ' T pinsight_calling_context$' || skip_all "the 
 S=occtest
 W=$(mktemp -d); trap 'lttng destroy $S >/dev/null 2>&1; rm -rf "$W"' EXIT
 CASES=${*:-O1 O2 O3 O4 O5 O6 O7 O8 O9}
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIP=0
 printf '#include <omp.h>\nint main(void) { return omp_get_max_threads() < 1; }\n' |
   $CLANG -fopenmp -x c -o "$W/omp_probe" - 2>/dev/null || skip_all "$CLANG has no OpenMP runtime (omp.h, libomp)"
 $CLANG -fopenmp -g -O1 -fno-optimize-sibling-calls -o "$W/occ_prog" "$HERE/occ_prog.c" || { echo "compile failed"; exit 1; }
 
 ok() { if [ "$2" = "$3" ]; then echo "  [PASS] $1 ($2)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected $3"; FAIL=$((FAIL+1)); fi; }
+skip() { echo "  [SKIP] $1"; SKIP=$((SKIP+1)); }
 atleast() { if [ "$2" -ge "$3" ]; then echo "  [PASS] $1 ($2, at least $3)"; PASS=$((PASS+1)); else echo "  [FAIL] $1: got $2, expected at least $3"; FAIL=$((FAIL+1)); fi; }
 cfg() { printf '%s\n' "$@" > "$W/cfg"; }
 # run [-nocct] <program arguments>: one traced run; the records with their
@@ -130,7 +131,9 @@ O1)
   ok "cct_node records of one node by one thread, at most" "$(st node_writes)" 1
   # solve() begins the region in relax() three times from one place: the
   # second and the third time the frame OMPT reports is the remembered one
-  ok "regions begun again from the same place, without a walk" "$(nowalk)" 10
+  if [ "$(uname -m)" = x86_64 ]; then   # elsewhere every record walks its whole stack
+    ok "regions begun again from the same place, without a walk" "$(nowalk)" 10
+  else skip "regions begun again from the same place, without a walk: x86-64 only"; fi
   ;;
 O2)
   echo "== O2: no key =="
@@ -235,7 +238,7 @@ O9)
 *) echo "  [FAIL] unknown case $C"; FAIL=$((FAIL+1));;
 esac
 done
-echo "== $PASS passed, $FAIL failed =="
+echo "== $PASS passed, $FAIL failed, $SKIP skipped =="
 [ "$FAIL" -eq 0 ] || exit 1
 [ "$PASS" -gt 0 ] || exit 77   # no check ran
 exit 0

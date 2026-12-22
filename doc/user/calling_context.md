@@ -358,7 +358,14 @@ nothing more, whatever the key says.
   return address is on the stack, and PInsight's own unwinder (see What it
   costs) knows the x86-64 frames only. On another architecture every record
   with calling context walks its whole stack with libgcc: correct, and
-  slower.
+  slower. That includes a parallel region or an MPI call made again from
+  the same place, which takes no walk on x86-64. On x86-64 libgcc's walk
+  costs about 1,200 instructions a frame; on other architectures it has not
+  been measured. The library compiles for aarch64 and ppc64le (checked with
+  clang, not with GCC). There `test/calling_context` reports itself skipped
+  (exit status 77), and `test/openmp_calling_context` and
+  `test/domain_calling_context` skip their checks of records taken without
+  a walk.
 - **A library unloaded and another one loaded at its addresses.** The
   unwinder keeps how to unwind a frame by its code address. PInsight
   defines `dlclose`: when a library is unloaded, every thread makes its
