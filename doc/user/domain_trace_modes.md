@@ -28,7 +28,10 @@ are the cases "TRACING, no session" and "TRACING, session" of
 configuration at start, or that is switched to OFF later, stays OFF for the
 rest of the run, in every domain. A later request for another mode is
 ignored, with the message `the <Domain> domain is OFF for the rest of the
-run`. A domain that is to be switched on later starts in STANDBY.
+run`. A domain that is to be switched on later starts in STANDBY. Today
+one writer of a mode does not apply this rule: a window end action without
+INTROSPECT, when a region reaches `max_num_traces`, sets the modes it names
+in an OFF domain too (see "Switching the mode while the program runs").
 
 ## What a mode is in each domain
 
@@ -67,7 +70,8 @@ In the configuration file, per domain or for all domains:
 
 ```ini
 [Tracing.default]
-    trace_mode = STANDBY        # every domain that does not set its own
+    # every domain that does not set its own
+    trace_mode = STANDBY
 
 [OpenMP.tracing]
     trace_mode = TRACING
@@ -120,9 +124,7 @@ in TRACING:
 
 ## Switching the mode while the program runs
 
-Three things change a mode at run time. All of them go through PInsight's
-control thread, which writes the new mode and returns; it waits for no
-thread of the program.
+Three things change a mode at run time.
 
 1. **A reload of the configuration file.** Edit the file, then
    `kill -USR1 <pid>`. The environment variables are not read again.
@@ -130,6 +132,19 @@ thread of the program.
    `window_timeout` seconds have passed, `window_end_action` sets the modes it
    names (see below).
 3. **The end of an INTROSPECT pause**, which sets the resume mode.
+
+A reload, a window that ends by `window_timeout`, and the end of an
+INTROSPECT pause go through PInsight's control thread, which writes the new
+mode and returns; it waits for no thread of the program. A window that ends
+by `max_num_traces` with an action other than INTROSPECT is different: the
+program's own thread whose region reached the count writes the new modes,
+in that call, and then wakes the control thread, which does the rest of the
+switch in each domain (CUDA callbacks enabled or disabled, Python's event
+mask changed). Unlike the control thread, this write does not check that
+OFF is final and does not keep the mode as the domain's own value, so today
+it can switch an OFF domain back on, and a later reload gives a domain
+without its own `trace_mode` in the file the mode of `[Tracing.default]`
+(else TRACING) again.
 
 ### When a switch takes effect
 
@@ -220,14 +235,24 @@ Test: `test/fork/fork_test.sh`.
 
 A tracing window ends when a region has been traced `max_num_traces` times,
 or after `window_timeout` seconds, whichever comes first.
-`window_end_action` says what happens then:
+`window_end_action` says what happens then, for all domains or per domain:
 
 ```ini
 [Lexgion.default]
     max_num_traces = 100
-    window_end_action = MONITORING                    # all domains
-    window_end_action = OpenMP:MONITORING, MPI:OFF    # per domain
+    # all domains
+    window_end_action = MONITORING
 ```
+
+```ini
+[Lexgion.default]
+    max_num_traces = 100
+    # per domain
+    window_end_action = OpenMP:MONITORING, MPI:OFF
+```
+
+A comment goes on its own line: after a value it is read as part of the
+value. A second `window_end_action` in a section replaces the first.
 
 The keys, the `PINSIGHT_WINDOW` environment variable and the examples are in
 [trace_config_format.md](trace_config_format.md) ("Lexgion Configuration",
@@ -240,37 +265,34 @@ program at the end of the window for an analysis of what was traced:
 |-------|---------|
 | `timeout` | seconds of pause, ended early by SIGUSR1; `0`: no pause; `-1`: until SIGUSR1 |
 | `script` | an analysis script to start; `-`: none |
-| `resume_mode` | the mode after the pause: `OFF`, `STANDBY`, `MONITORING` (default) or `TRACING` |
+| `resume_mode` | the mode after the pause: `OFF`, `STANDBY`, `MONITORING` or `TRACING` for every domain, or `Domain:MODE` pairs (`OpenMP:STANDBY,CUDA:TRACING`). Without it the modes stay as they are |
 
 With `MONITORING`, `STANDBY` or `OFF` as the resume mode the pause happens
-once: nothing is traced afterwards, so the window does not end again. With
-`TRACING` it repeats: trace a window, pause, rotate, trace the next window.
-Each cycle leaves one LTTng archive chunk.
+once: nothing is traced afterwards, so the window does not end again.
+Without a resume mode it also happens once: the modes stay, but a region
+that has reached `max_num_traces` is not traced again. With `TRACING` it
+repeats: trace a window, pause, trace the next window.
 
 ### What INTROSPECT does
 
-When `max_num_traces` is reached and INTROSPECT is configured:
+When the window ends and its action is INTROSPECT:
 
 ```
 ┌─ Application running (TRACING mode) ─────────────┐
-│  Lexgion trace count reaches max_num_traces       │
+│  Lexgion trace count reaches max_num_traces,      │
+│  or window_timeout seconds have passed            │
 └───────────────────────────────────────────────────┘
         │
         ▼
-┌─ 1. lttng rotate ────────────────────────────────┐
-│  Flushes current traces to a completed archive    │
-│  chunk. PInsight parses the rotated chunk path.   │
-└───────────────────────────────────────────────────┘
-        │
-        ▼
-┌─ 2. Launch analysis script (fork + exec) ────────┐
-│  Script receives: <chunk_path> <pid> <config>     │
+┌─ 1. Start the analysis script (posix_spawn) ─────┐
+│  bash <script> <trace_dir> <pid> <config>         │
+│  Not done when the script is "-".                 │
 │  Script can analyze traces, modify config,        │
-│  and send SIGUSR1 to resume early.                │
+│  and send SIGUSR1 to end the pause early.         │
 └───────────────────────────────────────────────────┘
         │
         ▼
-┌─ 3. Pause all app threads ───────────────────────┐
+┌─ 2. Pause all app threads (not if timeout is 0) ─┐
 │  Control thread sets pinsight_app_paused = 1.     │
 │  App threads block at pinsight_check_pause()      │
 │  (condvar wait).                                  │
@@ -280,49 +302,63 @@ When `max_num_traces` is reached and INTROSPECT is configured:
 └───────────────────────────────────────────────────┘
         │
         ▼
-┌─ 4. Resume ──────────────────────────────────────┐
+┌─ 3. Resume ──────────────────────────────────────┐
 │  Control thread sets pinsight_app_paused = 0,     │
 │  broadcasts condvar to wake all app threads.      │
-│  Applies mode_after domain modes.                 │
-│  If SIGUSR1 triggered config reload,              │
-│  re-reads the config file before continuing.      │
+│  Applies the resume modes, if any.                │
+│  With TRACING, the counts start again.            │
 └───────────────────────────────────────────────────┘
 ```
 
-A thread pauses at its next PInsight callback. A thread that makes no call
-PInsight follows does not pause: a thread of a domain in `STANDBY` or `OFF`,
-and a Python thread that runs only functions that are switched off in the
-interpreter (`python_trace_config.md`, section 1.2).
+A thread pauses only where PInsight's code runs: at an MPI call in every
+mode, at the begin of an OpenMP parallel region unless OpenMP was OFF from
+the start, and at a CUDA, HIP or Python event only in MONITORING or
+TRACING. A Python thread that runs only functions that are switched off in
+the interpreter does not pause (`python_trace_config.md`, section 1.2).
+
+A SIGUSR1 during the pause ends the pause and, today, does not reload the
+file: the file is read only when the control thread is woken again after
+the resume, by a second SIGUSR1 for example, so a script that writes the
+file and signals once resumes the program with the old configuration.
+
+PInsight does not rotate or flush the LTTng session at a pause. The pause,
+the script and the resume modes work without a recording session; a script
+that reads traces needs one, and finds what LTTng has written to disk so
+far.
 
 ### Arguments of the analysis script
 
-The analysis script is executed via `fork()` + `execlp()` and receives three positional arguments:
+The analysis script is started with `posix_spawn()` as `bash <script> ...`,
+so it need not be executable. `LD_PRELOAD` and `OMP_TOOL_LIBRARIES` are
+removed from its environment. It receives three positional arguments:
 
 | Argument | Description |
 |----------|-------------|
-| `$1` — chunk_path | Path to the rotated trace chunk (e.g., `/tmp/traces/archives/2026...`) |
-| `$2` — app_pid | PID of the introspecting application (send SIGUSR1 here to resume early) |
-| `$3` — config_file | Path to the PInsight config file (script can modify and signal reload) |
+| `$1` — trace_dir | `$LTTNG_HOME/lttng-traces`, else `$HOME/lttng-traces`: where LTTng writes its sessions by default, not the directory of one session |
+| `$2` — app_pid | PID of the introspecting application (send SIGUSR1 here to end the pause early) |
+| `$3` — config_file | `PINSIGHT_CONFIG_FILE`, else `pinsight_trace_config.txt` (script can modify it and signal a reload) |
 
 Example analysis script:
 ```bash
 #!/bin/bash
-CHUNK=$1; PID=$2; CONFIG=$3
-babeltrace2 "$CHUNK" | python3 analyze.py --output new_config.txt
+# $1 is only LTTng's default folder; take the session's own output
+# directory (with trace.sh: TRACEFILE_DEST, exported before the run)
+TRACES=${MY_TRACE_DIR:-$1}; PID=$2; CONFIG=$3
+babeltrace2 "$TRACES" | python3 analyze.py --output new_config.txt
 cp new_config.txt "$CONFIG"
-kill -USR1 $PID  # resume app with updated config
+kill -USR1 $PID  # ends the pause
+sleep 1          # two signals close together can arrive as one
+kill -USR1 $PID  # reloads the file
 ```
-
-INTROSPECT needs LTTng 2.11 or newer (`lttng rotate`) and a recording
-session.
 
 ## In the code
 
 | What | Where |
 |------|-------|
 | The mode of each domain | `domain_trace_config[d].mode` (`trace_config.h`); `DOMAIN_TRACE_ACTIVE(mode)` is MONITORING or TRACING, `PINSIGHT_SHOULD_TRACE(domain)` is TRACING |
-| OFF is final | `pinsight_domain_mode_request()` and `domain_off_final[]` (`trace_config.c`): every writer of a mode asks first |
-| Reload, window end, INTROSPECT | the control thread (`pinsight_control_thread.c`): `control_apply_all_modes()` calls each domain's apply function |
+| OFF is final | `pinsight_domain_mode_request()` and `domain_off_final[]` (`trace_config.c`): every writer of a mode asks first, except `pinsight_fire_window_end()` |
+| Reload, window end by `window_timeout`, INTROSPECT | the control thread (`pinsight_control_thread.c`): `control_execute_introspect()` starts the script and pauses, `control_apply_all_modes()` calls each domain's apply function |
+| Window end by `max_num_traces` | `pinsight_fire_window_end()` (`pinsight.c`), called from `lexgion_post_trace_update()` (`pinsight.h`): writes the modes itself unless the action is INTROSPECT, then wakes the control thread |
 | OpenMP | `ompt_callback.c`: `pinsight_openmp_register()`, the comment "THE MODE OF A REGION TREE" |
 | MPI | `pmpi_mpi.c`: `PMPI_CALL_PROLOGUE`, `PMPI_CALL_EPILOGUE` |
 | CUDA | `cupti_callback.c`: `pinsight_control_cuda_apply_mode()`, `CUPTI_callback_lttng()` |
@@ -430,6 +466,10 @@ File: [`test/jacobi/trace_config_rate100.txt`](../../test/jacobi/trace_config_ra
 ### INTROSPECT with LULESH
 
 Evaluation was performed using LULESH 2.0 with 4 threads on a 48-core machine.
+At that time PInsight ran `lttng rotate` at each pause and gave the script
+the path of the archive chunk; it no longer does (see "What INTROSPECT
+does"), so a run today prints no `Rotated traces to:` line and makes no
+chunk.
 
 #### Test 1: `INTROSPECT:5:-:MONITORING` (one-shot)
 

@@ -213,8 +213,10 @@ and the actual app binary appears in its own process's bursts.
 
 ```ini
 [Manifest]
-    interval = 10     # seconds between periodic bursts; 0 = lifecycle bursts only
-    libraries = on    # whether a burst lists the loaded libraries
+    # seconds between periodic bursts; 0 = lifecycle bursts only
+    interval = 10
+    # whether a burst lists the loaded libraries
+    libraries = on
 ```
 
 - `libraries`: `on` (default) or `off`. With `off` a burst has no

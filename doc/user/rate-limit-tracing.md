@@ -38,7 +38,7 @@ tracing_rate = 1
 window_end_action = OpenMP:OFF
 ```
 
-`[Lexgion(OpenMP).default]` applies rate-limiting to all OpenMP regions that have no section of their own (`[Lexgion.default]` does the same for every domain). Only the **topmost enclosing region** (e.g., a parallel region) enforces these limits. `window_end_action = OpenMP:OFF` switches only OpenMP; a mode alone (`window_end_action = OFF`) switches every domain.
+`[Lexgion(OpenMP).default]` applies rate-limiting to all OpenMP regions that have no section of their own (`[Lexgion.default]` does the same for every domain). Only the **outermost parallel or teams region** enforces these limits; the regions inside it take its decision. `window_end_action = OpenMP:OFF` switches only OpenMP; a mode alone (`window_end_action = OFF`) switches every domain.
 
 ### Address-level (specific region)
 
@@ -83,37 +83,53 @@ These regions are nested inside parallel/teams. By default, they **piggyback** o
 
 | Region | Callback | Rationale |
 |--------|----------|-----------|
-| **implicit_task** | `implicit_task_begin/end` | Associated with the enclosing parallel region. The implicit_task lexgion exists mainly so non-master threads can access the enclosing task record. Rate-limiting is enforced by the master thread at `parallel_end`. |
+| **implicit_task** | `implicit_task_begin/end` | Associated with the enclosing parallel region. The implicit_task lexgion exists mainly so non-master threads can access the enclosing task record: at `implicit_task_begin` each thread copies the region instance's decision into its own implicit task record. Rate-limiting is done for the parallel region, by the thread that began it. |
 | **sync_region (barrier)** | `sync_region_begin/end` | Inherits tracing decision from the enclosing work or parallel region. |
 
 ## Runtime Rate-Limit Checking
 
 ### How it works
 
-Each lexgion (region instance identified by code address) maintains a `trace_counter` that tracks how many times it has been traced. `lexgion_trace_commit()` increments this counter when a traced execution begins. `lexgion_post_trace_update()`, called when the execution ends, checks if `max_num_traces` has been reached. When reached, the tracing window ends: `pinsight_fire_window_end()` carries out the region's `window_end_action` (e.g., switch to OFF mode).
+Each lexgion (a code region identified by its code address and type; every thread has its own lexgion for a region) maintains a `trace_counter` that tracks how many times it has been traced. When an execution begins, `lexgion_trace_decision_rate()` decides from `trace_starts_at`, `max_num_traces` and `tracing_rate` whether it is traced, and `lexgion_trace_commit()` increments the counter if it is. `lexgion_post_trace_update()`, called when the execution ends, checks if `max_num_traces` has been reached. When reached, the tracing window ends: `pinsight_fire_window_end()` carries out the region's `window_end_action` (e.g., switch to OFF mode).
 
 ### Per-region enforcement rules
 
 #### Parallel / teams regions
 
-Rate-limiting is enforced by the **master thread** at `parallel_end`. The check uses two conditions:
+`parallel` and `teams` share one callback and follow the same rules; a teams region has a lexgion of its own type. Everything is done on the thread that encounters the construct (thread 0 of the new team): the trace decision and the count at `parallel_begin`, the check for the end of the window at `parallel_end`.
 
-1. **Is topmost?** — Walk the lexgion stack parent chain. If no enclosing `parallel_begin` lexgion exists, this is the outermost parallel region → always rate-limited using the domain default config.
-2. **Has address-specific config?** — Check `lgp->trace_config->codeptr == lgp->codeptr_ra`. If true, the user explicitly configured rate-limiting for this specific parallel region → rate-limited independently (even if nested).
+In TRACING, a region decides for itself, and is counted against `max_num_traces`, if either holds:
 
-```
-if (lexgion_has_address_specific_config(lgp) || is_topmost_parallel) {
-    lexgion_post_trace_update(lgp);
+1. **Outermost** — the region does not begin inside a parallel region that PInsight follows in TRACING: the thread is in its initial task, or in a region begun in STANDBY or MONITORING, whose tasks PInsight does not follow. PInsight sees this from the encountering task, which has no PInsight record then. `parallel_begin` keeps the answer in the `nested` flag of the thread's level for the region, and `parallel_end` reads the same flag, so begin and end agree. There is no walk of the lexgion stack.
+2. **Has address-specific config** — `lexgion_has_address_specific_config(lgp)`: `lgp->trace_config->codeptr == lgp->codeptr_ra`, i.e. a `[Lexgion(0x...)]` section has the region's address. Such a region decides for itself even when it is nested.
+
+```c
+/* parallel_begin */
+lexgion_set_trace_config(lgp, OpenMP_domain_index);
+rate_limited = lexgion_has_address_specific_config(lgp) || !nested;
+if (rate_limited ? lexgion_trace_decision_rate(lgp)
+                 : (enc->trace_bit & OPENMP_BIT_TRACED)) { /* the enclosing instance's decision */
+    record->trace_bit = OPENMP_BIT_TRACING | OPENMP_BIT_TRACED;
+    if (rate_limited)
+        lexgion_trace_commit(lgp);                         /* trace_counter++ */
 }
+
+/* parallel_end, same thread; rate_limited again from the level's nested flag */
+if (traced && rate_limited)
+    lexgion_post_trace_update(lgp);                        /* window end at max_num_traces */
 ```
 
-With nested parallel (parallel inside parallel), only the **outermost** parallel triggers rate-limiting by default. The inner parallel is rate-limited only if it has an address-specific config.
+A region that decides for itself takes the rate keys of its `[Lexgion(0x...)]` section, else of `[Lexgion(OpenMP).default]`, else of `[Lexgion.default]`. A nested region without a section of its own takes the decision of the instance it is nested in, read from the thread's implicit task record, and is not counted. So with nested parallel (parallel inside parallel), only the **outermost** parallel is rate-limited by default. A nested region with a section of its own is rate-limited on its own: it can be traced when the instance it is nested in is not.
+
+The counts are per thread, because every thread has its own lexgion for a region. When the threads of an outer team begin the same nested region, each thread counts its own instances, and with `window_end_trigger = first` (the default) the first thread whose count reaches `max_num_traces` ends the window.
+
+An outermost region that begins in MONITORING is only counted as an execution: no decision is made, nothing is counted against `max_num_traces`, and the region ends no window. (A region nested in a region followed in TRACING does not read the mode; it follows the enclosing region.)
 
 #### Work regions (loop, sections, single, distribute, taskloop, masked)
 
 At `work_begin`, PInsight checks `retrieve_lexgion_trace_config(codeptr_ra)`:
-- **Address-specific config exists**: Creates its own lexgion with independent `trace_counter` and rate-limiting.
-- **No address-specific config**: Piggybacks on the enclosing implicit_task lexgion. No independent rate-limiting — the enclosing parallel region handles it.
+- **Address-specific config exists**: Creates its own lexgion with independent `trace_counter` and rate-limiting. A work construct whose address is the address of its parallel region does not get one. (With clang and LLVM's OpenMP runtime, the loop of a combined `parallel for` has an address of its own and gets one.)
+- **No address-specific config**: Piggybacks on the enclosing parallel region: it takes the region instance's decision from the thread's implicit task record, and the region's lexgion for the event switches. No independent rate-limiting — the enclosing parallel region handles it.
 
 At `work_end`, PInsight finds out whether the construct has its own lexgion from the record on top of the stack: it is the construct's own if it is an OpenMP record whose type is the construct's type (loop, sections, single, taskloop, ...; a `masked` likewise):
 ```
@@ -129,7 +145,7 @@ The same pattern applies to **masked** regions.
 
 #### Implicit task
 
-Never independently rate-limited. The implicit_task lexgion exists for non-master threads to access the enclosing task record. Rate-limiting for the parallel region is handled by the master thread at `parallel_end`.
+Never independently rate-limited. The implicit_task lexgion exists for non-master threads to access the enclosing task record. Rate-limiting for the parallel region is done by the thread that began it: the decision and the count at `parallel_begin`, the window end at `parallel_end`.
 
 #### Explicit task (not yet implemented)
 

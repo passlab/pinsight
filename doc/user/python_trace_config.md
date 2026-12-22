@@ -135,7 +135,8 @@ Control the Python domain globally and restrict which Python threads are traced:
 ```ini
 [Python.tracing]
     trace_mode = TRACING
-    Python.thread = (1-4)     # only trace Python threads 1, 2, 3, 4
+    # only trace Python threads 1, 2, 3, 4
+    Python.thread = (1-4)
 ```
 
 ```ini
@@ -241,8 +242,10 @@ Two independent switches choose which record types are traced:
 
 ```ini
 [Python.tracing]
-    pysysmon_py_func = on    # Python function records: function_begin + function_end (default: on)
-    pysysmon_c_func  = on    # C extension call records: c_call_begin + c_call_end (default: on)
+    # Python function records: function_begin + function_end (default: on)
+    pysysmon_py_func = on
+    # C extension call records: c_call_begin + c_call_end (default: on)
+    pysysmon_c_func  = on
 ```
 
 | `pysysmon_py_func` | `pysysmon_c_func` | Records traced |
@@ -296,7 +299,8 @@ too (for example to study start-up time), set:
 
 ```ini
 [Python.tracing]
-    trace_during_import = on    # default: off; expect a much larger trace
+    # default: off; expect a much larger trace
+    trace_during_import = on
 ```
 
 `trace_during_import` is a setting of the domain, not an event: it writes no
@@ -411,8 +415,11 @@ analysis script (e.g., detect hotspots), then resume in TRACING mode:
     window_end_action = INTROSPECT:60:analyze_python_traces.sh:TRACING
 ```
 
-The script receives `<chunk_path> <app_pid> <config_file>` as arguments and
-can use `kill -USR1 <app_pid>` to resume early.
+The script is run as `bash <script> <trace_dir> <app_pid> <config_file>`,
+where `<trace_dir>` is `$LTTNG_HOME/lttng-traces` (else
+`$HOME/lttng-traces`). It can use `kill -USR1 <app_pid>` to end the pause
+early; a new configuration file is read at a second SIGUSR1
+(`domain_trace_modes.md`, "What INTROSPECT does").
 
 ### 1.8 Runtime Reconfiguration via SIGUSR1
 
@@ -449,7 +456,8 @@ limiting; keep OpenMP at full tracing:
 ```ini
 [Python.tracing]
     trace_mode    = TRACING
-    Python.thread = (1)         # main thread only
+    # main thread only
+    Python.thread = (1)
 
 [OpenMP.tracing]
     trace_mode       = TRACING
@@ -457,7 +465,8 @@ limiting; keep OpenMP at full tracing:
 
 [Python.tracing]
     pysysmon_py_func  = on
-    pysysmon_c_func   = off    # skip C bridges to reduce volume
+    # skip C bridges to reduce volume
+    pysysmon_c_func   = off
 
 [Lexgion(Python).default]
     trace_starts_at = 0
@@ -573,13 +582,16 @@ off for all regions, and on for the ones you want:
 
 ```ini
 [Python.tracing]
-    pysysmon_c_func = on          # allowed by the domain
+    # allowed by the domain
+    pysysmon_c_func = on
 
 [Lexgion(Python).default]
-    pysysmon_c_func = off         # off for every function ...
+    # off for every function ...
+    pysysmon_c_func = off
 
 [Lexgion(Python:solver.compute)]
-    pysysmon_c_func = on          # ... except this one
+    # ... except this one
+    pysysmon_c_func = on
 ```
  Event switches can be written bare (`pysysmon_c_func = on`) or as
 `Python.pysysmon_c_func = on`. Rate control works the same as for
@@ -648,10 +660,13 @@ retains ownership.
 # ── Domain event defaults ────────────────────────────────────────────────
 [Python.tracing]
     pysysmon_py_func  = on
-    pysysmon_c_func   = off   # disable C bridge by default
+    # allowed by the domain (the domain is the master switch)
+    pysysmon_c_func   = on
 
 # ── Lexgion defaults ─────────────────────────────────────────────────────
 [Lexgion(Python).default]
+    # C calls off for every function without a section of its own
+    pysysmon_c_func = off
     trace_starts_at = 0
     max_num_traces  = 50
     tracing_rate    = 1
@@ -802,7 +817,8 @@ Named lexgion config, thread filter, rate control, and auto-trigger all compose:
 
 ```ini
 [Lexgion(Python).default]
-    max_num_traces = 0      # suppress all functions by default
+    # suppress all functions by default
+    max_num_traces = 0
 
 # Worker traced only on threads 2-3, max 7 each, auto-drop after
 [Lexgion(Python:worker)] : Python.thread(2-3)

@@ -309,6 +309,7 @@ and been called again in between. The path is the same as with a walk.
 | `omp_thread_num`, `omp_team_num` unsigned, 0 on a thread OpenMP had not used | signed, -1 on such a thread. A view with one row per `omp_thread_num` gets a row -1 for those threads |
 | `omp_thread_num`, `omp_team_num` in `enter_pinsight`, `exit_pinsight` | not in these two records |
 | `omp_team_num` in the OpenMP records | removed on 2026-12-20. It was 0 in every record of a thread OpenMP uses; a record without it costs what one with `calling_context` in its place costs |
+| `work_end_codeptr` in `work_begin`, `masked_end_codeptr` in `masked_begin`, `useless` in the four `parallel_join_sync_*` records | removed on 2026-12-21. They were 0 in every record. `work_end` and `masked_end` still carry the begin and the end address; the join records carry the fields every OpenMP record has, nothing more |
 | no `calling_context` | the OpenMP, MPI and CUDA records have it, 0 unless the configuration turns it on (section 5) |
 | `omp_device_num` | removed |
 | Python records with `python_thread_id` only, PInsight's count of Python threads, main thread 0 | `pid`, `mpirank`, `tid` as in every domain; `python_thread_id` is CPython's id, main thread 1 |

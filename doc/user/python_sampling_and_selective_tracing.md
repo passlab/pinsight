@@ -71,10 +71,12 @@ own).
 
 ```ini
 [Python.tracing]
-    trace_mode = OFF        ; no function records, no cost per call
+    # no function records, no cost per call
+    trace_mode = OFF
 
 [Python.sampling]
-    interval_us = 10000     ; a sample every 10 ms
+    # a sample every 10 ms
+    interval_us = 10000
 ```
 
 or, without a file, `PINSIGHT_TRACE_PYTHON=OFF PINSIGHT_SAMPLING_PYTHON=10000`.
@@ -240,7 +242,8 @@ The same happens to a function that has used up a quota:
 
 ```ini
 [Lexgion(Python).default]
-    max_num_traces = 100        ; the first 100 calls of each function
+    # the first 100 calls of each function
+    max_num_traces = 100
 ```
 
 What to know:

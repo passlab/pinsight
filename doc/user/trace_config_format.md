@@ -44,6 +44,8 @@ config sections split accordingly:
 
 The configuration file consists of sections. Each section targets a specific tracing scope, which could be a Domain or a Code Region/Lexgion. A domain, such as OpenMP, MPI, or CUDA, defines a set of events (omp_parallel_begin, omp_parallel_end, etc.) and a group of parallel units (e.g. team, thread, device for OpenMP). A code region/lexgion enclose a specific piece of code, e.g. a function, a parallel region. 
 
+A line whose first character other than a space is `#` is a comment (`;` does not start one). A comment must be on a line of its own: the text after a value is part of the value, so `trace_mode = OFF   # sampler only` is read as TRACING and `omp_task_create = on   # tasks` as off.
+
 ### Section Header Format
 
 ```ini
@@ -141,7 +143,7 @@ Additional punit constraints from other domains, separated by commas. **Only app
 #### Domain Tracing Configuration (`Domain.tracing`)
 - **Trace Mode**: `trace_mode = OFF|STANDBY|MONITORING|TRACING` — the domain-wide operating mode. Domain-wide only: not valid in `Domain.PunitKind(Set)` sections (a punit subset cannot have its own mode).
 - **Calling Context**: `calling_context = on|off` — whether the records of the domain's regions carry their calling context. See "Calling Context" below for the levels at which the key can be written.
-  - **OFF is final.** A domain that is `OFF` when PInsight has read its configuration at start (the file, then the `PINSIGHT_TRACE_<DOMAIN>` variables), or that a reload or a window end action switches to `OFF` later, stays `OFF` for the rest of the run, in every domain. A later request for another mode is ignored, with the message `the <Domain> domain is OFF for the rest of the run`. `OFF` means PInsight takes its hooks out of the domain's runtime as far as that runtime allows, and a hook that is out cannot be put back in every runtime. To switch a domain on later, start it in `STANDBY`.
+  - **OFF is final.** A domain that is `OFF` when PInsight has read its configuration at start (the file, then the `PINSIGHT_TRACE_<DOMAIN>` variables), or that a reload or a window end action switches to `OFF` later, stays `OFF` for the rest of the run, in every domain. A later request for another mode is ignored, with the message `the <Domain> domain is OFF for the rest of the run` (at present with one exception, a window end action without INTROSPECT that `max_num_traces` ends: see "Auto Mode Switch" below). `OFF` means PInsight takes its hooks out of the domain's runtime as far as that runtime allows, and a hook that is out cannot be put back in every runtime. To switch a domain on later, start it in `STANDBY`.
   - **A switch takes effect at the next call.** For MPI and CUDA: the mode is read when a call begins, and the end of the call follows what its begin did. A call that is open while the mode is switched keeps the mode it began with, so its begin record has its end record. One exception in CUDA: a switch to `STANDBY` or `OFF` turns the CUDA callbacks off at once, so a call that is open at that instant (a thread blocked in `cudaDeviceSynchronize`, for example) has a begin record and no end record.
   - **In OpenMP a switch takes effect at the next parallel region.** The mode is read when a thread begins a parallel region and is not inside a region tree that is being traced. The region takes that mode for itself and for everything inside it (its implicit tasks on every thread of the team, its worksharing and masked constructs, its barriers, the regions nested in it), to its end:
     - A tree that began in `TRACING` is recorded to its last end record after the mode was lowered. Every begin record has its end record.
@@ -175,10 +177,12 @@ is invalid.
 
 ```ini
 [Python.tracing]
-    trace_mode = OFF        ; pure sampler: no sys.monitoring callbacks
+    # pure sampler: no sys.monitoring callbacks
+    trace_mode = OFF
 
 [Python.sampling]
-    interval_us = 10000     ; 100 Hz
+    # 100 Hz
+    interval_us = 10000
 ```
 
 #### Defaults for All Domains (`Tracing.default`, `Sampling.default`)
@@ -197,7 +201,7 @@ Two sections hold the values every domain starts from. Like
    `[Domain.sampling]` section, set by `PINSIGHT_TRACE_<DOMAIN>` or
    `PINSIGHT_SAMPLING_<DOMAIN>`, or set by a window end action that names
    the domain or all domains (`MONITORING`, `OpenMP:OFF`,
-   `Python:sampling=1000`);
+   `Python:sampling=1000`; for a mode, see "Reload" below);
 2. the value written in the default section;
 3. the built-in value (`trace_mode = TRACING`, `interval_us = 0`, ...).
 
@@ -234,7 +238,11 @@ The rule is per key: `[Python.sampling] interval_us = 0` leaves Python's
   `[RESET Domain.sampling]`: deleting the key from the file is not enough,
   because a reload is read on top of the state the process has. A window
   end action that changed a domain's mode counts as that domain's own value
-  in the same way.
+  in the same way. At present this holds for the resume mode of INTROSPECT
+  and for an action that `window_timeout` ends, not for an action without
+  INTROSPECT that `max_num_traces` ends: after it, a reload gives a domain
+  without a `trace_mode` of its own the mode of `[Tracing.default]` or the
+  built-in one again.
 - **A domain that is `OFF` does not come back.** This holds for a mode
   taken from `[Tracing.default]` as for the domain's own, and for
   `[RESET Domain.tracing]` (see "OFF is final" below).
@@ -345,7 +353,8 @@ knob can tune the program without a restart, e.g. the number of threads of
 a parallel region. An INTROSPECT script, which gets the path of the
 configuration file and the pid of the program, can write new values and
 send SIGUSR1. During an INTROSPECT pause the signal only ends the pause;
-the file is read at the next SIGUSR1: send it twice (or once more after
+the file is read the next time the control thread wakes, at a second
+SIGUSR1 or else at the next window end: send it twice (or once more after
 the resume) to have the new values at the resume.
 
 ```ini
@@ -431,16 +440,18 @@ if (pinsight_get_knob_int && pinsight_get_knob_int("solver_threads") > 0)
 > (`window_timeout`, wall-clock seconds) fires, whichever comes first.
 
 - **Auto Mode Switch**: `window_end_action = MODE` — Action performed when the TRACING window ends (count trigger and/or `window_timeout`). Supports:
-  - Shorthand: `window_end_action = MONITORING` (applies to all domains with events in the lexgion)
+  - Shorthand: `window_end_action = MONITORING` (applies to every domain, not only the domain of the lexgion)
   - Explicit per-domain: `window_end_action = OpenMP:MONITORING, MPI:OFF`
+  - A domain that is OFF: the resume mode of INTROSPECT and an action that `window_timeout` ends do not switch it (OFF is final); at present an action without INTROSPECT that `max_num_traces` ends sets the modes without this check and can switch a domain that is OFF to another mode.
   - **INTROSPECT action**: `window_end_action = INTROSPECT:pause:script[:resume_mode]`
     - `pause` — seconds to pause the app before auto-resuming (the INTROSPECT *pause duration*; internally `introspect_pause_duration`). Semantics:
       - `> 0`: pause for N seconds (interruptible by SIGUSR1)
       - `0`: no pause — run the script and immediately continue
       - `-1`: pause indefinitely — only SIGUSR1 resumes the app
-    - `script` — analysis script to launch (`-` = none). Receives `<chunk_path> <app_pid> <config_file>` as arguments.
-    - `resume_mode` — domain mode after resume (default: `MONITORING`). Accepts `OFF`, `STANDBY`, `MONITORING`, or `TRACING`.
-    - When INTROSPECT fires, PInsight automatically runs `lttng rotate` to flush traces, then optionally launches the script, then pauses ALL application threads (via the control thread) until the pause duration elapses or SIGUSR1.
+    - `script` — analysis script to launch (`-` = none). It is started with `bash`, with the arguments `<trace_dir> <app_pid> <config_file>`: `$LTTNG_HOME/lttng-traces` (or `$HOME/lttng-traces`), the process id, and `PINSIGHT_CONFIG_FILE` (or `pinsight_trace_config.txt`). `LD_PRELOAD` and `OMP_TOOL_LIBRARIES` are removed from its environment.
+    - `resume_mode` — domain mode after resume: `OFF`, `STANDBY`, `MONITORING` or `TRACING` for every domain, or `Domain:MODE` pairs. Without it the modes stay as they are.
+    - When INTROSPECT fires, the control thread starts the script (it does not wait for it), then pauses the application until the pause duration elapses or SIGUSR1 arrives, then sets the resume mode. A thread pauses at its next PInsight callback. PInsight does not rotate the LTTng session; the trace directory is where LTTng writes its sessions by default.
+    - SIGUSR1 during the pause ends the pause and, at present, does not reload the configuration file; a second SIGUSR1 does (see `[Knob]`).
 - **Window Timeout**: `window_timeout = N` — End the TRACING window after **N wall-clock seconds** (integer) and perform `window_end_action`, **even if no region reaches `max_num_traces`**. `0`/absent/negative = disabled (default). This is a single per-process backstop handled entirely in the control thread (zero application overhead); the clock starts at process start. Use it standalone for time-windowed capture ("trace the first N seconds, then drop to MONITORING"), or alongside a count trigger as a guaranteed ceiling on TRACING duration.
 - **Count Policy**: `window_end_trigger = first | all` — Which count condition ends the window (default `first`):
   - `first` — the first region to reach `max_num_traces` fires (lowest overhead; biased coverage).
@@ -533,14 +544,14 @@ Set trace mode and punit scope for the OpenMP domain.
 ```
 
 ### 2. Disabling a Domain at Runtime
-Send `kill -USR1 <pid>` after editing the config file to disable OpenMP tracing with zero overhead.
+Send `kill -USR1 <pid>` after editing the config file to stop OpenMP tracing for the rest of the run. Switched OFF while the program runs, OpenMP costs what STANDBY costs (the runtime cannot detach a tool); OFF costs nothing only when the program starts with it.
 ```ini
 [OpenMP.tracing]
     trace_mode = OFF
 ```
 
 ### 2b. STANDBY Mode (Recoverable Low-Overhead)
-Callbacks remain registered but return immediately. Unlike OFF (permanent), STANDBY can be switched back to TRACING via `kill -USR1`.
+No event is looked at: OpenMP and MPI keep their hooks and return at once, CUDA and HIP disable their callbacks, Python's event mask is empty. Unlike OFF (final), STANDBY can be switched back to TRACING via `kill -USR1`.
 ```ini
 [OpenMP.tracing]
     trace_mode = STANDBY
@@ -617,7 +628,7 @@ Remove all `OpenMP.thread(*)` configs without knowing individual sets.
 ```
 
 ### 13. Automatic Mode Switching After Tracing
-Trace 100 executions of each lexgion, then switch all domains to MONITORING.
+Trace every lexgion until the first one has been traced 100 times on a thread, then switch every domain to MONITORING. With the default `window_end_trigger = first`, the window ends for all regions when the first region reaches `max_num_traces`: a region that runs half as often has about 50 traces then. To wait until every region a thread has seen has 100, add `window_end_trigger = all` and a `window_timeout` (example 21).
 ```ini
 [Lexgion.default]
     max_num_traces = 100
@@ -634,7 +645,7 @@ Trace 50 executions of a specific region, then set OpenMP to MONITORING and MPI 
 ```
 
 ### 15. Introspect-Analyze-Resume Workflow
-Trace 100 executions, then introspect for 60 seconds while running an analysis script. The app resumes in TRACING mode after the script sends SIGUSR1 or the timeout expires. PInsight automatically runs `lttng rotate` before launching the script.
+Trace 100 executions, then introspect for 60 seconds while running an analysis script. The app resumes in TRACING mode after the script sends SIGUSR1 or the timeout expires. PInsight does not rotate the LTTng session.
 ```ini
 [Lexgion.default]
     max_num_traces = 100
@@ -740,7 +751,7 @@ Configuration can also be supplied without a file:
 | `PINSIGHT_CONFIG_FILE` | Path to a trace-config file (otherwise `./pinsight_trace_config.txt`). |
 | `PINSIGHT_TRACE_<DOMAIN>` | Override one domain's mode, e.g. `PINSIGHT_TRACE_HIP=MONITORING`. Accepts `OFF`/`STANDBY`/`MONITORING`/`TRACING` (and `ON`/`1`/`TRUE` → TRACING). |
 | `PINSIGHT_SAMPLING_<DOMAIN>` | Override one domain's sampling `interval_us`, e.g. `PINSIGHT_SAMPLING_PYTHON=10000`; `0` = off. |
-| `PINSIGHT_WINDOW` | Configure the default tracing window (replaces `[Lexgion.default]` rate/window/mode-after knobs). |
+| `PINSIGHT_WINDOW` | Configure the default tracing window (replaces `[Lexgion.default]` rate/window/mode-after knobs; with a configuration file, see the grammar below). |
 | `PINSIGHT_MEASURE_ENERGY` | Energy node-policy: `ON`/`OFF`/`ANYONE_PER_NODE`/`LEADER_PER_NODE`. **Overrides** `[Energy] measure`, at start and at every reload, so the file's `measure` has no effect while it is set. Which variant measures is fixed at the first arm (per-run). |
 | `PINSIGHT_NODE_LEADER` | Optional launcher-set hint (`1` on the chosen rank) that designates the node leader for `leader_per_node` policies; otherwise a local-rank env var / MPI is used. |
 
@@ -763,6 +774,11 @@ times out after `window_timeout` seconds, then performs `window_end_action_strin
   `INTROSPECT:pause:script[:resume_mode]`.
 - Example — cap at 50 traces *or* 30 s, then HIP→MONITORING:
   `PINSIGHT_WINDOW=0:50:1:30:HIP:MONITORING`.
+- When a configuration file is read, only the variable's `window_timeout`
+  and the action at that timeout take effect at start; its `start`, `max`
+  and `rate` fields and the action at `max` take effect only after the
+  first reload, for the keys that `[Lexgion.default]` in the file does not
+  write.
 
 > **Old names.** This variable was `PINSIGHT_TRACE_WINDOW` (same grammar)
 > from 2026-06 to 2026-10, and before 2026-06 `PINSIGHT_TRACE_RATE`, with

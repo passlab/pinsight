@@ -107,6 +107,19 @@ vary by 5 to 20 % from run to run, the instruction counts by less than
 [`test/overhead/results/Precision5820.csv`](../../test/overhead/results/Precision5820.csv)
 (`overhead.py --show` prints its tables).
 
+On 2026-12-21 a field that was always 0 was taken out of `work_begin`,
+`masked_begin` and the four join-barrier records (`parallel_join_sync_*`).
+The two recorded cases of `openmp.for.1` were measured again, against the
+code just before the change: 81 instructions fewer in both, 15,605 with a
+session and 16,822 with calling context (the full run had 15,686 and
+16,901). The tables below use these two numbers (in the table of
+instructions, 11,253 more than without PInsight); the other columns of the
+row, and the result file, are from the full run. `openmp.parallel.4` writes
+16 join records per region: about 1,170 instructions fewer per region by the
+cost of a field ("What a field costs" below). That was not measured: the
+script counts no instructions for this unit, and its time moves by more
+than that from run to run.
+
 **Time.** What PInsight adds to one unit, in nanoseconds; in parentheses, as
 a percentage of the unit without PInsight:
 
@@ -127,7 +140,7 @@ a percentage of the unit without PInsight:
 | Unit | Without PInsight | OFF | STANDBY | MONITORING | TRACING, quota used up | TRACING, no session | TRACING, session |
 |---|---|---|---|---|---|---|---|
 | `openmp.parallel.1` | 1,424 | 0 (0 %) | 378 (27 %) | 725 (51 %) | 1,198 (84 %) | 1,315 (92 %) | 7,370 (518 %) |
-| `openmp.for.1` | 4,352 | 0 (0 %) | 237 (5 %) | 237 (5 %) | 1,123 (26 %) | 1,394 (32 %) | 11,334 (260 %) |
+| `openmp.for.1` | 4,352 | 0 (0 %) | 237 (5 %) | 237 (5 %) | 1,123 (26 %) | 1,394 (32 %) | 11,253 (259 %) |
 | `mpi.sendrecv` | 1,279 | 65 (5 %) | 64 (5 %) | 256 (20 %) | 323 (25 %) | 350 (27 %) | 3,698 (289 %) |
 | `cuda.sync` | 3,372 | -19 (-1 %) | -6 (0 %) | 1,524 (45 %) | 1,592 (47 %) | 1,864 (55 %) | 5,613 (166 %) |
 | `python.call` | 516 | 0 (0 %) | 0 (0 %) | 513 (99 %) | 575 (111 %) | 1,712 (332 %) | 6,186 (1,199 %) |
@@ -146,13 +159,15 @@ against a program that was in STANDBY all along:
 **With calling context.** What `calling_context = on` adds to a unit that
 is traced and recorded. The two cases were measured together on
 2026-12-21, after PInsight got its own unwinder (the rows "context" of the
-CSV); the walk with libgcc, before it, is in the last column:
+CSV), except the instructions of `openmp.for.1`, which are from after the
+field was taken out of `work_begin` (see above); the walk with libgcc,
+before it, is in the last column:
 
 | Unit | TRACING, session: ns | with calling context: ns | TRACING, session: instructions | with calling context | Stack walks per unit | with calling context, libgcc's walk (2026-12-20) |
 |---|---|---|---|---|---|---|
 | `openmp.parallel.1` | 865 | 904 | 8,794 | 9,065 | none: the region is begun again from the same place | 902 ns, 9,065 |
 | `openmp.parallel.4` | 3,077 | 3,131 | | | none (the workers take the region's node and hang their own paths under it) | 3,356 ns |
-| `openmp.for.1` | 1,524 | 1,624 | 15,686 | 16,901 | 2 (the loop's begin, its barrier) | 4,247 ns, 41,483 |
+| `openmp.for.1` | 1,524 | 1,624 | 15,605 | 16,822 | 2 (the loop's begin, its barrier) | 4,247 ns, 41,483 |
 | `mpi.sendrecv` | 518 | 535 | 4,978 | 5,115 | none: the call is made again from the same place | 561 ns, 5,115 |
 | `cuda.sync` | 1,013 | 1,092 | 9,020 | 9,683 | 1 | 3,020 ns, 27,810 |
 | `cuda.launch` | 5,886 | 5,953 | | | 2 (the launch, the synchronization) | 10,093 ns |
@@ -201,9 +216,10 @@ With the key off (the default) an OpenMP record costs what it cost before
 2026-12-20: it has the field `calling_context` and no longer has
 `omp_team_num`, which was 0 in every record of an OpenMP thread.
 `openmp.parallel.1` with a session: 8,740 instructions before, 8,794 now;
-`openmp.for.1`: 15,497 and 15,686. A region that is not recorded: 2,609
-and 2,622 with the quota used up, 2,715 and 2,739 without a session. An
-MPI and a CUDA record have one field more than before: `mpi.sendrecv` with
+`openmp.for.1`: 15,497 and 15,686 (15,605 since 2026-12-21, see above). A
+region that is not recorded: 2,609 and 2,622 with the quota used up, 2,715
+and 2,739 without a session. An MPI and a
+CUDA record have one field more than before: `mpi.sendrecv` with
 a session went from 4,827 to 4,976 instructions for its two records,
 `cuda.sync` from 8,821 to 8,985; without a session they are unchanged
 (1,622 and 1,629; 5,199 and 5,237).
@@ -213,8 +229,8 @@ integer fields and nothing else: 946 instructions for a record of one
 field, 1,176 for 4, 1,462 for 8, 1,753 for 12. That is about 870
 instructions per record and 73 per field; each field is a call of its own
 into LTTng's buffer code. Eight numbers written as one array field cost
-963, as much as one field. The four records of `openmp.parallel.1` have 38
-fields, about 2,770 of the 6,060 instructions the records cost. With
+963, as much as one field. The four records of `openmp.parallel.1` have 34
+fields, about 2,480 of the 6,060 instructions the records cost. With
 `calling_context` added and nothing removed the unit was 9,072
 instructions.
 

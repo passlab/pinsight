@@ -1,4 +1,13 @@
-# Design: `pinsight_begin` / `pinsight_end` User Instrumentation API
+# Design: `pinsight_region_begin` / `pinsight_region_end` User Instrumentation API
+
+> **Status: a proposal, not built.** The library has no User domain and no
+> `pinsight_region_begin()` / `pinsight_region_end()`: nothing in `src/` or
+> `CMakeLists.txt` defines them, and a configuration with `[User.tracing]` gets the
+> warning "unknown domain 'User'". The code sketches below use the names the code
+> has today (the lexgion and its record, the trace bit of each instance, the domain
+> DSL); the names that do not exist yet (`User_domain_index`, `register_User_trace_domain()`,
+> the provider `pinsight_user_lttng_ust`, the files of section 8) are proposed. The
+> questions of section 10 are open.
 
 ## Goal
 
@@ -30,8 +39,9 @@ void pinsight_region_end(const char *name);
   addresses like OMPT callbacks. The name string serves as the stable, human-readable identifier.
 - **Name in both begin/end** — enables validation (mismatched begin/end detection) and supports
   interleaved regions across different code paths.
-- **No `type` parameter needed** — for user regions, the class is always `USER_LEXGION` and
-  there's a single type (e.g., `USER_REGION_TYPE = 0`).
+- **No `type` parameter needed** — a lexgion has a domain and a type within the domain
+  (`lexgion_t.domain`, `lexgion_t.type`); for user regions the domain is the User domain
+  and there is a single type (0), as in the Python domain.
 
 ### Alternative: Name + Category
 
@@ -77,15 +87,25 @@ OpenMP regions. The name is then used only for display/config file matching.
 ```c
 void pinsight_region_begin(const char *name) {
     const void *codeptr = __builtin_return_address(0);
-    lexgion_record_t *rec = lexgion_begin(USER_LEXGION, USER_REGION_TYPE, codeptr);
-    // Store name in lexgion on first encounter:
-    if (rec->lgp->name[0] == '\0')
-        strncpy(rec->lgp->name, name, MAX_REGION_NAME_LEN);
-    // ... rate-limit check, LTTng tracepoint ...
+    pinsight_thread_t *t = pinsight_thread_self();
+    lexgion_record_t *rec = lexgion_begin(t, User_domain_index, 0, codeptr);
+    if (rec == NULL)
+        return;                    // lexgion table or stack full
+    lexgion_t *lgp = rec->lgp;
+    // Name for the named sections, once per call site and reload (as the MPI wrapper):
+    if (lgp->name_resolved_gen != config_change_counter) {
+        lgp->name = name;
+        lgp->name_resolved_gen = config_change_counter;
+        lgp->config_change_counter = (unsigned int)-1;  // resolve the config again
+    }
+    // ... rate decision into rec->trace_bit, LTTng tracepoint ...
 }
 ```
 
-**Requires**: Add a `char name[64]` field to `lexgion_t` (only populated for `USER_LEXGION`).
+**Requires**: no new field. `lexgion_t` has `const char *name`, which the Python, MPI and
+CUDA domains set for the named sections. It is a borrowed pointer: the name must stay valid
+while the lexgion uses it. A string literal does; a name built at run time would have to be
+copied by the User domain.
 
 ### Option B: Name-primary (hash table)
 
@@ -107,39 +127,50 @@ changes. The name is supplementary for config matching and trace output.
 
 ## 3. Domain Registration: "User" Domain
 
-### New Domain Index
+### Domain Index
 
-Add `User` as a new domain in the `domain_info_table`:
+A domain gets its index when it is registered: `register_<Domain>_trace_domain()` stores
+`num_domain` in a global (`OpenMP_domain_index`, `MPI_domain_index`, ...) and adds the domain
+to `domain_info_table[]`. The User domain would have `User_domain_index`, set the same way.
 
-```c
-// trace_config.h — extend domain enum comments
-// Domain indices: 0=OpenMP, 1=MPI, 2=CUDA, ..., N=User
-#define PINSIGHT_DOMAIN_USER_IDX  <next available index>   // e.g. 3 or 7
-```
+### Domain definition
 
-### domain_info_table entry
+In the DSL of the other domains, as `src/trace_domain_MPI.h`:
 
 ```c
-// trace_config.c or a new user_domain.c
-domain_info_table[PINSIGHT_DOMAIN_USER_IDX] = (struct domain_info){
-    .name = "User",
-    .num_events = 2,       // begin, end
-    .event_table = { ... },
-    .starting_mode = PINSIGHT_DOMAIN_TRACING,
-    .eventInstallStatus = ...,
-};
+// src/trace_domain_User.h
+#define USER_DOMAIN_DEFINITION                                    \
+  TRACE_DOMAIN_BEGIN("User", TRACE_EVENT_ID_NATIVE)               \
+  TRACE_SUBDOMAIN_BEGIN("region")                                 \
+  TRACE_EVENT("pinsight_region", 1, 0, NULL)                      \
+  TRACE_SUBDOMAIN_END()                                           \
+  TRACE_DOMAIN_END()
+
+static inline struct domain_info *register_User_trace_domain(void) {
+  User_domain_index = num_domain;
+  // bind the TRACE_IMPL_* macros and expand USER_DOMAIN_DEFINITION,
+  // as register_MPI_trace_domain() does
+  domain_info_table[User_domain_index].starting_mode = PINSIGHT_TRACE_MODE_TRACING;
+  return &domain_info_table[User_domain_index];
+}
 ```
+
+`initial_setup_config()` (`trace_config.c`) calls it, under `#ifdef PINSIGHT_USER`, next to
+the other `register_*_trace_domain()` calls. One event covers the begin and the end record,
+as one MPI function does: the end record is written if and only if the begin record was.
 
 ### Environment Variable
 
 ```bash
 PINSIGHT_TRACE_USER=TRACING    # (default)
 PINSIGHT_TRACE_USER=MONITORING # bookkeeping only
-PINSIGHT_TRACE_USER=OFF        # skip entirely
+PINSIGHT_TRACE_USER=STANDBY    # nothing done, can be switched on later
+PINSIGHT_TRACE_USER=OFF        # skip entirely, for the rest of the run
 ```
 
-This gives users domain-level control (OFF/MONITORING/TRACING) for all user-instrumented regions,
-just like `PINSIGHT_TRACE_OPENMP`.
+This gives users domain-level control for all user-instrumented regions, just like
+`PINSIGHT_TRACE_OPENMP`. It needs no code: `setup_config_env()` reads
+`PINSIGHT_TRACE_<DOMAIN>` for every registered domain.
 
 ---
 
@@ -154,14 +185,16 @@ LTTNG_UST_TRACEPOINT_EVENT(
     pinsight_user_lttng_ust,
     region_begin,
     LTTNG_UST_TP_ARGS(
+        const pinsight_thread_t *, t,
         const char *, region_name,
         const void *, codeptr,
         unsigned int, record_id,
         unsigned int, counter
     ),
     LTTNG_UST_TP_FIELDS(
-        COMMON_LTTNG_UST_TP_FIELDS_GLOBAL
-        COMMON_LTTNG_UST_TP_FIELDS_OMP
+        COMMON_LTTNG_UST_TP_FIELDS_PROCESS
+        COMMON_LTTNG_UST_TP_FIELDS_THREAD_OF(t)
+        COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM_OF(t)
         lttng_ust_field_string(region_name, region_name)
         lttng_ust_field_integer_hex(unsigned long, codeptr, (unsigned long)codeptr)
         lttng_ust_field_integer(unsigned int, record_id, record_id)
@@ -173,14 +206,16 @@ LTTNG_UST_TRACEPOINT_EVENT(
     pinsight_user_lttng_ust,
     region_end,
     LTTNG_UST_TP_ARGS(
+        const pinsight_thread_t *, t,
         const char *, region_name,
         const void *, codeptr,
         unsigned int, record_id,
         unsigned int, counter
     ),
     LTTNG_UST_TP_FIELDS(
-        COMMON_LTTNG_UST_TP_FIELDS_GLOBAL
-        COMMON_LTTNG_UST_TP_FIELDS_OMP
+        COMMON_LTTNG_UST_TP_FIELDS_PROCESS
+        COMMON_LTTNG_UST_TP_FIELDS_THREAD_OF(t)
+        COMMON_LTTNG_UST_TP_FIELDS_OMP_THREAD_NUM_OF(t)
         lttng_ust_field_string(region_name, region_name)
         lttng_ust_field_integer_hex(unsigned long, codeptr, (unsigned long)codeptr)
         lttng_ust_field_integer(unsigned int, record_id, record_id)
@@ -190,10 +225,16 @@ LTTNG_UST_TRACEPOINT_EVENT(
 ```
 
 **Key fields**:
+- `pid`, `mpirank` (in a build with MPI), `tid` and `omp_thread_num` (in a build with
+  OpenMP) — what the records of every domain carry
+  (`common_tp_fields_global_lttng_ust_tracepoint.h`); the event takes the calling thread's
+  object `t` as its first argument, as the OpenMP and MPI events do
 - `region_name` — the user-specified string identifier
 - `codeptr` — call site address for symbol resolution
 - `record_id` — links begin/end pairs (from lexgion counter)
 - `counter` — total invocation count
+
+Whether the records also carry the `calling_context` field, as the MPI records do, is open.
 
 **LTTng session**: `lttng enable-event -u 'pinsight_user_lttng_ust:*'`
 
@@ -230,6 +271,11 @@ would use the same form:
     window_end_action = MONITORING
 ```
 
+Today, without a User domain, the parser warns about `[User.tracing]` and ignores it, and
+ignores `[Lexgion(User).default]` without a word. It reads `[Lexgion(User:solver_phase)]` in
+the form `[Lexgion(file:name)]`: a section for every region named `solver_phase` whose source
+file name begins with `User`, or that has no source file name (an MPI call, a CUDA function).
+
 ### Config Resolution Order
 
 ```
@@ -261,10 +307,10 @@ is resolved, as the MPI and CUDA callbacks do.
 
 | Feature | Behavior with User Regions |
 |---------|---------------------------|
-| **Rate-limiting** (`max_num_traces`, `tracing_rate`) | Works — same `trace_bit` mechanism |
+| **Rate-limiting** (`max_num_traces`, `tracing_rate`) | Works — the same decision as in the other domains, kept in the trace bit of the instance's record (`lexgion_record_t.trace_bit`) |
 | **Mode switching** (`window_end_action`) | Works — triggers when user region hits `max_num_traces` |
-| **INTROSPECT action** | Works — runs the script and pauses the application when user region limit reached |
-| **Event filtering** | Not applicable (User domain has only begin/end events) |
+| **INTROSPECT action** | Works — runs the script and pauses the application when user region limit reached. Today a SIGUSR1 sent during the pause ends the pause without reading the file; the file is read the next time the control thread wakes, for example at a second SIGUSR1 |
+| **Event filtering** | Not applicable (the User domain has one event, for the begin and end records) |
 | **SIGUSR1 reload** | Works — `[User.tracing]` trace_mode changes take effect on reload |
 | **Domain OFF** | `PINSIGHT_TRACE_USER=OFF` → `pinsight_region_begin()` returns early |
 
@@ -274,36 +320,44 @@ is resolved, as the MPI and CUDA callbacks do.
 
 ### pinsight_region_begin()
 
+Modeled on the MPI wrapper (`PMPI_CALL_PROLOGUE` / `PMPI_CALL_EPILOGUE` in `pmpi_mpi.c`):
+rate control in three steps (decide and commit when the instance begins, check the window
+when it ends; see `pinsight.h`), and the decision kept in the instance's record.
+
 ```c
 void pinsight_region_begin(const char *name) {
-    // 1. Domain kill-switch
-    if (domain_default_trace_config[PINSIGHT_DOMAIN_USER_IDX].mode
-        == PINSIGHT_DOMAIN_OFF)
+    pinsight_check_pause();                    // cooperative pause for INTROSPECT
+
+    // 1. OFF and STANDBY: nothing is done, nothing is pushed
+    if (!DOMAIN_TRACE_ACTIVE(domain_trace_config[User_domain_index].mode))
         return;
 
-    // 2. Push lexgion (reuses existing infrastructure)
+    // 2. Count the execution and push its record (reuses existing infrastructure)
+    pinsight_thread_t *t = pinsight_thread_self();
+    pinsight_thread_bind(t, User_domain_index, -1);
     const void *codeptr = __builtin_return_address(0);
-    lexgion_record_t *rec = lexgion_begin(USER_LEXGION, 0, codeptr);
+    lexgion_record_t *rec = lexgion_begin(t, User_domain_index, 0, codeptr);
+    if (rec == NULL)
+        return;                                // lexgion table or stack full
     lexgion_t *lgp = rec->lgp;
 
-    // 3. Store name on first encounter
-    if (lgp->name[0] == '\0')
-        strncpy(lgp->name, name, sizeof(lgp->name) - 1);
+    // 3. The name for the named sections, once per call site and reload
+    if (lgp->name_resolved_gen != config_change_counter) {
+        lgp->name = name;
+        lgp->filename_hint = NULL;
+        lgp->name_resolved_gen = config_change_counter;
+        lgp->config_change_counter = (unsigned int)-1;  // resolve the config again
+    }
 
-    // 4. Resolve trace config (uses name-based lookup for User domain)
-    if (lgp->trace_config == NULL)
-        lgp->trace_config = lexgion_set_trace_config(lgp, PINSIGHT_DOMAIN_USER_IDX);
-
-    // 5. Rate-limit check
-    lgp->counter++;
-    int trace_bit = lexgion_set_rate_trace_bit(lgp);
-    lgp->trace_bit = trace_bit;
-
-    // 6. Emit LTTng tracepoint
-    if (trace_bit && PINSIGHT_SHOULD_TRACE(PINSIGHT_DOMAIN_USER_IDX)) {
-        lttng_ust_tracepoint(pinsight_user_lttng_ust, region_begin,
+    // 4. TRACING: decide (resolves the config: address, name, [Lexgion(User).default],
+    //    [Lexgion.default]; event switch; punit set; rate keys), commit, write the record.
+    //    MONITORING only counts (step 2).
+    if (PINSIGHT_SHOULD_TRACE(User_domain_index) &&
+        lexgion_trace_decision_domain_event(lgp, User_domain_index, 0)) {
+        rec->trace_bit = 1;                    // the decision of this instance
+        lexgion_trace_commit(lgp);             // trace_counter++
+        lttng_ust_tracepoint(pinsight_user_lttng_ust, region_begin, t,
                              name, codeptr, rec->record_id, lgp->counter);
-        lexgion_post_trace_update(lgp);
     }
 }
 ```
@@ -312,29 +366,41 @@ void pinsight_region_begin(const char *name) {
 
 ```c
 void pinsight_region_end(const char *name) {
-    if (domain_default_trace_config[PINSIGHT_DOMAIN_USER_IDX].mode
-        == PINSIGHT_DOMAIN_OFF)
+    pinsight_thread_t *t = pinsight_thread_self();
+
+    // The end obeys the begin: it ends the record its begin pushed and reads
+    // no mode. No User record on top: the begin pushed nothing.
+    if (!lexgion_top_is_domain(t, User_domain_index))
         return;
-
+    unsigned int trace_bit = top_lexgion(t)->trace_bit;
     unsigned int record_id;
-    lexgion_t *lgp = pop_lexgion(&record_id);
-    if (!lgp) return;
+    lexgion_t *lgp = pop_lexgion(t, &record_id);
+    lgp->end_codeptr_ra = __builtin_return_address(0);
 
-    if (lgp->trace_bit && PINSIGHT_SHOULD_TRACE(PINSIGHT_DOMAIN_USER_IDX)) {
-        lttng_ust_tracepoint(pinsight_user_lttng_ust, region_end,
+    if (trace_bit) {
+        lttng_ust_tracepoint(pinsight_user_lttng_ust, region_end, t,
                              name, lgp->codeptr_ra, record_id, lgp->counter);
+        lexgion_post_trace_update(lgp);        // window end at max_num_traces
     }
 }
 ```
+
+The end has another call site than the begin, so it cannot find its record by address as
+the MPI wrapper does (`lexgion_end_match_bit()`). If a begin pushed nothing (STANDBY, a full
+table) inside an open user region, the end above pops the enclosing region's record; matching
+the name (question 1 of section 10) would tell the two apart.
 
 ---
 
 ## 7. Thread Safety
 
-- `pinsight_thread_data` is already `__thread` — per-thread lexgion stack is lock-free
+- Each thread's lexgion stack and lexgion table are in its own `pinsight_thread_t`
+  (`pinsight_thread_self()`), so begin and end take no lock
 - `find_lexgion()` lookup is per-thread (no shared state)
-- Name-based config lookup is read-only after init (config file parsed once at startup)
-- The existing `config_reload_requested` + deferred reload mechanism handles SIGUSR1
+- Name-based config lookup reads the config table, which only the control thread writes, at a
+  reload; a lexgion resolves its config again when `config_change_counter` has changed, as in
+  the other domains
+- The control thread handles SIGUSR1 and reloads the file (`pinsight_control_thread.c`)
 
 ---
 
@@ -345,16 +411,17 @@ void pinsight_region_end(const char *name) {
 | `src/pinsight_user.h` | Public API header: `pinsight_region_begin()` / `pinsight_region_end()` |
 | `src/pinsight_user.c` | Implementation + `LTTNG_UST_TRACEPOINT_CREATE_PROBES` |
 | `src/user_lttng_ust_tracepoint.h` | LTTng tracepoint definitions for User domain |
+| `src/trace_domain_User.h` | Domain definition in the DSL and `register_User_trace_domain()`, as `src/trace_domain_MPI.h` |
 
 ### Changes to existing files
 
 | File | Change |
 |------|--------|
-| `pinsight.h` | Add `char name[64]` to `lexgion_t` (for USER_LEXGION only) |
-| `trace_config.h` | Add `PINSIGHT_DOMAIN_USER_IDX` |
-| `trace_config.c` | Register "User" in `domain_info_table[]`, parse `PINSIGHT_TRACE_USER` env |
-| `trace_config_parse.c` | Support name-based `[Lexgion(User).region_name]` sections |
-| `CMakeLists.txt` | Add `pinsight_user.c` to build, add `PINSIGHT_USER` compile flag |
+| `pinsight.h` | None: `lexgion_t` has `const char *name`, and each instance's record has its trace bit |
+| `trace_config.c` | Call `register_User_trace_domain()` in `initial_setup_config()`; `PINSIGHT_TRACE_USER` needs no code |
+| `trace_config_parse.c` | None: it reads `[User.tracing]`, `[Lexgion(User).default]` and `[Lexgion(User:name)]` once the domain is registered |
+| `pinsight_config.h.cmake.in` | `#cmakedefine PINSIGHT_USER`, as for the other domains |
+| `CMakeLists.txt` | Add `pinsight_user.c` to build, add a `PINSIGHT_USER` option |
 
 ---
 
@@ -381,6 +448,9 @@ call timestep(...)
 call pinsight_region_end("timestep"//C_NULL_CHAR)
 ```
 
+The Fortran name is a temporary string, so the User domain would have to copy it (see the
+borrowed `lgp->name` in section 2).
+
 ---
 
 ## 10. Open Questions for User
@@ -389,7 +459,7 @@ call pinsight_region_end("timestep"//C_NULL_CHAR)
    it just pop the lexgion stack (simpler but no mismatch detection)?
 
 2. **Nesting**: Should nested user regions be supported? The lexgion stack
-   already supports depth 16, but naming collisions need consideration:
+   already supports depth 256 (`MAX_LEXGION_STACK_DEPTH`), but naming collisions need consideration:
    ```c
    pinsight_region_begin("outer");
    pinsight_region_begin("inner");  // fine — different name, different codeptr

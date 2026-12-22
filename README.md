@@ -13,11 +13,11 @@ PInsight is a lightweight, dynamic tracing and in-situ performance analysis fram
 
 - **Multi-domain tracing** — Unified tracing of OpenMP ([OMPT][ompt]), MPI ([PMPI][pmpi]), CUDA ([CUPTI][cupti]), AMD HIP/ROCm ([ROCTracer][roctracer]), and Python ([`sys.monitoring`][sysmon]) events on a single LTTng timeline
 - **Asynchronous trace collection** — LTTng UST ring buffers decouple trace emission from disk I/O; near-zero overhead when no session is active
-- **4-mode trace hierarchy** — OFF → STANDBY → MONITORING → TRACING, each adding exactly one layer of cost
+- **4-mode trace hierarchy** — OFF → STANDBY → MONITORING → TRACING, each adding a layer of cost (in MPI, and in OpenMP switched OFF while running, OFF costs what STANDBY costs)
 - **Statistical sampling (second instrument)** — Per-domain periodic stack sampling, independent of the trace-mode ladder (`[Domain.sampling] interval_us` or `PINSIGHT_SAMPLING_<DOMAIN>`); Python interpreter stacks today, more domains planned. Run PInsight as a pure sampler with `trace_mode = OFF` + a sampling interval
 - **Rate-limited tracing** — Per-region rate control (trace N-of-M executions) to reduce redundant data by orders of magnitude
 - **Automatic mode switching** — Transition domains to lower-overhead modes after sufficient traces are collected
-- **In-situ introspection (INTROSPECT)** — Automatically rotate traces, launch an analysis script, pause execution, and resume with optimized configuration — all without human intervention
+- **In-situ introspection (INTROSPECT)** — Automatically launch an analysis script, pause execution, and resume with optimized configuration — all without human intervention
 - **Cyclic introspection** — Repeat the trace→analyze→tune cycle throughout a long-running application via generation-based counter reset
 - **Runtime reconfiguration** — Edit the config file and send `SIGUSR1` to hot-reload tracing parameters, domain modes, and event filters
 
@@ -128,6 +128,14 @@ The `scripts/trace.sh` script automates LTTng session setup:
 Usage: trace.sh TRACEFILE_DEST TRACE_NAME PINSIGHT_LIB LD_LIBRARY_PATH_PREPEND PROG_AND_ARGS...
 ```
 
+It creates a session named `<TRACE_NAME>-tracing-session`, enables every
+PInsight provider, runs the program with the library preloaded, and
+destroys the session when it ends, also when the script is interrupted.
+Every `lttng` command it runs names that session, so it leaves your other
+sessions alone; if a session of that name exists already, it stops without
+touching it. With fewer than five arguments it prints its usage, with the
+optional variables `TRACE_SUBBUF_SIZE` and `TRACE_DUMP_TXT`.
+
 **Examples:**
 
 ```bash
@@ -210,12 +218,45 @@ babeltrace2 ./my-traces | wc -l
 
 Each domain can operate in one of four modes:
 
-| Mode | Callbacks | Lexgion tracking | LTTng output | Overhead | Reversible |
-|------|-----------|-----------------|-------------|----------|------------|
-| **OFF** | Deregistered | ❌ | ❌ | Zero | No (permanent) |
-| **STANDBY** | Immediate return | ❌ | ❌ | ~2ns | Yes |
-| **MONITORING** | Active | ✅ Count + LRU | ❌ | ~20ns | Yes |
-| **TRACING** | Active | ✅ Full | ✅ | ~50-200ns | Yes |
+| Mode | Hooks into the runtime | Lexgion tracking | LTTng output | Reversible |
+|------|-----------|-----------------|-------------|------------|
+| **OFF** | Taken out as far as the runtime allows (below) | ❌ | ❌ | No (final) |
+| **STANDBY** | Kept where a later switch needs them (none in HIP, below); no event is looked at | ❌ | ❌ | Yes |
+| **MONITORING** | Active | ✅ Count + LRU | ❌ | Yes |
+| **TRACING** | Active | ✅ Full | ✅ | Yes |
+
+What OFF and STANDBY are in each domain:
+
+- **OpenMP**: a callback, once registered, is never removed. OFF at start:
+  PInsight does not attach to the OpenMP runtime (the tool's initializer
+  returns 0). OFF set while the program runs: as STANDBY, because the
+  runtime cannot detach a tool then. STANDBY from the start: only
+  `parallel_begin` and the two thread callbacks are registered; a parallel
+  region that begins in a higher mode registers the callbacks that mode
+  needs, and they stay registered after a switch back to STANDBY
+- **CUDA**: OFF at start: no CUPTI subscription. OFF set later: every
+  callback disabled, then `cuptiUnsubscribe`. STANDBY: subscribed, every
+  callback disabled
+- **HIP**: OFF and STANDBY: the ROCTracer callbacks of the HIP calls are
+  disabled (not enabled at all when the program starts in one of them), and
+  there is no activity pool
+- **MPI**: the PMPI wrappers cannot be taken out; a wrapper tests the mode
+  and calls the PMPI function, so OFF costs what STANDBY costs
+- **Python**: OFF at start: nothing registered with `sys.monitoring`. OFF
+  set later: event mask cleared, callbacks unregistered, tool id freed.
+  STANDBY: callbacks registered, event mask empty, so the interpreter does
+  not call PInsight
+
+A domain that is OFF stays OFF for the rest of the run; start a domain that
+is to be switched on later in STANDBY. At present a window end action
+without INTROSPECT that `max_num_traces` ends does not check this and can
+switch an OFF domain to another mode.
+
+What each mode costs per event, in each domain, is measured in
+[doc/user/overhead.md](doc/user/overhead.md). From it: OFF costs nothing in
+Python and CUDA's runtime calls, nothing in OpenMP when it is OFF from the
+start, and a few instructions in MPI; a record costs 150 to 200 ns in OpenMP, MPI and CUDA, and about 210 to 250 ns
+in Python (Intel Xeon W-2133).
 
 ### Environment Variables
 
@@ -319,8 +360,12 @@ there is deliberately no on/off key — enabling the LTTng provider is the switc
 
 ```ini
 [Manifest]
-    interval = 10    # seconds between periodic bursts; 0 = startup/transition bursts only (default: 10)
+    # seconds between periodic bursts; 0 = startup/transition bursts only (default: 10)
+    interval = 10
 ```
+
+A comment goes on a line of its own: text after a value is part of the
+value.
 
 See the user guide: [`doc/user/manifest.md`](doc/user/manifest.md).
 
@@ -330,7 +375,11 @@ Domain modes and tracing options can be changed at runtime without restarting:
 
 1. Edit the config file
 2. Send `kill -USR1 <pid>` to the running application
-3. PInsight re-reads the config and re-registers/deregisters callbacks dynamically
+3. PInsight's control thread re-reads the config and applies the modes:
+   it turns the CUDA and HIP callbacks on or off, and has Python's event
+   mask changed on the main thread at its next safe point; an MPI wrapper reads the new mode at its next call, and OpenMP at
+   the next parallel region, where it registers the callbacks a higher mode
+   needs (see "Domain Trace Modes" above)
 
 ---
 
@@ -345,7 +394,6 @@ Application running (TRACING mode)
   │
   ├─ Lexgion reaches max_num_traces ──→ Control thread triggered
   │                                      │
-  │                                      ├─ lttng rotate (flush traces)
   │                                      ├─ posix_spawn(analysis_script)
   │                                      ├─ Application PAUSED
   │                                      │
@@ -353,12 +401,20 @@ Application running (TRACING mode)
   │                                      │  writes new config,
   │                                      │  sends SIGUSR1 to resume
   │                                      │
-  │                                      ├─ Config reloaded
   │                                      ├─ Application RESUMED
-  │                                      └─ Domain modes applied
+  │                                      ├─ Resume modes applied
+  │                                      └─ Config read when the control thread wakes again
   │
   └─ If resume_mode = TRACING: cycle repeats (cyclic introspection)
 ```
+
+The script is run as `bash <script> <traces> <pid> <config>`: `<traces>` is
+`$LTTNG_HOME/lttng-traces` (else `$HOME/lttng-traces`), `<pid>` the process
+id of the application, `<config>` the path of the configuration file. A
+SIGUSR1 during the pause only ends the pause; the file is read the next
+time the control thread wakes, at a second SIGUSR1 or else at the next
+window end, so a script that writes a new configuration and ends the pause
+sends the signal twice.
 
 ### Configuration
 
@@ -395,14 +451,23 @@ Cycle 3: ...
 
 ### OpenMP Events (via OMPT)
 - Thread begin/end, parallel begin/end, implicit task begin/end
-- Work constructs (`omp for`, `sections`, `single`, `distribute`), masked/master
-- Synchronization: barriers, taskwait, taskgroup, sync_region_wait
-- Tasks: task_create, task_schedule
-- Target offload, device init/finalize/load/unload
+- Worksharing constructs (loop, sections, single, workshare, distribute, taskloop, scope), masked/master
+- Barriers: the join barrier, explicit barriers, the implicit barrier of a
+  worksharing construct (taskwait, taskgroup and reduction write no record)
+
+The other OpenMP events (tasks, target, locks, ...) are declared for the
+configuration and write no record (the full list is in
+[doc/user/pinsight_feature_summary.md](doc/user/pinsight_feature_summary.md),
+section 1).
 
 ### MPI Events (via PMPI)
-- `MPI_Init`, `MPI_Init_thread`, `MPI_Finalize`
-- `MPI_Send`, `MPI_Recv`, `MPI_Barrier`, `MPI_Reduce`, `MPI_Allreduce`
+27 MPI functions, each with a begin and an end record (full list in
+[doc/user/pinsight_feature_summary.md](doc/user/pinsight_feature_summary.md), section 1):
+
+- Init (3): `MPI_Init`, `MPI_Init_thread`, `MPI_Finalize`
+- Point-to-point (3): `MPI_Send`, `MPI_Recv`, `MPI_Sendrecv`
+- Non-blocking point-to-point (4): `MPI_Isend`, `MPI_Irecv`, `MPI_Wait`, `MPI_Waitall`
+- Collectives (17): `MPI_Barrier`, `MPI_Bcast`, and the reduce, scan, gather, scatter and all-to-all calls with their `All`, `v` and `w` forms (`MPI_Allreduce`, `MPI_Reduce_scatter`, `MPI_Exscan`, `MPI_Allgatherv`, `MPI_Alltoallw`, ...)
 
 ### CUDA Events (via CUPTI)
 - Kernel launch/complete/enqueue
