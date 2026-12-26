@@ -35,8 +35,9 @@ config sections split accordingly:
   `PINSIGHT_SAMPLING_<DOMAIN>` (sampling interval_us), and
   `PINSIGHT_WINDOW=start:max:rate:timeout[:end_action]` (cross-instrument
   — the action may include `Domain:sampling=<us>` clauses). Env applies
-  once at startup, overriding the config file; a SIGUSR1 reload reads the
-  file only. A mode or an interval set this way is the domain's own value:
+  once at startup, overriding the config file (`PINSIGHT_WINDOW` only in part
+  when a file is read, see its grammar at the end); a SIGUSR1 reload reads the
+  file only, and only if it has changed. A mode or an interval set this way is the domain's own value:
   a later `[Tracing.default]` or `[Sampling.default]` does not replace it,
   the domain's own section does.
 
@@ -348,10 +349,10 @@ it runs. PInsight does not use them itself. A reload changes them, so a
 knob can tune the program without a restart, e.g. the number of threads of
 a parallel region. An INTROSPECT script, which gets the path of the
 configuration file and the pid of the program, can write new values and
-send SIGUSR1. During an INTROSPECT pause the signal only ends the pause;
-the file is read the next time the control thread wakes, at a second
-SIGUSR1 or else at the next window end: send it twice (or once more after
-the resume) to have the new values at the resume.
+send SIGUSR1. During an INTROSPECT pause the signal ends the pause, and the
+changed file is read before the program goes on: one signal is enough. Like
+every change of the file, a new knob value starts a new tracing window (see
+"Tracing window" below).
 
 ```ini
 [Knob]
@@ -425,15 +426,26 @@ if (pinsight_get_knob_int && pinsight_get_knob_int("solver_threads") > 0)
 - **Tracing Rate**: `tracing_rate = N` (Trace 1 out of N executions)
   - Executions are counted per region and per thread, when an execution begins. A region that is open several times at once on a thread (recursion) is limited like any other: each nested execution counts.
   - OpenMP: a parallel region nested inside another one is counted on its own only if it has its own `[Lexgion(address)]` section; otherwise only the outermost parallel region is rate-limited.
-- **Max Traces**: `max_num_traces = N` (per region and per thread)
+- **Max Traces**: `max_num_traces = N` (per region and per thread, in one tracing window)
   - Python: the first thread that uses up the quota of a function switches the function off in the interpreter for every thread, so with several threads the other threads record between 0 and N calls of it (`python_trace_config.md`, section 1.2).
-- **Start Delay**: `trace_starts_at = N`
+- **Start Delay**: `trace_starts_at = N` (executions of the region on the thread since the start of the program, without those while the domain is in STANDBY or OFF; a new tracing window does not restart this count)
 
-> **Tracing window.** A *window* is a stretch of execution during which a domain
-> stays in one mode (TRACING / MONITORING / STANDBY / OFF). A TRACING window ends —
-> and `window_end_action` transitions the domain — when **either** the count trigger
-> (`max_num_traces`, per `window_end_trigger`) **or** the time trigger
-> (`window_timeout`, wall-clock seconds) fires, whichever comes first.
+> **Tracing window.** The process has one tracing window at a time, for all
+> domains and regions. It ends — and `window_end_action` is carried out — when
+> **either** the count trigger (`max_num_traces`, per `window_end_trigger`) **or**
+> the time trigger (`window_timeout`, wall-clock seconds) fires, whichever comes
+> first. The first window begins when the program starts. A new one begins
+>
+> - when a window end action sets a domain to TRACING (a *cyclic* window), and
+> - when a changed configuration file is reloaded. A window that is still running
+>   ends there, and its `window_end_action` is not carried out.
+>
+> In a new window every region counts its traces from 0 again, the action of each
+> section can be carried out once more, and the clock of `window_timeout` starts
+> again. The action of `[Lexgion.default]` is kept once for each domain and once for
+> `window_timeout`, so an INTROSPECT without a resume mode can pause the program more
+> than once in a window. More on both: [domain_trace_modes.md](domain_trace_modes.md), "A reload of
+> the configuration file" and "Automatic switching at the end of a tracing window".
 
 - **Auto Mode Switch**: `window_end_action = MODE` — Action performed when the TRACING window ends (count trigger and/or `window_timeout`). Supports:
   - Shorthand: `window_end_action = MONITORING` (applies to every domain, not only the domain of the lexgion)
@@ -445,10 +457,10 @@ if (pinsight_get_knob_int && pinsight_get_knob_int("solver_threads") > 0)
       - `0`: no pause — run the script and immediately continue
       - `-1`: pause indefinitely — only SIGUSR1 resumes the app
     - `script` — analysis script to launch (`-` = none). It is started with `bash`, with the arguments `<trace_dir> <app_pid> <config_file>`: `$LTTNG_HOME/lttng-traces` (or `$HOME/lttng-traces`), the process id, and `PINSIGHT_CONFIG_FILE` (or `pinsight_trace_config.txt`). `LD_PRELOAD` and `OMP_TOOL_LIBRARIES` are removed from its environment.
-    - `resume_mode` — domain mode after resume: `OFF`, `STANDBY`, `MONITORING` or `TRACING` for every domain, or `Domain:MODE` pairs. Without it the modes stay as they are.
-    - When INTROSPECT fires, the control thread starts the script (it does not wait for it), then pauses the application until the pause duration elapses or SIGUSR1 arrives, then sets the resume mode. A thread pauses at its next PInsight callback. PInsight does not rotate the LTTng session; the trace directory is where LTTng writes its sessions by default.
-    - SIGUSR1 during the pause ends the pause and, at present, does not reload the configuration file; a second SIGUSR1 does (see `[Knob]`).
-- **Window Timeout**: `window_timeout = N` — End the TRACING window after **N wall-clock seconds** (integer) and perform `window_end_action`, **even if no region reaches `max_num_traces`**. `0`/absent/negative = disabled (default). This is a single per-process backstop handled entirely in the control thread (zero application overhead); the clock starts at process start. Use it standalone for time-windowed capture ("trace the first N seconds, then drop to MONITORING"), or alongside a count trigger as a guaranteed ceiling on TRACING duration.
+    - `resume_mode` — domain mode after resume: `OFF`, `STANDBY`, `MONITORING` or `TRACING` for every domain, or `Domain:MODE` pairs. Without it the modes stay as they are. `TRACING` alone also switches on a domain that the file has in STANDBY or MONITORING; `OpenMP:TRACING` leaves the others as they are.
+    - When INTROSPECT fires, the control thread starts the script (it does not wait for it), then pauses the application until the pause duration elapses or SIGUSR1 arrives, then sets the resume mode, and then lets the application go on. A thread pauses at its next PInsight callback. PInsight does not rotate the LTTng session; the trace directory is where LTTng writes its sessions by default.
+    - SIGUSR1 during the pause ends the pause. A changed configuration file is read before the resume mode is set, so the resume mode wins over the file's `trace_mode` for the domains it names, except `trace_mode = OFF`, which is final. Without a resume mode the file sets the modes and starts the next window.
+- **Window Timeout**: `window_timeout = N` — End the TRACING window after **N wall-clock seconds** (integer) and perform the `window_end_action` of `[Lexgion.default]`, **even if no region reaches `max_num_traces`**. Write it in `[Lexgion.default]`: in another Lexgion section it has no effect. `0`/absent/negative = disabled (default). This is a single per-process backstop handled entirely in the control thread (zero application overhead); the clock starts at process start and again with each new window. Use it standalone for time-windowed capture ("trace the first N seconds, then drop to MONITORING"), or alongside a count trigger as a guaranteed ceiling on TRACING duration.
 - **Count Policy**: `window_end_trigger = first | all` — Which count condition ends the window (default `first`):
   - `first` — the first region to reach `max_num_traces` fires (lowest overhead; biased coverage).
   - `all` — fire only once **every** region this thread has encountered has capped (per-thread; the first thread to satisfy it fires). ⚠ If a region is rare or never re-reached the window may never end via count alone — pair `all` with a `window_timeout` backstop (PInsight warns at startup if you don't).
@@ -659,7 +671,7 @@ PINSIGHT_WINDOW=0:100:10:0:INTROSPECT:60:analyze_traces.sh:TRACING
 ```
 
 ### 17. Indefinite INTROSPECT (Interactive Debugging)
-Introspect indefinitely with no script — only SIGUSR1 resumes the app.
+Introspect indefinitely with no script — only SIGUSR1 resumes the app. With the file unchanged the regions stay at their limit: the app pauses once for each domain with a region that reaches it (an OpenMP and MPI program twice), then runs on without another pause. Change the file (or `touch` it) before the signal, and the next window begins.
 ```ini
 [Lexgion.default]
     max_num_traces = 50
@@ -667,7 +679,7 @@ Introspect indefinitely with no script — only SIGUSR1 resumes the app.
 ```
 
 ### 18. Fire-and-Forget INTROSPECT (No Pause)
-Run the analysis script immediately without pausing the application. Useful for background analysis that doesn't need the app to stop.
+Run the analysis script immediately without pausing the application. Useful for background analysis that doesn't need the app to stop. With `TRACING` the next window begins at once: the script is started again each time a region has 100 more traces, and tracing goes on. Leave `:TRACING` out if the regions are to stop at 100 traces.
 ```ini
 [Lexgion.default]
     max_num_traces = 100
@@ -675,7 +687,7 @@ Run the analysis script immediately without pausing the application. Useful for 
 ```
 
 ### 19. INTROSPECT with STANDBY Resume
-After introspection, resume in STANDBY mode (near-zero overhead, recoverable).
+After introspection, resume in STANDBY mode (near-zero overhead, recoverable by a changed file with `trace_mode = TRACING` in the domain's section).
 ```ini
 [Lexgion.default]
     max_num_traces = 200
@@ -773,7 +785,7 @@ times out after `window_timeout` seconds, then performs `window_end_action_strin
 - When a configuration file is read, only the variable's `window_timeout`
   and the action at that timeout take effect at start; its `start`, `max`
   and `rate` fields and the action at `max` take effect only after the
-  first reload, for the keys that `[Lexgion.default]` in the file does not
+  first reload of a changed file, for the keys that `[Lexgion.default]` in the file does not
   write.
 
 > **Old names.** This variable was `PINSIGHT_TRACE_WINDOW` (same grammar)

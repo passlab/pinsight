@@ -180,7 +180,7 @@ D9)
   run deep; pairs deep9 602
   ok "leaf9 off before the descent" "$(val off_leaf)" True
   ok "depth" "$(val depth)" 300
-  pairs leaf9 1
+  pairs leaf9 2      # its max_num_traces = 1, before and after the reload
   ;;
 M1)
   echo "== M1: MONITORING from the start =="

@@ -32,8 +32,8 @@
 
 /* Burst header: fixed high-frequency facts. reason = init | mpi_init |
  * periodic | window | fini. mpirank is best-effort from launcher env until
- * MPI_Init makes it authoritative (-1 unknown). window_gen = the cyclic
- * TRACING-window generation counter (producer-visible window identity,
+ * MPI_Init makes it authoritative (-1 unknown). window_gen = how many
+ * tracing windows came before this one (producer-visible window identity,
  * design §2.6). nprocs_hint = launcher-env job size (-1 unknown). */
 LTTNG_UST_TRACEPOINT_EVENT(
     pinsight_manifest_lttng_ust,

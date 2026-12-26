@@ -3541,6 +3541,49 @@ static void test_calling_context(void) {
   unlink("default_sections_config.txt");
 }
 
+/* The reload rules: a file with the name and the modification time of the last
+ * one is ignored; a file written again is read, also within the same second.
+ * config_change_counter is +2 then, and an odd number is a load going on. */
+static void reload_check(int ok, const char *what) {
+  printf("%s Reload rules: %s\n", ok ? "[PASS]" : "[FAIL]", what);
+}
+
+static void reload_write(const char *name, int max) {
+  FILE *fp = fopen(name, "w");
+  fprintf(fp, "[Lexgion.default]\n    max_num_traces = %d\n", max);
+  fclose(fp);
+}
+
+void test_reload_rules() {
+  printf("\n===== Reload Rules Tests =====\n");
+  lexgion_trace_config_t saved = *lexgion_default_trace_config;
+
+  reload_write("reload_rules.txt", 20);
+  reload_check(pinsight_load_config("reload_rules.txt") == 1,
+               "a new file is read");
+  unsigned int counter = config_change_counter;
+  reload_check(!(counter & 1), "the number is even when the file is loaded");
+  reload_check(pinsight_load_config("reload_rules.txt") == 0 &&
+                   config_change_counter == counter,
+               "the same file is ignored");
+  reload_write("reload_rules.txt", 50);
+  reload_check(pinsight_load_config("reload_rules.txt") == 1 &&
+                   lexgion_default_trace_config->max_num_traces == 50 &&
+                   config_change_counter == counter + 2,
+               "a file written again in the same second is read");
+  reload_check(pinsight_load_config("no_such_file.txt") == 0 &&
+                   config_change_counter == counter + 2,
+               "a file that cannot be read changes nothing");
+  reload_write("reload_rules2.txt", 60);
+  reload_check(pinsight_load_config("reload_rules2.txt") == 1 &&
+                   lexgion_default_trace_config->max_num_traces == 60,
+               "a file with another name is read");
+
+  *lexgion_default_trace_config = saved;
+  remove("reload_rules.txt");
+  remove("reload_rules2.txt");
+}
+
 int main() {
   // Setup mock domain info
   // ... (This part was in original file, assuming it's still there)
@@ -3567,6 +3610,7 @@ int main() {
   test_manifest_section();
   test_calling_context();
   test_off_is_final();
+  test_reload_rules();
 
   printf("\n%d passed, %d failed, %d skipped\n", n_pass, n_fail, n_skip);
   return (n_fail || n_skip || !n_pass) ? 1 : 0;

@@ -129,7 +129,6 @@ void pinsight_config_resolve_defaults(void) {
       if (new_mode != old_mode && pinsight_domain_mode_request(d, new_mode)) {
         domain_trace_config[d].last_mode = old_mode;
         domain_trace_config[d].mode = new_mode;
-        domain_trace_config[d].mode_change_fired = 0;
       }
     }
     domain_sampling_config_t *sc = &domain_sampling_config[d];
@@ -224,7 +223,7 @@ lexgion_trace_config_t *lexgion_domain_default_trace_config =
 lexgion_trace_config_t *lexgion_trace_config =
     &all_lexgion_trace_config[1 + MAX_NUM_DOMAINS];
 int num_lexgion_trace_configs = 0;
-unsigned int config_change_counter = 0;
+unsigned int config_change_counter = 2;
 
 #ifdef PINSIGHT_CUDA
 static inline int pinsight_cuda_runtime_available(void);
@@ -381,20 +380,16 @@ void setup_config_env() {
   }
 }
 
-static time_t last_config_mtime = 0;
-
-/* Force the next pinsight_load_config call to re-parse even if mtime is
- * unchanged (e.g. SIGUSR1-triggered reload where file was overwritten in-place
- * within the same second). */
-void pinsight_invalidate_config_mtime(void) {
-    last_config_mtime = 0;
-}
+/* The last file loaded. The time in nanoseconds: a script may write the file
+ * twice within a second. */
+static char last_config_name[4096];
+static struct timespec last_config_mtime;
 
 /* Signal handler and config_reload_requested have been moved to
  * pinsight_control_thread.c. The control thread now handles all
  * config reloading and mode switching centrally. */
 
-void pinsight_load_config(char *filepath) {
+int pinsight_load_config(char *filepath) {
   if (!filepath) {
     /* PINSIGHT_CONFIG_FILE: the file configures BOTH instruments
      * (PINSIGHT_TRACE_CONFIG_FILE alias removed 2026-10-14). */
@@ -408,15 +403,32 @@ void pinsight_load_config(char *filepath) {
     using_fallback = 1;
   }
 
+  /* opened first: NFS checks the file's attributes with the server then, and
+   * stat alone may give the time of an earlier version */
+  int loaded = 0;
   struct stat st;
-  if (stat(filepath, &st) != 0) {
+  int fd = open(filepath, O_RDONLY);
+  int err = (fd < 0 || fstat(fd, &st) != 0);
+  if (fd >= 0)
+    close(fd);
+  if (err) {
     // Only warn if the user explicitly specified the file
     if (!using_fallback) {
       fprintf(stderr, "WARNING: Cannot stat config file '%s': %s\n", filepath,
               strerror(errno));
     }
-  } else if (st.st_mtime != last_config_mtime) {
-    last_config_mtime = st.st_mtime;
+  } else if (strcmp(filepath, last_config_name) == 0 &&
+             st.st_mtim.tv_sec == last_config_mtime.tv_sec &&
+             st.st_mtim.tv_nsec == last_config_mtime.tv_nsec) {
+    return 0;
+  } else {
+    loaded = 1;
+    snprintf(last_config_name, sizeof(last_config_name), "%s", filepath);
+    last_config_mtime = st.st_mtim;
+    /* odd while the sections are written. One writer, so no atomic add; the
+     * fences keep the order (on x86-64 for the compiler only) */
+    config_change_counter++;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     // Reset domain-default codeptr so the parser can eagerly re-initialize
     // [Lexgion(Domain).default] entries.  Domains without an explicit section
     // in the config file will remain NULL and be auto-filled below.
@@ -455,8 +467,8 @@ void pinsight_load_config(char *filepath) {
     /* the domain defaults are complete now */
     pinsight_config_resolve_calling_context();
 
-    config_change_counter++; // Bump counter so threads re-resolve
-                                   // cached trace_config pointers
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    config_change_counter++; /* even: the new configuration */
   }
 
   /* a domain that this reload switched to OFF stays OFF (at start the
@@ -468,6 +480,7 @@ void pinsight_load_config(char *filepath) {
    * initial load, reloads, and the no-file/defaults case. Cheap in-memory
    * formatting; deterministic (same state -> same hash). */
   pinsight_config_dump_refresh();
+  return loaded;
 }
 
 /* ---- Effective-config dump cache (WS1 manifest — ws1_manifest_design.md
@@ -580,6 +593,7 @@ void initial_setup_config() {
    * for the rest of the run (D68). */
   pinsight_config_note_off();
   config_initial_done = 1;
+  config_change_counter = 2; /* the first window */
 
   /* Never-fires guard: the 'all' count policy fires only once every region this
    * thread has seen has capped; if a region is rare/never re-reached the TRACING

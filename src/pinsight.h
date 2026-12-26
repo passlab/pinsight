@@ -87,9 +87,6 @@ typedef struct lexgion {
                                * incremented only for regions with independent
                                * rate-limiting: topmost parallel/task or regions
                                * with address-specific config) */
-  unsigned int introspect_gen; /* generation when trace_counter was last reset;
-                                * compared against end_action.generation to detect
-                                * new cycles and auto-reset the counter */
   unsigned int
       first_trace_num; // the execution number when the first trace is recorded
   unsigned int
@@ -103,7 +100,7 @@ typedef struct lexgion {
    * belongs to that execution, lexgion_record_t.trace_bit. */
 
   /* Runtime-resolved name for named lexgion config matching.
-   * Set by domain callbacks on first encounter (or after each reload).
+   * Set by domain callbacks on first encounter in each tracing window.
    * Borrowed pointer — caller owns the lifetime:
    *   Python: PyUnicode internal buffer (stable for code object lifetime)
    *   MPI:    domain_info_table event name (static string)
@@ -190,7 +187,8 @@ pinsight_openmp_public(const pinsight_thread_t *t) {
 extern int pinsight_forked_child;
 
 // Forward declaration for auto-trigger (defined in pinsight.c)
-extern void pinsight_fire_window_end(lexgion_trace_config_t *tc);
+extern void pinsight_fire_window_end(lexgion_t *lgp);
+extern int pinsight_window_end_claim(window_end_action_t *ma);
 /* 'all' count-policy gate: 1 iff every finite-cap lexgion THIS THREAD has seen
  * has capped (defined in pinsight.c). */
 extern int pinsight_all_seen_lexgions_capped(void);
@@ -198,8 +196,10 @@ extern int pinsight_all_seen_lexgions_capped(void);
 /**
  * Rate control has three steps per traced instance of a lexgion:
  *   1. decide, when the instance begins: lexgion_trace_decision_rate() or
- *      lexgion_trace_decision_domain_event(). Advances no counter (it only
- *      restarts trace_counter when a new cyclic window has begun).
+ *      lexgion_trace_decision_domain_event(). Advances no counter. The
+ *      latter, and lexgion_set_trace_config(), which comes before the former,
+ *      restart trace_counter when a new window has begun
+ *      (config_change_counter).
  *   2. commit, right after a positive decision: lexgion_trace_commit() counts
  *      the instance against max_num_traces and restarts the tracing_rate
  *      interval.
@@ -237,13 +237,12 @@ static inline void lexgion_post_trace_update(lexgion_t *lgp) {
        * int compare; the 'all' scan's cost is documented on the helper. */
       if (tc->end_action.trigger != TRIGGER_ALL ||
           pinsight_all_seen_lexgions_capped()) {
-        pinsight_fire_window_end(tc);
+        pinsight_fire_window_end(lgp);
       }
       /* Do NOT reset trace_counter here. Keeping it at max_num_traces
        * permanently stops tracing when there is no window_end_action.
-       * For INTROSPECT cycling, the counter is reset via the generation
-       * check in lexgion_trace_decision_domain_event when the
-       * control thread advances end_action.generation after each cycle. */
+       * The counter restarts when the next window begins (see
+       * config_change_counter). */
     }
   }
 }

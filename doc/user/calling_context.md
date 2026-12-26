@@ -230,7 +230,7 @@ So it can be on for one thing only, or on for everything but one:
     calling_context = off
 ```
 
-A reload (`SIGUSR1`) takes effect at the next region or call that begins.
+A reload of a changed file (`SIGUSR1`) takes effect at the next region or call that begins.
 
 ## What each kind of record carries
 

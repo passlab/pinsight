@@ -175,7 +175,7 @@ A region executed 10,000 times with `rate=100, max=50` produces only **50 traces
 
 ## 7. Automatic Mode Switching (`window_end_action`)
 
-A tracing window ends when a region has been traced `max_num_traces` times, or, if `[Lexgion.default]` has `window_timeout = N`, after N seconds, whichever comes first. `window_end_action` then switches the domains to the modes it names:
+The process has one tracing window at a time. It ends when a region has been traced `max_num_traces` times, or, if `[Lexgion.default]` has `window_timeout = N`, after N seconds, whichever comes first. `window_end_action` then switches the domains to the modes it names:
 
 ```ini
 [Lexgion.default]
@@ -191,7 +191,7 @@ A tracing window ends when a region has been traced `max_num_traces` times, or, 
 
 A mode alone switches every domain; `Domain:MODE` pairs switch only the domains they name. A domain the action switches to OFF stays OFF for the rest of the run. Write a comment on a line of its own: the parser takes everything after `=` as the value, and a mode followed by `# ...` is read as TRACING.
 
-With no configuration file, the same through the environment: `PINSIGHT_WINDOW=0:100:1:0:MONITORING` (`start:max:rate:window_timeout:action`, `0` = no timeout). When a file is read, only the variable's `window_timeout` and the action at that timeout take effect at start; its other fields take effect only after the first reload, for the keys that `[Lexgion.default]` in the file does not write.
+With no configuration file, the same through the environment: `PINSIGHT_WINDOW=0:100:1:0:MONITORING` (`start:max:rate:window_timeout:action`, `0` = no timeout). When a file is read, only the variable's `window_timeout` and the action at that timeout take effect at start; its other fields take effect only after the first reload of a changed file, for the keys that `[Lexgion.default]` in the file does not write.
 
 ### INTROSPECT Action
 
@@ -213,11 +213,11 @@ With no configuration file, the same through the environment: `PINSIGHT_WINDOW=0
 When INTROSPECT fires:
 1. The **user script** is started with `bash`, with arguments `<trace_dir> <app_pid> <config_file>`: `$LTTNG_HOME/lttng-traces` (or `$HOME/lttng-traces`), the process id, and `PINSIGHT_CONFIG_FILE` (or `pinsight_trace_config.txt`). `LD_PRELOAD` and `OMP_TOOL_LIBRARIES` are removed from its environment
 2. The application threads **pause** at their next PInsight callback, until SIGUSR1 or the end of the pause
-3. On resume, domain modes switch to the resume mode. With `TRACING` the window starts again: trace, pause, trace the next window
+3. After a SIGUSR1, the configuration file is read if it has changed. Then the domain modes switch to the resume mode, and the application goes on. With `TRACING` the window starts again: trace, pause, trace the next window
 
 PInsight does not rotate the LTTng session; the trace directory is where LTTng writes its sessions by default.
 
-SIGUSR1 ends the pause early. At present it does not also reload the configuration file at that point; a second `kill -USR1` after the resume does.
+SIGUSR1 ends the pause early, and one signal is enough for a script that has changed the configuration file. The resume mode is set after the file is read, so for the domains it names it wins over the file's `trace_mode`, except `OFF`, which is final. Without a resume mode the changed file sets the modes and starts the next window.
 
 With no configuration file, the same through the environment: `PINSIGHT_WINDOW=0:100:10:0:INTROSPECT:60:analyze_traces.sh:TRACING`
 
@@ -227,16 +227,17 @@ Live reconfiguration without restarting the application:
 
 1. Edit config file
 2. `kill -USR1 <pid>`
-3. PInsight's control thread re-reads the file and applies it
+3. PInsight's control thread reads the file, if it has changed, and applies it
 
 The signal handler only does what is safe in a signal handler: it notes a reload request and posts a semaphore. PInsight's control thread, which sleeps on that semaphore (and blocks SIGUSR1 itself), then does the reload while the application runs on; it waits for no application thread ([pinsight_control_thread.c](file:///home/yyan7/work/tools/pinsight/src/pinsight_control_thread.c)). It:
 
-- reads the file again (`PINSIGHT_CONFIG_FILE`, else `pinsight_trace_config.txt` in the current directory), also when its modification time has not changed;
-- starts the `window_timeout` clock again from now, applies `[Energy] measure`, and writes the effective configuration to `PINSIGHT_MANIFEST_DIR` when that is set;
+- looks at the file (`PINSIGHT_CONFIG_FILE`, else `pinsight_trace_config.txt` in the current directory): if its name and its modification time are those of the last one, the reload ends here and nothing changes;
+- reads it and starts a new tracing window: a window that is running ends without its action, every region counts its traces from 0 again (at its next execution), every window end action can be carried out again, and the `window_timeout` clock starts from now;
+- applies `[Energy] measure`, and writes the effective configuration to `PINSIGHT_MANIFEST_DIR` when that is set;
 - applies the domain modes and event switches: CUDA and HIP callbacks are enabled or disabled at once; MPI takes the new mode at a thread's next MPI call; OpenMP at the next parallel region a thread begins outside a traced region tree; Python at the main thread's next safe point, where the `sys.monitoring` event mask is changed;
 - wakes the sampler threads, so that a new sampling interval takes effect, and writes a manifest burst.
 
-A reload is read on top of the configuration the process has: a key deleted from the file keeps its value; the RESET and REMOVE actions (section 4.3) take a section's values back. It keeps the regions' trace counters. Today it also arms again a window end action that has fired, for the regions without a section of their own (their configuration is copied again from `[Lexgion.default]`), so the action can fire a second time. `PINSIGHT_TRACE_<DOMAIN>`, `PINSIGHT_SAMPLING_<DOMAIN>` and `PINSIGHT_WINDOW` are not read again: to change such a value while the program runs, write its key in the file. A domain that is OFF stays OFF (section 5). During an INTROSPECT pause, SIGUSR1 only ends the pause; the file is read the next time the control thread wakes, at a second SIGUSR1 or else at the next window end (section 7).
+A reload is read on top of the configuration the process has: a key deleted from the file keeps its value; the RESET and REMOVE actions (section 4.3) take a section's values back. Two exceptions: `[Lexgion(Domain).default]` starts again from `[Lexgion.default]` and `[Domain.tracing]` at each reload, so a key deleted there goes back to their value, and a named section (`[Lexgion(Domain:name)]`) that is deleted from the file no longer applies. `PINSIGHT_TRACE_<DOMAIN>`, `PINSIGHT_SAMPLING_<DOMAIN>` and `PINSIGHT_WINDOW` are not read again: to change such a value while the program runs, write its key in the file. A domain that is OFF stays OFF (section 5). During an INTROSPECT pause, SIGUSR1 also ends the pause (section 7). The rules in detail: [domain_trace_modes.md](domain_trace_modes.md), "A reload of the configuration file".
 
 ---
 
@@ -244,7 +245,7 @@ A reload is read on top of the configuration the process has: a key deleted from
 
 | Technique | Description |
 |-----------|-------------|
-| **Lazy config resolution** | A thread's lexgion keeps a pointer to its resolved configuration, checked against `config_change_counter` (raised when the file is read again) — one integer compare where the trace decision is made |
+| **Lazy config resolution** | A thread's lexgion keeps a pointer to its resolved configuration, checked against `config_change_counter` (raised when a changed file is read and when a cyclic window starts again) — one integer compare where the trace decision is made; the trace count restarts at the same place |
 | **Hierarchical early exit** | domain mode → event enabled → punit match → lexgion rate — each level can skip remaining work |
 | **Nesting optimization** | A worksharing or masked construct without a section of its own takes the trace decision of its parallel region, from the implicit task's record; one with a `[Lexgion(address)]` section of its own (not combined with its parallel construct) gets its own lexgion and decision, and the barrier at the end of a worksharing construct uses that decision (`enclosing_work_lgp`) |
 | **Asynchronous I/O** | LTTng ring-buffer decouples trace emission from disk I/O |

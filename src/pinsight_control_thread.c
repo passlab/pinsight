@@ -163,7 +163,9 @@ static void window_timer_arm_from_default(void) {
  *   timeout = 0: no pause, just run script
  *   timeout = -1: pause indefinitely until SIGUSR1
  * ================================================================ */
-static void control_execute_introspect(window_end_action_t *ma) {
+static int control_reload_config(void);
+
+static void control_execute_introspect(const window_end_action_t *ma) {
     /* 1. Launch introspection script if configured */
     if (ma->introspect_script[0] && strcmp(ma->introspect_script, "-") != 0) {
         /* Build the LTTng chunk path for the script */
@@ -247,7 +249,16 @@ static void control_execute_introspect(window_end_action_t *ma) {
         fprintf(stderr, "PInsight: INTROSPECT woken by SIGUSR1, resuming\n");
     }
 
-    /* Resume the application */
+    /* A SIGUSR1 that ends the pause also reloads the file */
+    if (__atomic_fetch_and(&pending_wakeup_reason,
+                           ~PINSIGHT_WAKEUP_CONFIG_RELOAD, __ATOMIC_SEQ_CST) &
+        PINSIGHT_WAKEUP_CONFIG_RELOAD)
+        control_reload_config();
+}
+
+/* After a pause: the file, the resume modes and the next window are in effect
+ * before the application goes on. */
+static void control_resume_application(void) {
     pthread_mutex_lock(&pinsight_pause_mutex);
     pinsight_app_paused = 0;
     pthread_cond_broadcast(&pinsight_pause_cond);
@@ -284,6 +295,38 @@ static void control_apply_all_modes(void) {
     pinsight_control_python_apply_mode();
 #endif
     /* MPI: no registration needed — PMPI wrappers read volatile mode flag */
+}
+
+/* A window begins, after a reload or a cyclic action: its actions are armed
+ * and its clock starts from now. */
+static void control_begin_window(void) {
+    for (int d = 0; d < num_domain; d++)
+        domain_trace_config[d].mode_change_fired = 0;
+    window_timer_arm_from_default();
+}
+
+/* @return 1 if a changed file was loaded: a new window begins */
+static int control_reload_config(void) {
+    fprintf(stderr, "PInsight: Control thread reloading config\n");
+    if (!pinsight_load_config(NULL)) {
+        fprintf(stderr, "PInsight: config file unchanged, nothing reloaded\n");
+        return 0;
+    }
+    control_begin_window();
+    fprintf(stderr, "PInsight: config reloaded, tracing window %u begins\n",
+            config_change_counter / 2);
+#ifdef PINSIGHT_ENERGY
+    /* Apply [Energy] measure off<->armed transitions (variant is
+     * latched per run). Safe on this thread: the AMD-SMI constraint
+     * only forbids main-thread reads during DSO teardown. */
+    pinsight_energy_apply_config();
+#endif
+    /* The load above auto-refreshed the effective-config dump cache; flush the
+     * new config's content file (no-op if PINSIGHT_MANIFEST_DIR is unset). The
+     * `window` burst that references the new hash is emitted later in the
+     * loop — file-before-burst order (ws1 design §2.8). */
+    pinsight_manifest_dump_config();
+    return 1;
 }
 
 /* ================================================================
@@ -416,10 +459,7 @@ static void *pinsight_control_loop(void *arg) {
              * arbiter is the domain-level mode_change_fired, not ma->fired —
              * see window_already_ended). The ma->fired CAS additionally guards
              * the same-config case. */
-            int expected = 0;
-            if (window_already_ended(ma) ||
-                !__atomic_compare_exchange_n(&ma->fired, &expected, 1, 0,
-                                             __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            if (window_already_ended(ma) || !pinsight_window_end_claim(ma))
                 continue; /* window already ended this cycle */
             fprintf(stderr, "PInsight: window_timeout (%ds) reached — ending "
                             "TRACING window\n", ma->window_timeout_sec);
@@ -433,38 +473,13 @@ static void *pinsight_control_loop(void *arg) {
                                          __ATOMIC_SEQ_CST);
         }
 
-        /* 1. Config reload (SIGUSR1 or inotify) */
-        if (reason & PINSIGHT_WAKEUP_CONFIG_RELOAD) {
-            fprintf(stderr, "PInsight: Control thread reloading config\n");
-            /* Force re-parse even if mtime is unchanged (file may have been
-             * overwritten in-place within the same second). */
-            pinsight_invalidate_config_mtime();
-            pinsight_load_config(NULL);
-            /* Re-arm the window timer: a reload may add, extend, or clear
-             * window_timeout. Restarts the deadline from now. */
-            window_timer_arm_from_default();
-#ifdef PINSIGHT_ENERGY
-            /* Apply [Energy] measure off<->armed transitions (variant is
-             * latched per run). Safe on this thread: the AMD-SMI constraint
-             * only forbids main-thread reads during DSO teardown. */
-            pinsight_energy_apply_config();
-#endif
-            /* The load above auto-refreshed the effective-config dump cache;
-             * flush the new config's content file (no-op if unchanged config
-             * or PINSIGHT_MANIFEST_DIR unset). The `window` burst that
-             * references the new hash is emitted below, after mode handling —
-             * file-before-burst order (ws1 design §2.8). */
-            pinsight_manifest_dump_config();
-            /* Note: we intentionally do NOT reset mode_change_fired here.
-             * Config reload updates configuration (modes, rates, events)
-             * but does not touch runtime state (counters, trigger guards).
-             * Auto-triggers re-arm naturally when the user increases
-             * max_num_traces in the config (new threshold > trace_count). */
-        }
-
         /* 2 & 3. Auto-trigger: Mode Change and/or Introspection */
-        if ((reason & (PINSIGHT_WAKEUP_INTROSPECT | PINSIGHT_WAKEUP_MODE_CHANGE)) && pending_mode_action) {
-            window_end_action_t *ma = pending_mode_action;
+        /* (not one of an earlier window: a reload has come between) */
+        if ((reason & (PINSIGHT_WAKEUP_INTROSPECT | PINSIGHT_WAKEUP_MODE_CHANGE)) &&
+            pending_mode_action &&
+            pending_mode_action->fired == config_change_counter) {
+            /* a copy: a reload in the pause writes over the section */
+            window_end_action_t act = *pending_mode_action, *ma = &act;
             pending_mode_action = NULL;
 
             if (reason & PINSIGHT_WAKEUP_INTROSPECT) {
@@ -520,30 +535,26 @@ static void *pinsight_control_loop(void *arg) {
                         domain_info_table[d].name, ma->sampling_target[d]);
             }
 
-            /* Cyclic INTROSPECT: if any domain resumes to TRACING,
-             * advance the generation counter and reset latches so the
-             * next cycle can fire with a full tracing window.
-             *
-             * The generation increment causes ALL lexgions (across all
-             * threads) to auto-reset their trace_counter on the next
-             * invocation of lexgion_post_trace_update(), regardless of
-             * which lexgion fired this cycle. This ensures evenly
-             * spaced cycles even when lexgions have different call rates. */
-            if (cyclic_resume) {
-                for (int d = 0; d < num_domain; d++) {
-                    domain_trace_config[d].mode_change_fired = 0;
-                }
-                __atomic_store_n(&ma->fired, 0, __ATOMIC_SEQ_CST);
-                ma->generation++;  /* all lexgions will see new gen and reset */
+            /* The next window begins: a reload in the pause has begun it, or
+             * a domain resumes in TRACING (cyclic, the same configuration).
+             * After the resume modes, which set mode_change_fired. */
+            if (cyclic_resume && act.fired == config_change_counter)
+                config_change_counter += 2;
+            if (act.fired != config_change_counter)
+                control_begin_window();
+            if (cyclic_resume)
                 fprintf(stderr,
                     "PInsight: Cyclic INTROSPECT: cycle %u complete, "
-                    "latches reset for next cycle\n", ma->generation);
-                /* Re-arm the window timer for the new TRACING window so each
-                 * cycle is bounded. This re-arm (replacing any stale deadline
-                 * each cycle) is what makes the timeout's CAS-no-op safe. */
-                window_timer_arm_from_default();
-            }
+                    "latches reset for next cycle\n",
+                    config_change_counter / 2 - 1);
+            if (pinsight_app_paused)
+                control_resume_application();
         }
+
+        /* Config reload (SIGUSR1 or inotify): after the action, which is the
+         * one of the window that has ended. An unchanged file: nothing to do. */
+        if ((reason & PINSIGHT_WAKEUP_CONFIG_RELOAD) && !control_reload_config())
+            reason &= ~PINSIGHT_WAKEUP_CONFIG_RELOAD;
 
         /* A domain asked only for its callback state to be re-applied (CUDA:
          * first callback done, callbacks of switched-off events can go).

@@ -158,8 +158,82 @@ kill -USR1 $app; wait $app; o=$(cat "$OUT"); rm -f "$OUT"
 check "the file was read again"   "$(echo "$o"|grep -c 'reloading config')" "1"
 check "exactly one switch: OpenMP stayed in MONITORING" "$(echo "$o"|grep -c 'OpenMP mode -> MONITORING')" "1"
 
+# The reload rules (T10 to T17): a file with the name and the time of the last
+# one is ignored; a changed one ends the window, without its action, and begins
+# the next one: the counts restart and the actions are armed.
+start(){ OUT=$(mktemp /tmp/win_all_out.XXXXXX); env LD_PRELOAD="$PRE" PINSIGHT_CONFIG_FILE="$CFG" "$@" >"$OUT" 2>&1 & app=$!; }
+at_iter(){ for i in $(seq 200); do grep -q "iter $1 done" "$OUT" && return; sleep 0.05; done; }
+finish(){ wait $app; o=$(cat "$OUT"); rm -f "$OUT"; }
+cycles(){ echo "$1" | sed -n 's/.*cycle \([0-9]*\) complete.*/\1/p' | tr '\n' ' '; }
+# iterations from the begin of window 2 to the action
+second(){ echo "$1" | sed -n '/tracing window 2 begins/,/OpenMP mode/p' | grep -c 'iter .* done'; }
+
+echo "== T10: after the window, an unchanged file: nothing happens =="
+cfg_count first; start "$BIN" 40 50 10
+at_iter 10; kill -USR1 $app; finish
+check "the reload is ignored"      "$(echo "$o"|grep -c 'nothing reloaded')" "1"
+check "exactly one switch"         "$(echo "$o"|grep -c 'OpenMP mode -> MONITORING')" "1"
+
+echo "== T11: after the window, a changed file: a second, full window =="
+cfg_count first; start "$BIN" 40 50 10
+at_iter 10; touch "$CFG"; kill -USR1 $app; finish
+check "window 2 begins"            "$(echo "$o"|grep -c 'tracing window 2 begins')" "1"
+check "the action is carried out again" "$(echo "$o"|grep -c 'OpenMP mode -> MONITORING')" "2"
+n=$(second "$o")      # 2, or 3 if the signal cut the sleep of an iteration short
+check "after 3 more traces, not at once ($n iterations before it)" "$((n == 2 || n == 3))" "1"
+
+echo "== T12: during the window, a higher limit: a new window with a full count =="
+cfg_count first; sed -i 's/max_num_traces = 3/max_num_traces = 20/' "$CFG"; start "$BIN" 50 50 10
+at_iter 5; sed -i 's/max_num_traces = 20/max_num_traces = 30/' "$CFG"; kill -USR1 $app; finish
+check "window 2 begins"            "$(echo "$o"|grep -c 'tracing window 2 begins')" "1"
+n=$(second "$o"); check "its action comes after 30 traces ($n iterations before it)" "$((n == 29 || n == 30))" "1"
+check "the window cut short had no action: one switch" "$(echo "$o"|grep -c 'OpenMP mode -> MONITORING')" "1"
+
+echo "== T13: during the window, a limit below the count: the action still comes =="
+cfg_count first; sed -i 's/max_num_traces = 3/max_num_traces = 20/' "$CFG"; start "$BIN" 40 50 10
+at_iter 10; sed -i 's/max_num_traces = 20/max_num_traces = 5/' "$CFG"; kill -USR1 $app; finish
+n=$(second "$o"); check "after 5 traces ($n iterations before it)" "$((n == 4 || n == 5))" "1"
+
+SCRIPT=$(mktemp /tmp/win_all_script.XXXXXX)
+cfg_cyclic(){ cat > "$CFG" <<EOF
+[OpenMP.tracing]
+    trace_mode = TRACING
+[Lexgion.default]
+    max_num_traces = 3
+    window_end_action = INTROSPECT:10:$SCRIPT:TRACING
+EOF
+}
+echo "== T14: cyclic, the script ends every pause, the file is unchanged: the cycles go on =="
+echo 'kill -USR1 $2' > "$SCRIPT"
+cfg_cyclic; start "$BIN" 30 20 10; finish
+check "cycles are numbered 1 to 8 and on" "$(cycles "$o"|cut -d' ' -f1-8)" "1 2 3 4 5 6 7 8"
+check "no pause ran to its end"    "$(echo "$o"|grep -c 'INTROSPECT timeout')" "0"
+
+echo "== T15: cyclic, the script changes the file in every pause =="
+echo 'sed -i "s/max_num_traces = .*/max_num_traces = 6/" $3; kill -USR1 $2' > "$SCRIPT"
+cfg_cyclic; start "$BIN" 30 20 10; finish
+check "one signal a cycle: cycles are numbered 1 to 4 and on" "$(cycles "$o"|cut -d' ' -f1-4)" "1 2 3 4"
+check "the file is read in the pause" \
+  "$(echo "$o"|sed -n '/paused for/,/Application resumed/p'|grep -c 'config reloaded')" "$(echo "$o"|grep -c 'Application paused')"
+n=$(echo "$o"|sed -n '/cycle 1 complete/,/Application paused/p'|grep -c 'iter .* done')
+check "the second window has the new limit, 6 ($n iterations before its pause)" "$((n == 5 || n == 6))" "1"
+
+echo "== T16: resume mode STANDBY, the script changes something else: it stays STANDBY =="
+echo 'printf "[Knob]\n    threads = 4\n" >> $3; kill -USR1 $2' > "$SCRIPT"
+cfg_cyclic; sed -i 's/:TRACING$/:STANDBY/' "$CFG"; start "$BIN" 40 20 10; finish
+check "the program paused once"    "$(echo "$o"|grep -c 'Application paused')" "1"
+check "the file was read"          "$(echo "$o"|grep -c 'config reloaded')" "1"
+check "OpenMP is in STANDBY"       "$(echo "$o"|grep -c 'OpenMP mode -> STANDBY')" "1"
+rm -f "$SCRIPT"
+
+echo "== T17: started in STANDBY by the environment: touch and a signal begin the window =="
+cfg_count first; start PINSIGHT_TRACE_OPENMP=STANDBY "$BIN" 40 50 10
+at_iter 5; kill -USR1 $app; at_iter 10; touch "$CFG"; kill -USR1 $app; finish
+check "the signal alone is ignored" "$(echo "$o"|grep -c 'nothing reloaded')" "1"
+n=$(second "$o"); check "3 traces after the touched file ($n iterations before the action)" "$((n == 2 || n == 3))" "1"
+
 rm -f "$CFG"
 echo ""
 if [ "$fails" = 0 ]; then echo "ALL PASS"; else echo "$fails CHECK(S) FAILED"; fi
 [ "$fails" -eq 0 ] || exit 1
-exit 0      # T1 to T6 and T9 always run their checks, so a check ran
+exit 0      # T1 to T6 and T9 to T17 always run their checks, so a check ran

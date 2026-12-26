@@ -642,7 +642,7 @@ static inline int pysysmon_no_use(const lexgion_t *lgp) {
   const window_end_action_t *ma = &tc->end_action;
   if (ma->introspect && ma->introspect_pause_duration != 0)
     return 0; /* the threads pause in a callback */
-  if (ma->trigger == TRIGGER_ALL && !ma->fired)
+  if (ma->trigger == TRIGGER_ALL && ma->fired != config_change_counter)
     return 0; /* every thread counts its own regions until the action fires */
   return 1;
 }

@@ -92,7 +92,7 @@ void pinsight_region_begin(const char *name) {
     if (rec == NULL)
         return;                    // lexgion table or stack full
     lexgion_t *lgp = rec->lgp;
-    // Name for the named sections, once per call site and reload (as the MPI wrapper):
+    // Name for the named sections, once per call site and tracing window (as the MPI wrapper):
     if (lgp->name_resolved_gen != config_change_counter) {
         lgp->name = name;
         lgp->name_resolved_gen = config_change_counter;
@@ -309,9 +309,9 @@ is resolved, as the MPI and CUDA callbacks do.
 |---------|---------------------------|
 | **Rate-limiting** (`max_num_traces`, `tracing_rate`) | Works — the same decision as in the other domains, kept in the trace bit of the instance's record (`lexgion_record_t.trace_bit`) |
 | **Mode switching** (`window_end_action`) | Works — triggers when user region hits `max_num_traces` |
-| **INTROSPECT action** | Works — runs the script and pauses the application when user region limit reached. Today a SIGUSR1 sent during the pause ends the pause without reading the file; the file is read the next time the control thread wakes, for example at a second SIGUSR1 |
+| **INTROSPECT action** | Works — runs the script and pauses the application when user region limit reached. A SIGUSR1 sent during the pause ends the pause, and a changed file is read before the application goes on |
 | **Event filtering** | Not applicable (the User domain has one event, for the begin and end records) |
-| **SIGUSR1 reload** | Works — `[User.tracing]` trace_mode changes take effect on reload |
+| **SIGUSR1 reload** | Works — `[User.tracing]` trace_mode changes take effect on the reload of a changed file |
 | **Domain OFF** | `PINSIGHT_TRACE_USER=OFF` → `pinsight_region_begin()` returns early |
 
 ---
@@ -341,7 +341,7 @@ void pinsight_region_begin(const char *name) {
         return;                                // lexgion table or stack full
     lexgion_t *lgp = rec->lgp;
 
-    // 3. The name for the named sections, once per call site and reload
+    // 3. The name for the named sections, once per call site and tracing window
     if (lgp->name_resolved_gen != config_change_counter) {
         lgp->name = name;
         lgp->filename_hint = NULL;

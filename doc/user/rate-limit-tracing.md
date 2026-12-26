@@ -90,7 +90,7 @@ These regions are nested inside parallel/teams. By default, they **piggyback** o
 
 ### How it works
 
-Each lexgion (a code region identified by its code address and type; every thread has its own lexgion for a region) maintains a `trace_counter` that tracks how many times it has been traced. When an execution begins, `lexgion_trace_decision_rate()` decides from `trace_starts_at`, `max_num_traces` and `tracing_rate` whether it is traced, and `lexgion_trace_commit()` increments the counter if it is. `lexgion_post_trace_update()`, called when the execution ends, checks if `max_num_traces` has been reached. When reached, the tracing window ends: `pinsight_fire_window_end()` carries out the region's `window_end_action` (e.g., switch to OFF mode).
+Each lexgion (a code region identified by its code address and type; every thread has its own lexgion for a region) maintains a `trace_counter` that tracks how many times it has been traced. When an execution begins, `lexgion_trace_decision_rate()` decides from `trace_starts_at`, `max_num_traces` and `tracing_rate` whether it is traced, and `lexgion_trace_commit()` increments the counter if it is. `lexgion_post_trace_update()`, called when the execution ends, checks if `max_num_traces` has been reached. When reached, the tracing window ends: `pinsight_fire_window_end()` carries out the region's `window_end_action` (e.g., switch to OFF mode). When a new tracing window begins (a changed configuration file, or an action that sets a domain to TRACING), the counter restarts from 0 at the region's next execution.
 
 ### Per-region enforcement rules
 
@@ -175,7 +175,7 @@ tracing_rate = 1
 window_end_action = OpenMP:OFF
 ```
 
-This traces every invocation of the topmost parallel region until 100 traces are collected, then switches OpenMP to OFF. OFF is final: OpenMP stays OFF for the rest of the run. The OpenMP runtime cannot detach a tool while the program runs, so PInsight stays attached, says so once, and records nothing, at the cost of STANDBY. With `window_end_action = OpenMP:STANDBY` the cost is the same, and a configuration reload (`kill -USR1`) can switch OpenMP back to TRACING. Regions that have reached `max_num_traces` stay at their count: to trace them again, raise `max_num_traces` in the file before the reload.
+This traces every invocation of the topmost parallel region until 100 traces are collected, then switches OpenMP to OFF. OFF is final: OpenMP stays OFF for the rest of the run. The OpenMP runtime cannot detach a tool while the program runs, so PInsight stays attached, says so once, and records nothing, at the cost of STANDBY. With `window_end_action = OpenMP:STANDBY` the cost is the same, and a configuration reload (`kill -USR1`) can switch OpenMP back to TRACING. The file must have changed, else the reload is ignored; a changed file starts a new tracing window, in which every region has its full `max_num_traces` again.
 
 ### Sample every 10th iteration, no limit
 

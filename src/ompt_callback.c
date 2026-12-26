@@ -1417,7 +1417,7 @@ pinsight_openmp_work(ompt_work_t wstype, ompt_scope_endpoint_t endpoint,
                                pinsight_openmp_work_region(wstype), codeptr_ra);
       if (record != NULL) {
         lgp = record->lgp;
-        lgp->trace_config = addr_config;
+        lexgion_set_trace_config(lgp, OpenMP_domain_index);
         traced = lexgion_trace_decision_rate(lgp);
         if (traced) {
           record->trace_bit = 1;
@@ -1557,7 +1557,7 @@ pinsight_openmp_masked(ompt_scope_endpoint_t endpoint,
                          : NULL;
     if (record != NULL) {
       lgp = record->lgp;
-      lgp->trace_config = addr_config;
+      lexgion_set_trace_config(lgp, OpenMP_domain_index);
       traced = lexgion_trace_decision_rate(lgp);
       if (traced) {
         record->trace_bit = 1;

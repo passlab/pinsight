@@ -958,15 +958,9 @@ static void parse_key_value(char *line) {
       window_end_action_t parsed = {0};
       parse_window_end_action(val, &parsed);
       for (int ci = 0; ci < cfg_count; ci++) {
-        /* Preserve runtime cycling state (generation, fired) across reload.
-         * These fields are incremented/reset by the control thread during
-         * cyclic INTROSPECT; resetting them on re-parse would break the
-         * generation-based counter reset that drives each new cycle.
-         * Also preserve the config sub-fields set by their OWN keys
+        /* Preserve the config sub-fields set by their OWN keys
          * (window_timeout, window_end_trigger) so this full-struct overwrite
          * stays order-independent w.r.t. those keys within the same section. */
-        parsed.generation         = cfgs[ci]->end_action.generation;
-        parsed.fired              = cfgs[ci]->end_action.fired;
         parsed.window_timeout_sec = cfgs[ci]->end_action.window_timeout_sec;
         parsed.trigger            = cfgs[ci]->end_action.trigger;
         cfgs[ci]->end_action = parsed;
@@ -1259,9 +1253,6 @@ static void parse_key_value(char *line) {
           /* the domain's own value: [Tracing.default] does not replace it */
           pinsight_config_own_keys_set(current_domain_idx,
                                        PINSIGHT_KEY_TRACE_MODE);
-          /* Re-arm auto-trigger only when the mode actually changed */
-          if (new_mode != old_mode)
-            domain_trace_config[current_domain_idx].mode_change_fired = 0;
         }
       }
       d = NULL; // handled; skip event lookup below
@@ -1499,7 +1490,6 @@ static void reset_domain_trace_config(int domain_idx) {
                                    domain_info_table[domain_idx].starting_mode))
     domain_trace_config[domain_idx].mode =
         domain_info_table[domain_idx].starting_mode;
-  domain_trace_config[domain_idx].mode_change_fired = 0;
   domain_trace_config[domain_idx].settings =
       pinsight_default_settings(domain_idx);
   /* no own trace_mode left: the domain takes [Tracing.default] again, when

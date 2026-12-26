@@ -9,6 +9,16 @@
 #include <unistd.h>
 
 
+/* Only the first caller in a window carries the action out: no duplicate
+ * posix_spawn and mode transitions. None while a file is being loaded.
+ * @return 1 for that caller, 0 for the others */
+int pinsight_window_end_claim(window_end_action_t *ma) {
+  unsigned int now = config_change_counter, seen = ma->fired;
+  return seen != now && !(now & 1) &&
+         __atomic_compare_exchange_n(&ma->fired, &seen, now, 0 /* strong */,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
 /**
  * Fire auto-trigger mode changes when a lexgion reaches max_num_traces.
  * Uses the unified window_end_action_t struct.
@@ -18,18 +28,14 @@
  * Otherwise, updates mode flags directly and wakes the control thread
  * to apply domain-specific changes (CUPTI enable/disable, OMPT register).
  */
-void pinsight_fire_window_end(lexgion_trace_config_t *tc) {
-  window_end_action_t *ma = &tc->end_action;
+void pinsight_fire_window_end(lexgion_t *lgp) {
+  window_end_action_t *ma = &lgp->trace_config->end_action;
 
-  /* Atomic latch: only the FIRST lexgion to reach max_num_traces fires
-   * the trigger. All subsequent lexgions see fired==1 and skip.
-   * This prevents duplicate posix_spawn and mode transitions. */
-  int expected = 0;
-  if (!__atomic_compare_exchange_n(&ma->fired, &expected, 1,
-                                   0 /* strong */, __ATOMIC_SEQ_CST,
-                                   __ATOMIC_SEQ_CST)) {
-    return; /* Already fired by another lexgion in this cycle */
-  }
+  /* The count is of an earlier window (a region that began before a reload),
+   * or another lexgion has ended this window already. */
+  if (lgp->config_change_counter != config_change_counter ||
+      !pinsight_window_end_claim(ma))
+    return;
 
   /* For non-INTROSPECT triggers, apply domain mode changes immediately in
    * the calling thread. This avoids a race window where the app continues
@@ -71,7 +77,7 @@ void pinsight_fire_window_end(lexgion_trace_config_t *tc) {
  * — the single call to lexgion_post_trace_update() where trace_counter first
  * reaches max_num_traces — because once trace_counter >= max the lexgion's
  * decision is 0 (lexgion_trace_decision_*, pinsight.c) so the region stops tracing
- * and stops calling post_trace_update until a cyclic generation reset. Hence the
+ * and stops calling post_trace_update until the next window begins. Hence the
  * scan fires exactly once per finite-cap region per window: O(N) per scan, O(N^2)
  * per window total (N = finite-cap lexgions this thread has seen, bounded by
  * MAX_NUM_LEXGIONS). For realistic N (tens) that is microseconds per window, paid
@@ -79,7 +85,7 @@ void pinsight_fire_window_end(lexgion_trace_config_t *tc) {
  * The default 'first' policy never calls this at all (short-circuited at the call
  * site). If a pathological case ever shows up (hundreds of capped regions in
  * tight cyclic windows), replace this with two per-thread counters
- * (num_finite_seen / num_finite_capped, the latter reset on the generation bump)
+ * (num_finite_seen / num_finite_capped, the latter reset in a new window)
  * for an O(1) gate. */
 int pinsight_all_seen_lexgions_capped(void) {
   /* reached only at a region's cap edge (see above), so it looks the thread
@@ -92,8 +98,10 @@ int pinsight_all_seen_lexgions_capped(void) {
     if (!c || c->max_num_traces == (unsigned int)-1)
       continue; /* unlimited region: not a gate */
     seen_finite++;
-    if (lg->trace_counter < c->max_num_traces)
-      return 0; /* a finite-cap region this thread saw is not yet capped */
+    if (lg->trace_counter < c->max_num_traces ||
+        lg->config_change_counter != config_change_counter)
+      return 0; /* a finite-cap region this thread saw is not yet capped (in
+                 * this window) */
   }
   return seen_finite > 0;
 }
@@ -397,6 +405,24 @@ lexgion_trace_config_t *lexgion_trace_config_lookup(int domain,
   return lexgion_default_trace_config;
 }
 
+/* The config of a region, looked up again and the count restarted when a new
+ * window has begun (config_change_counter). While a file is being loaded it is
+ * the one that traces nothing: the sections are half written. */
+static inline lexgion_trace_config_t *lexgion_current_config(lexgion_t *lgp,
+                                                             int domain) {
+  static lexgion_trace_config_t none; /* max_num_traces = 0 */
+  unsigned int now = config_change_counter;
+  if (lgp->trace_config == NULL || lgp->config_change_counter != now) {
+    lgp->trace_config =
+        (now & 1) ? &none
+                  : lexgion_trace_config_lookup(domain, lgp->codeptr_ra,
+                                                lgp->name, lgp->filename_hint);
+    lgp->config_change_counter = now;
+    lgp->trace_counter = 0;
+  }
+  return lgp->trace_config;
+}
+
 /**
  * Decide whether the instance of a lexgion that is beginning is traced for the
  * given domain event, with 4-level config resolution:
@@ -411,19 +437,7 @@ lexgion_trace_config_t *lexgion_trace_config_lookup(int domain,
 int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
                                         int event) {
 
-  lexgion_trace_config_t *trace_config = lgp->trace_config;
-
-  /* Re-resolve config if not yet set or if a reconfig has occurred since last
-   * resolution */
-  if (trace_config == NULL ||
-      lgp->config_change_counter != config_change_counter) {
-    trace_config = lexgion_trace_config_lookup(domain, lgp->codeptr_ra,
-                                               lgp->name, lgp->filename_hint);
-
-    /* Cache the resolved config and current generation */
-    lgp->trace_config = trace_config;
-    lgp->config_change_counter = config_change_counter;
-  }
+  lexgion_trace_config_t *trace_config = lexgion_current_config(lgp, domain);
 
   /* Order of checks: the domain's mode (by the caller), the domain's event
    * switch, the lexgion's event switch, the punit set, then rate control.
@@ -447,19 +461,6 @@ int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
     }
   }
 
-  /* INTROSPECT cycling: if the control thread advanced the generation
-   * (cyclic INTROSPECT completed), reset trace_counter so the new
-   * tracing window can start. Checked here (before trace_bit) so the
-   * reset fires even when the counter is currently >= max_num_traces
-   * and no trace is being emitted. */
-  if (trace_config->max_num_traces != (unsigned int)-1) {
-    unsigned int cur_gen = trace_config->end_action.generation;
-    if (lgp->introspect_gen != cur_gen) {
-      lgp->trace_counter = 0;
-      lgp->introspect_gen = cur_gen;
-    }
-  }
-
   /* The rate-based decision */
   return (trace_config->trace_starts_at <= (lgp->counter - 1) &&
           ((trace_config->max_num_traces == -1) ||
@@ -476,19 +477,7 @@ int lexgion_trace_decision_domain_event(lexgion_t *lgp, int domain,
  * @return the trace config for the lexgion
  */
 lexgion_trace_config_t *lexgion_set_trace_config(lexgion_t *lgp, int domain) {
-  lexgion_trace_config_t *trace_config = lgp->trace_config;
-  /* Re-resolve config if not yet set or if a reconfig has occurred since last
-   * resolution */
-  if (trace_config == NULL ||
-      lgp->config_change_counter != config_change_counter) {
-    trace_config = lexgion_trace_config_lookup(domain, lgp->codeptr_ra,
-                                               lgp->name, lgp->filename_hint);
-
-    /* Cache the resolved config and current generation */
-    lgp->trace_config = trace_config;
-    lgp->config_change_counter = config_change_counter;
-  }
-  return trace_config;
+  return lexgion_current_config(lgp, domain);
 }
 
 /**
@@ -499,17 +488,6 @@ lexgion_trace_config_t *lexgion_set_trace_config(lexgion_t *lgp, int domain) {
  */
 int lexgion_trace_decision_rate(lexgion_t *lgp) {
   lexgion_trace_config_t *trace_config = lgp->trace_config;
-
-  /* INTROSPECT cycling: reset trace_counter when the control thread has
-   * advanced the generation (same logic as lexgion_trace_decision_domain_event).
-   * Required for OpenMP/MPI domains that go through this function. */
-  if (trace_config->max_num_traces != (unsigned int)-1) {
-    unsigned int cur_gen = trace_config->end_action.generation;
-    if (lgp->introspect_gen != cur_gen) {
-      lgp->trace_counter = 0;
-      lgp->introspect_gen = cur_gen;
-    }
-  }
 
   return (trace_config->trace_starts_at <= (lgp->counter - 1) &&
           ((trace_config->max_num_traces == -1) ||

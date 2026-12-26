@@ -295,10 +295,7 @@ typedef struct domain_trace_config { // The trace config for a domain
   volatile int mode_change_fired; // Once-per-domain latch: set when a window
                                   // end action has set the mode (or was
                                   // refused, the domain being OFF for good);
-                                  // reset by a reload that changes the mode
-                                  // or has [RESET Domain.tracing], and at the
-                                  // end of an action that sets a TRACING mode
-                                  // (a new window begins)
+                                  // reset when a new window begins
   // Parsed node-policy values, indexed the same as domain_info.nodepolicy_keys[].
   // Set from [Domain.tracing]; defaults copied from the DSL-declared defaults.
   volatile pinsight_nodepolicy_val_t nodepolicy[MAX_NUM_NODEPOLICY_KEYS];
@@ -400,11 +397,9 @@ typedef struct window_end_action {
   int introspect_pause_duration;      // >0: pause N seconds, 0: no pause, <0: wait
                                // indefinitely for SIGUSR1
   char introspect_script[256]; // script to invoke ("-" or "" = none)
-  volatile int fired;          // latch: set by first lexgion to fire,
-                               // prevents duplicate triggers in same cycle
-  volatile unsigned int generation; // incremented each cyclic INTROSPECT cycle;
-                                    // lexgions compare against their local
-                                    // introspect_gen to auto-reset trace_counter
+  volatile unsigned int fired; // config_change_counter when the action was
+                               // carried out: it is armed as long as the two
+                               // differ
   window_end_trigger_t trigger;     // count-policy for the count trigger
                                     // (default TRIGGER_FIRST = 0)
   int window_timeout_sec;           // >0: wall-clock deadline (sec) ending the
@@ -505,10 +500,12 @@ extern lexgion_trace_config_t *lexgion_default_trace_config;
 extern lexgion_trace_config_t *lexgion_domain_default_trace_config;
 extern lexgion_trace_config_t *lexgion_trace_config;
 extern int num_lexgion_trace_configs;
-extern unsigned int
-    config_change_counter; /* bumped on every reconfig to invalidate
-                                cached trace_config in lexgions */
-extern void pinsight_load_config(char *filepath);
+/* A tracing window has one configuration. This number is +2 when a changed
+ * file has been loaded and when a cyclic action starts the window again: each
+ * region then looks its config up again and restarts its count, and every
+ * window end action is armed. It is odd while a file is being loaded: a region
+ * that begins then is not traced. */
+extern unsigned int config_change_counter;
 void parse_config_file(char *filename);
 extern int find_domain_index(const char *name);
 
@@ -587,8 +584,9 @@ extern void dsl_print_domain_info(struct domain_info *d);
 extern void print_domain_info(FILE *out);
 extern void print_domain_config(FILE *out);
 extern void print_lexgion_trace_config(FILE *out);
-extern void pinsight_load_config(char *filepath);
-extern void pinsight_invalidate_config_mtime(void);
+/* @return 1 if the file was loaded, 0 if it is unchanged (the name and the
+ * modification time of the last one) or cannot be read */
+extern int pinsight_load_config(char *filepath);
 
 // ---- Effective-config dump cache (WS1 manifest — ws1_manifest_design.md §2.8)
 // Round-trippable in-memory dump of the EFFECTIVE config (domain config + app

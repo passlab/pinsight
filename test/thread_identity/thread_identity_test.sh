@@ -360,7 +360,8 @@ T11)
   session $THR $MAN
   PINSIGHT_CONFIG_FILE="$W/cfg" LD_PRELOAD="$PINSIGHT_LIB" "$W/thread_life" 20000 8 >"$W/out" 2>"$W/err" & LIFE=$!
   handles_usr1 $LIFE                     # PInsight's handler is installed
-  while kill -USR1 $LIFE 2>/dev/null; do sleep 0.002; done; wait $LIFE; RC=$?; finish
+  # touch: a signal for an unchanged file writes no burst
+  while touch "$W/cfg"; kill -USR1 $LIFE 2>/dev/null; do sleep 0.002; done; wait $LIFE; RC=$?; finish
   ok "exit status" "$RC" 0
   ok "program output" "$(cat "$W/out" | tail -1)" "thread_life 60000"
   ok "bursts during the run, more than 50 (1 = yes)" "$([ "$(grep -c "$MAN:manifest_process:" "$W/t.txt")" -gt 50 ] && echo 1 || echo 0)" 1

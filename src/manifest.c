@@ -277,9 +277,7 @@ static const char *gpu_dev_offset_str(char *buf, size_t cap) {
 
 /* The process part of a burst: manifest_process and the manifest_kv facts. */
 static void manifest_emit_process(uint64_t seq, const char *reason) {
-  uint32_t wgen = lexgion_default_trace_config
-                      ? lexgion_default_trace_config->end_action.generation
-                      : 0;
+  uint32_t wgen = config_change_counter / 2 - 1; /* windows before this one */
 
   lttng_ust_tracepoint(pinsight_manifest_lttng_ust, manifest_process, seq,
                        reason, manifest_mpirank(), exe_path, wgen,

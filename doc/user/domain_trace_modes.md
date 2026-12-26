@@ -124,7 +124,8 @@ in TRACING:
 Three things change a mode at run time.
 
 1. **A reload of the configuration file.** Edit the file, then
-   `kill -USR1 <pid>`. The environment variables are not read again.
+   `kill -USR1 <pid>` (see "A reload of the configuration file" below). The
+   environment variables are not read again.
 2. **A window end action.** When a region reaches `max_num_traces`, or
    `window_timeout` seconds have passed, `window_end_action` sets the modes it
    names (see below).
@@ -142,6 +143,45 @@ domain that is OFF stays OFF, and the mode a window end action sets is the
 domain's own value, so a later reload does not put the mode of
 `[Tracing.default]` back; a reload of a file with a `trace_mode` for the
 domain in `[Domain.tracing]` sets that one.
+
+### A reload of the configuration file
+
+`kill -USR1 <pid>` asks for a reload. PInsight's control thread carries it
+out while the program runs on.
+
+- **An unchanged file is ignored.** PInsight remembers the name and the
+  modification time (in nanoseconds) of the last file it read. If both are
+  the same it prints `config file unchanged, nothing reloaded`, and nothing
+  changes: not the configuration, the trace counts, the window end actions
+  or the clock of `window_timeout`. A file that was written again counts as
+  changed, also with the same text; `touch` is enough.
+- **A changed file starts a new tracing window.** The window that is running
+  ends there, and its `window_end_action` is not carried out. In the new
+  window every region counts its traces from 0 again, every window end action
+  can be carried out again, and the clock of `window_timeout` starts from
+  now. So a window never mixes two configurations. This holds for every
+  change of the file, also of a comment or a `[Knob]` value: raising
+  `max_num_traces` from 5 to 10 gives up to 10 more traces, not 5, and a new
+  knob value gives every limited region its full `max_num_traces` again.
+- **Only the count for `max_num_traces` restarts.** `trace_starts_at` goes on
+  counting the executions since the start of the program.
+- **What has begun is finished as it began.** A region that began traced
+  before the reload is recorded to its end. The exceptions are those of a
+  switch to a lower mode in CUDA, HIP and Python ("When a switch takes
+  effect" below).
+- **A mode that a window end action has set** stays, unless the file has a
+  `trace_mode` in the domain's own section. After an action has switched a
+  domain to MONITORING, the new window traces it only if the file says
+  `trace_mode = TRACING` there.
+- **A domain started in STANDBY by its environment variable** is switched on
+  the same way: the file says `trace_mode = TRACING` in the domain's section
+  and has been changed since the start (`touch`), then the signal.
+
+A region that begins while the file is being read is not traced, since the
+configuration is half written then. This takes less than 0.1 ms for a small
+file (45 µs on an Intel Xeon W-2133). A thread that is taking a trace
+decision at the very moment the reading begins can still use old and new
+values together, for that one execution.
 
 ### When a switch takes effect
 
@@ -230,9 +270,11 @@ Test: `test/fork/fork_test.sh`.
 
 ## Automatic switching at the end of a tracing window
 
-A tracing window ends when a region has been traced `max_num_traces` times,
-or after `window_timeout` seconds, whichever comes first.
-`window_end_action` says what happens then, for all domains or per domain:
+The process has one tracing window at a time, for all domains and regions.
+The first begins when the program starts. A window ends when a region has
+been traced `max_num_traces` times, or after `window_timeout` seconds,
+whichever comes first. `window_end_action` says what happens then, for all
+domains or per domain:
 
 ```ini
 [Lexgion.default]
@@ -265,10 +307,50 @@ program at the end of the window for an analysis of what was traced:
 | `resume_mode` | the mode after the pause: `OFF`, `STANDBY`, `MONITORING` or `TRACING` for every domain, or `Domain:MODE` pairs (`OpenMP:STANDBY,CUDA:TRACING`). Without it the modes stay as they are |
 
 With `MONITORING`, `STANDBY` or `OFF` as the resume mode the pause happens
-once: nothing is traced afterwards, so the window does not end again.
-Without a resume mode it also happens once: the modes stay, but a region
-that has reached `max_num_traces` is not traced again. With `TRACING` it
-repeats: trace a window, pause, trace the next window.
+once: nothing is traced afterwards, so no window ends again. With `TRACING`
+it repeats: trace a window, pause, trace the next window. Without a resume
+mode the modes stay, but a region that has reached `max_num_traces` is not
+traced again. The pause then happens at most once for each domain that
+reaches the limit and once for each `[Lexgion(...)]` section with an action,
+since each of them has its own copy of the action, and once more at
+`window_timeout` if that is set. A changed file starts a new window in every
+case ("A reload of the configuration file" above).
+
+A new window is a new one for the whole process. When an action sets a
+domain to TRACING, every region starts to count again, also the regions of
+other domains and of sections with an action of their own. An action whose
+region does not reach its limit within one window is not carried out, and a
+`max_num_traces` without an action holds for each window.
+
+### The resume mode and the mode in the file
+
+A domain has one mode, and the last one to write it wins: the `trace_mode` in
+the domain's own section, at the start and at each reload of a changed file;
+`PINSIGHT_TRACE_<DOMAIN>`, once at the start, after the file; and the action
+at the end of a window. The `trace_mode` of `[Tracing.default]` counts only
+for a domain whose mode none of these has set. In the table, "in the file"
+means in the domain's own section, and the script has not changed the file.
+
+| `trace_mode` in the file | Resume mode | After the pause |
+|---|---|---|
+| TRACING | TRACING | the next window is traced |
+| TRACING | STANDBY or MONITORING | the domain stays in that mode; no new window, unless another domain resumes in TRACING |
+| STANDBY or MONITORING | TRACING | the domain is traced from the next window on, although the file says otherwise |
+| OFF | TRACING | the domain stays OFF, with a message |
+| any | the domain is not named | the domain keeps the mode it has |
+
+- `TRACING` alone names every domain, also one that the file has in STANDBY.
+  To leave the others as they are, name the domain: `OpenMP:TRACING`.
+- A file that the script changes during the pause is read first and starts
+  the next window, and the resume modes are set after it. For a domain they
+  name they win, unless the file sets the domain to OFF, which is final. They
+  are those of the action that started this pause: a new `window_end_action`
+  in the changed file counts from the end of the next window on.
+- A file that is changed later sets the mode again if it has a `trace_mode`
+  in the domain's own section.
+- To let the script choose the modes, leave the resume mode out and write
+  `trace_mode` in the domain's own section. The changed file then sets the
+  modes and starts the next window.
 
 ### What INTROSPECT does
 
@@ -300,10 +382,16 @@ When the window ends and its action is INTROSPECT:
         │
         ▼
 ┌─ 3. Resume ──────────────────────────────────────┐
-│  Control thread sets pinsight_app_paused = 0,     │
-│  broadcasts condvar to wake all app threads.      │
-│  Applies the resume modes, if any.                │
-│  With TRACING, the counts start again.            │
+│  After a SIGUSR1: reads the file, if it changed   │
+│  (a new window begins).                           │
+│  Sets the resume modes, if any.                   │
+│  With TRACING, the next window begins: the        │
+│  counts start again.                              │
+│  Then the control thread sets                     │
+│  pinsight_app_paused = 0 and broadcasts the       │
+│  condvar to wake all app threads.                 │
+│  Right after that it switches the CUDA and HIP    │
+│  callbacks and asks for Python's new event mask.  │
 └───────────────────────────────────────────────────┘
 ```
 
@@ -313,10 +401,9 @@ the start, and at a CUDA, HIP or Python event only in MONITORING or
 TRACING. A Python thread that runs only functions that are switched off in
 the interpreter does not pause (`python_trace_config.md`, section 1.2).
 
-A SIGUSR1 during the pause ends the pause and, today, does not reload the
-file: the file is read only when the control thread is woken again after
-the resume, by a second SIGUSR1 for example, so a script that writes the
-file and signals once resumes the program with the old configuration.
+A SIGUSR1 during the pause ends the pause. If the file has changed, it is
+read before the program goes on: a script that writes the file signals once.
+If the pause ends by its timeout, no file is read.
 
 PInsight does not rotate or flush the LTTng session at a pause. The pause,
 the script and the resume modes work without a recording session; a script
@@ -343,9 +430,7 @@ Example analysis script:
 TRACES=${MY_TRACE_DIR:-$1}; PID=$2; CONFIG=$3
 babeltrace2 "$TRACES" | python3 analyze.py --output new_config.txt
 cp new_config.txt "$CONFIG"
-kill -USR1 $PID  # ends the pause
-sleep 1          # two signals close together can arrive as one
-kill -USR1 $PID  # reloads the file
+kill -USR1 $PID  # reads the file and ends the pause
 ```
 
 ## In the code
@@ -354,8 +439,9 @@ kill -USR1 $PID  # reloads the file
 |------|-------|
 | The mode of each domain | `domain_trace_config[d].mode` (`trace_config.h`); `DOMAIN_TRACE_ACTIVE(mode)` is MONITORING or TRACING, `PINSIGHT_SHOULD_TRACE(domain)` is TRACING |
 | OFF is final | `pinsight_domain_mode_request()` and `domain_off_final[]` (`trace_config.c`): every writer of a mode asks first |
-| Reload, window end by `window_timeout`, INTROSPECT | the control thread (`pinsight_control_thread.c`): `control_execute_introspect()` starts the script and pauses, `control_apply_all_modes()` calls each domain's apply function |
+| Reload, window end by `window_timeout`, INTROSPECT | the control thread (`pinsight_control_thread.c`): `control_reload_config()` reads a changed file, `control_execute_introspect()` starts the script and pauses, `control_apply_all_modes()` calls each domain's apply function |
 | Window end by `max_num_traces` | `pinsight_fire_window_end()` (`pinsight.c`), called from `lexgion_post_trace_update()` (`pinsight.h`): writes the modes itself unless the action is INTROSPECT, then wakes the control thread |
+| A new tracing window | `config_change_counter` (`trace_config.h`) goes up by 2: `lexgion_current_config()` (`pinsight.c`) looks a region's configuration up again and restarts its count, `pinsight_window_end_claim()` lets each action run once |
 | The mode a window end action sets, on either thread | `pinsight_domain_window_end()` (`trace_config.c`) |
 | OpenMP | `ompt_callback.c`: `pinsight_openmp_register()`, the comment "THE MODE OF A REGION TREE" |
 | MPI | `pmpi_mpi.c`: `PMPI_CALL_PROLOGUE`, `PMPI_CALL_EPILOGUE` |

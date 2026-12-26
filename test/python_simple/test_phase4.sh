@@ -342,10 +342,9 @@ PINSIGHT_CONFIG_FILE=/tmp/pinsight_phase4_cfg_v1.txt \
 COMPUTE=$(session_stop; count_begin "compute")
 session_destroy
 
-# First batch: 5. After reload counter resets: up to 10 more. Total: 5+10=15
-# After reload max changes 5→10: trace_counter stays at 5, so 5 more
-# traces are emitted (5→10). Total = 5 (first batch) + 5 (second batch) = 10.
-check "4.7 SIGUSR1 reload re-matches named lexgion (expect 10)" "$COMPUTE" 10 eq
+# First batch: 5. The changed file begins a new window, in which the count
+# starts from 0: 10 more. Total: 5+10=15
+check "4.7 SIGUSR1 reload re-matches named lexgion (expect 15)" "$COMPUTE" 15 eq
 
 # ── Cleanup ──────────────────────────────────────────────────────────────
 rm -f /tmp/pinsight_trace_config.txt \

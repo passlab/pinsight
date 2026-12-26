@@ -18,8 +18,8 @@ PInsight is a lightweight, dynamic tracing and in-situ performance analysis fram
 - **Rate-limited tracing** — Per-region rate control (trace N-of-M executions) to reduce redundant data by orders of magnitude
 - **Automatic mode switching** — Transition domains to lower-overhead modes after sufficient traces are collected
 - **In-situ introspection (INTROSPECT)** — Automatically launch an analysis script, pause execution, and resume with optimized configuration — all without human intervention
-- **Cyclic introspection** — Repeat the trace→analyze→tune cycle throughout a long-running application via generation-based counter reset
-- **Runtime reconfiguration** — Edit the config file and send `SIGUSR1` to hot-reload tracing parameters, domain modes, and event filters
+- **Cyclic introspection** — Repeat the trace→analyze→tune cycle throughout a long-running application; every region's trace count restarts in each cycle
+- **Runtime reconfiguration** — Edit the config file and send `SIGUSR1` to hot-reload tracing parameters, domain modes, and event filters; an unchanged file is ignored, a changed one starts a new tracing window
 
 ## Architecture
 
@@ -38,7 +38,7 @@ PInsight is a lightweight, dynamic tracing and in-situ performance analysis fram
 │  ├────────────────────┴──────────────┴─────────────────────────────┤  │
 │  │ Control Thread                                                  │  │
 │  │ • SIGUSR1 config reload  • INTROSPECT (pause/script/tune)       │  │
-│  │ • Automatic mode switch  • Cyclic generation counter            │  │
+│  │ • Automatic mode switch  • Cyclic tracing windows               │  │
 │  └─────────────────────────────────────────────────────────────────┘  │
 ├──────────────────────────────────────────────────────────────────────┤
 │  LTTng UST → per-CPU ring buffers → CTF trace files                   │
@@ -262,10 +262,15 @@ in Python (Intel Xeon W-2133).
 **To configure a run.** "At start" means read once, when PInsight starts.
 `PINSIGHT_TRACE_<DOMAIN>` and `PINSIGHT_SAMPLING_<DOMAIN>` are read after
 the configuration file and override it. `PINSIGHT_WINDOW` takes full effect
-only when no configuration file is read; when one is read, only its
-`window_timeout` and the action at that timeout take effect at present. A
-SIGUSR1 reload reads the file only: to change such a value while the
-program runs, write its key in the file.
+at the start only when no configuration file is read. When one is read, only
+its `window_timeout` and the action at that timeout take effect at the start,
+and its other fields after the first reload of a changed file, for the keys
+that `[Lexgion.default]` in the file does not write. A
+SIGUSR1 reload reads the file only, and only if it has changed: to change
+such a value while the program runs, write its key in the file. After a
+start with `PINSIGHT_TRACE_<DOMAIN>=STANDBY`, for example, a signal starts
+tracing if the domain's section has `trace_mode = TRACING` and the file has
+been changed since the start (`touch` is enough).
 
 | Variable | What it does | Default | Read |
 |---|---|---|---|
@@ -380,6 +385,17 @@ Domain modes and tracing options can be changed at runtime without restarting:
    the next parallel region, where it registers the callbacks a higher mode
    needs (see "Domain Trace Modes" above)
 
+**An unchanged file is ignored.** A file with the name and the modification
+time of the last one is not read, and nothing changes in the running program.
+`touch` is enough to have it read again.
+
+**A changed file starts a new tracing window.** The window that is running
+ends there, without its `window_end_action`. In the new one every region has
+its full `max_num_traces` again, and every window end action can be carried
+out again. So a window never mixes two configurations. The rules in detail:
+[`doc/user/domain_trace_modes.md`](doc/user/domain_trace_modes.md), "A reload
+of the configuration file".
+
 ---
 
 ## In-Situ Introspection (INTROSPECT)
@@ -400,9 +416,9 @@ Application running (TRACING mode)
   │                                      │  writes new config,
   │                                      │  sends SIGUSR1 to resume
   │                                      │
-  │                                      ├─ Application RESUMED
-  │                                      ├─ Resume modes applied
-  │                                      └─ Config read when the control thread wakes again
+  │                                      ├─ Config read, if a SIGUSR1 came and it has changed
+  │                                      ├─ Resume modes set
+  │                                      └─ Application RESUMED
   │
   └─ If resume_mode = TRACING: cycle repeats (cyclic introspection)
 ```
@@ -410,10 +426,13 @@ Application running (TRACING mode)
 The script is run as `bash <script> <traces> <pid> <config>`: `<traces>` is
 `$LTTNG_HOME/lttng-traces` (else `$HOME/lttng-traces`), `<pid>` the process
 id of the application, `<config>` the path of the configuration file. A
-SIGUSR1 during the pause only ends the pause; the file is read the next
-time the control thread wakes, at a second SIGUSR1 or else at the next
-window end, so a script that writes a new configuration and ends the pause
-sends the signal twice.
+SIGUSR1 during the pause ends it, and a changed file is read before the
+application goes on: one signal is enough. The resume modes, those of the
+action that started the pause, are set after the file is read, so for the
+domains they name they win over the file's `trace_mode` (except OFF, which is
+final). For a script that chooses the modes itself, leave the resume mode out
+and write `trace_mode` in the domains' own sections (`[OpenMP.tracing]`, ...):
+the changed file then sets the modes and starts the next window.
 
 ### Configuration
 
@@ -434,9 +453,10 @@ sends the signal twice.
 
 ### Cyclic Introspection
 
-When `resume_mode = TRACING`, the introspection cycle repeats automatically. PInsight uses
-a **generation counter** to ensure all lexgions (across all threads) reset their trace
-counters at the start of each new cycle, producing evenly spaced analysis windows:
+When `resume_mode = TRACING`, the introspection cycle repeats automatically. The process has
+one tracing window at a time: when a new one starts, every lexgion (on every thread)
+restarts its trace counter at its next execution, whichever lexgion ended the last window.
+This gives evenly spaced analysis windows:
 
 ```
 Cycle 1: Trace 100 events → INTROSPECT → analyze → resume

@@ -229,7 +229,7 @@ static inline unsigned int mpi_calling_context(pinsight_thread_t *t,
     /* NULL on lexgion-table overflow: lgp stays NULL, epilogue skips */       \
     lgp = _record ? _record->lgp : NULL;                                       \
     /* Name resolution for named lexgion config matching. Runs once per        \
-     * unique call site per reload cycle. MPI event names are static strings   \
+     * unique call site per window. MPI event names are static strings         \
      * in domain_info_table — zero allocation. */                            \
     if (lgp && lgp->name_resolved_gen != config_change_counter) {              \
       lgp->name =                                                              \

@@ -45,7 +45,7 @@ export PINSIGHT_SAMPLING_PYTHON=10000
 The sampling instrument is independent of `trace_mode` (two-instrument
 rule): `PINSIGHT_TRACE_PYTHON=OFF` + `PINSIGHT_SAMPLING_PYTHON=10000` is
 the pure-sampler configuration. Env values apply at startup (after the
-config file); a SIGUSR1 file reload supersedes them if the file has the
+config file); a SIGUSR1 reload of a changed file supersedes them if it has the
 key in `[Python.tracing]` or `[Python.sampling]`.
 
 Python also takes `trace_mode` from `[Tracing.default]` and the sampling
@@ -191,8 +191,8 @@ What follows from it:
   that uses up its quota. Of T threads that run a function with quota M, one
   records M calls and the others up to M each: the total is between M and
   T x M and depends on how the threads interleave.
-- **Everything is decided anew** after a configuration reload, a mode change
-  and a window action: a function that was off is recorded again if the new
+- **Everything is decided anew** after a reload of a changed configuration
+  file, a mode change and a window action: a function that was off is recorded again if the new
   configuration or the new tracing window allows it.
 - **Begin and end stay paired.** A function is not switched off while a call
   of it that PInsight follows is still running (a recursion, another
@@ -231,7 +231,7 @@ an id, each with its own callbacks. If another tool holds 3, 4 and 2,
 PInsight prints `no free sys.monitoring tool id` and writes no function and
 C-call records; the program runs, and sampling is not affected. One thing to
 know when two tools run together: `sys.monitoring.restart_events()` acts on
-every tool. PInsight calls it at a reload, a mode change and a window
+every tool. PInsight calls it at a reload of a changed file, a mode change and a window
 action, which arms the places another tool had switched off for itself (that
 tool's callback is called there once more), and another tool's call does the
 same to PInsight, which then switches its places off again.
@@ -395,13 +395,17 @@ Automatically drop to MONITORING (near-zero overhead) after collecting enough da
     window_end_action = MONITORING
 ```
 
-Switch Python to MONITORING but keep OpenMP in TRACING:
+Switch Python to MONITORING and leave the other domains as they are, for
+example OpenMP in TRACING:
 
 ```ini
 [Lexgion(Python).default]
     max_num_traces   = 200
-    window_end_action = Python:MONITORING, OpenMP:TRACING
+    window_end_action = Python:MONITORING
 ```
+
+An action that names `TRACING` for a domain does more: it starts a new
+tracing window, in which every region counts from 0 again.
 
 ### 1.7 INTROSPECT Workflow
 
@@ -418,7 +422,7 @@ analysis script (e.g., detect hotspots), then resume in TRACING mode:
 The script is run as `bash <script> <trace_dir> <app_pid> <config_file>`,
 where `<trace_dir>` is `$LTTNG_HOME/lttng-traces` (else
 `$HOME/lttng-traces`). It can use `kill -USR1 <app_pid>` to end the pause
-early; a new configuration file is read at a second SIGUSR1
+early; a changed configuration file is read before the program goes on
 (`domain_trace_modes.md`, "What INTROSPECT does").
 
 ### 1.8 Runtime Reconfiguration via SIGUSR1
@@ -447,6 +451,10 @@ then updated on the main Python thread at its next safe point (normally within
 microseconds; later if the main thread is inside a long C call). No restart is
 needed. A reload changes only the keys the file contains: an event switch that
 was turned off stays off until a file turns it on again.
+
+An unchanged file is ignored. A changed one starts a new tracing window: every
+function has its full `max_num_traces` again (`domain_trace_modes.md`, "A
+reload of the configuration file").
 
 ### 1.9 Combined Multi-Domain Example
 
@@ -624,28 +632,29 @@ address-based lexgions:
 2. `[Lexgion(Python).default]`
 3. `[Lexgion.default]`
 
-**Config reload**: On SIGUSR1, names are re-resolved. Each function is re-matched
+**Config reload**: when a changed file is read (SIGUSR1), and when a cyclic window starts again, names are re-resolved. Each function is re-matched
 against the updated named config table on its next call. This uses the
 `name_resolved_gen` generation counter in `lexgion_t` — no flag-clearing loop
 needed; stale entries are detected lazily per-function.
 
 ### 2.3 How It Works (Implementation)
 
-At `on_py_start`, the name is resolved once per unique function per config-reload
-cycle. The key check is:
+At `on_py_start`, the name is resolved once per function and thread in each
+tracing window: again after a changed file is read and when a cyclic window
+starts again. The key check is:
 
 ```c
-if (lgp->name_resolved_gen != trace_config_change_counter) {
+if (lgp->name_resolved_gen != config_change_counter) {
     // Extract co_qualname and co_filename (new references, safe to DECREF after storing)
     // Store lgp->name (UTF-8 ptr) and lgp->filename_hint (basename)
-    // Set lgp->name_resolved_gen = trace_config_change_counter
-    // Force config re-resolve: lgp->trace_config_change_counter = (unsigned int)-1
+    // Set lgp->name_resolved_gen = config_change_counter
+    // Force config re-resolve: lgp->config_change_counter = (unsigned int)-1
 }
 ```
 
-The stored `lgp->name` is used by `lexgion_set_top_trace_bit_domain_event()` to
+The stored `lgp->name` is used by `lexgion_trace_decision_domain_event()` to
 look up named lexgion configs. After the first call, subsequent calls are O(1) —
-no string operations unless the config is reloaded.
+no string operations until the next tracing window.
 
 **String lifetime**: `PyUnicode_AsUTF8()` returns a pointer into the Python
 object's internal buffer. The `PyCodeObject` (and thus its `co_qualname` /
@@ -820,16 +829,20 @@ Named lexgion config, thread filter, rate control, and auto-trigger all compose:
     # suppress all functions by default
     max_num_traces = 0
 
-# Worker traced only on threads 2-3, max 7 each, auto-drop after
+# Worker traced only on threads 2-3, at most 7 calls each in a window
 [Lexgion(Python:worker)] : Python.thread(2-3)
     max_num_traces   = 7
-    window_end_action = Python:MONITORING
 
-# Main thread work, limit 5 traces, then INTROSPECT
+# Main thread work: 5 traces end the window, then INTROSPECT
 [Lexgion(Python:main_work)] : Python.thread(1)
     max_num_traces   = 5
     window_end_action = INTROSPECT:30:analyze.sh:TRACING
 ```
+
+The process has one tracing window: each time `main_work` ends it, the count
+of `worker` restarts too. A `window_end_action` in the section of `worker`
+would be carried out only in a window in which `worker` reaches its 7 traces
+before `main_work` reaches its 5.
 
 ---
 

@@ -254,9 +254,11 @@ What to know:
   quota times the number of threads.
 - A function limited by `tracing_rate` (1 call in N) is not switched off:
   PInsight has to see every call to count it.
-- Everything is decided anew after a configuration reload (`SIGUSR1`), a
-  mode change and a window action. A function that was off is recorded
-  again if the new configuration says so.
+- Everything is decided anew after a reload of a changed configuration file
+  (`SIGUSR1`), a mode change and a window action. A changed file restarts
+  every quota, whatever was changed in it: a function that had used up its
+  100 calls is recorded for up to 100 more, also if only `interval_us` was
+  changed. A window end action that sets a domain to TRACING does the same.
 - A function is not switched off while a recorded call of it is still
   running, so every begin record has its end record.
 - `trace_mode = MONITORING` (count the calls, write no record) costs one

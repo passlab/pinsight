@@ -97,7 +97,7 @@ Each burst's `manifest_process` event carries a `reason`:
 | `init` | library constructor, before the app-start marker | rank is a best-effort guess from launcher env; run_id may still be provisional |
 | `mpi_init` | inside the `MPI_Init` wrapper | **authoritative** `mpirank`; run_id unified across ranks |
 | `periodic` | every `interval` seconds (§6) from the control thread | keeps every snapshot/rotation window self-contained |
-| `window` | after every config reload and window/mode transition | re-stamps the new epoch (new `config_hash`, `window_gen`) |
+| `window` | after every reload of a changed config file (a signal for an unchanged file writes no burst) and every window/mode transition | the values from now on. `window_gen` is higher after a reload of a changed file and after an action that sets TRACING; `config_hash` is new if a reload changed what the hash covers (§7) |
 | `fini` | at exit, before the app-end marker | last word |
 
 Every burst repeats the **full** key set (no deltas): any captured window
@@ -129,8 +129,9 @@ process = (`run_id`, `hostname`, `pid`).
 ## 5. What information a burst contains
 
 `manifest_process` fields: `hostname`, `pid`, `seq`, `reason`, `mpirank`,
-`exe`, `window_gen` (which cyclic
-tracing window this burst belongs to), `nprocs_hint` (job size from
+`exe`, `window_gen` (how many tracing windows came before the one this
+burst belongs to: it goes up when a changed config file is reloaded and when
+a cyclic window starts again), `nprocs_hint` (job size from
 launcher env, −1 unknown).
 
 `manifest_kv` keys (each optional — a key is absent when unknowable):
@@ -251,12 +252,20 @@ and the actual app binary appears in its own process's bursts.
 
 ## 7. The effective-config record
 
-Every burst's `pinsight.config_hash` identifies the configuration **in
-effect at that moment** — computed from PInsight's in-memory state (defaults
-applied, env overrides, reload results), not from the config file's bytes.
-Two runs share a hash iff their effective configs were identical;
-comment-only file edits don't change it; a mid-run reload gives later bursts
-a new hash, so config *epochs* are visible on the trace timeline.
+Every burst's `pinsight.config_hash` identifies the configuration as PInsight
+had it in memory when it last read a configuration file (the defaults, if
+there is none), not the file's bytes. It covers the domain sections (modes,
+event switches, sampling) and the `[Knob]` values. It does not cover
+
+- the `[Lexgion...]` sections: a reload that changes only `max_num_traces` or
+  `window_end_action`, for example, keeps the hash;
+- what was set since the file was read: `PINSIGHT_TRACE_<DOMAIN>` and
+  `PINSIGHT_SAMPLING_<DOMAIN>` at the start, and the mode a window end action
+  sets. They are in the hash after the next reload of a changed file.
+
+To find the reloads on the trace timeline use `window_gen` (§5): it goes up
+at every reload of a changed file, also after a comment-only edit, which
+keeps the hash.
 
 With `PINSIGHT_MANIFEST_DIR` set, the config **content** behind each hash is
 written once per node to:
@@ -266,7 +275,8 @@ $PINSIGHT_MANIFEST_DIR/pinsight_config.<hash>.txt
 ```
 
 (content-addressed: N ranks and repeated runs of the same config produce one
-file; a run with one reload produces two). To answer "what config governed
+file; a run with one reload that changes a domain section or a knob produces
+two). To answer "what config governed
 this part of the trace": read the burst's hash, open the matching file. The
 dump is in normal config-file syntax and can be re-used as a config file.
 
